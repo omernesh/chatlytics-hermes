@@ -196,7 +196,7 @@ tool. With no route open the hub answers a named own session exactly as it answe
 with a 403, and runs the others (`pin`, `unsend`, `delete`, ...) from the bot's number; with the
 operator key it runs them all on the default account. So on a summon, any other verb aimed at the summoned
 chat is refused in the plugin, by `chatId`, `to`, `target` or the chat in a full message id. That covers
-`chatlytics_poll`, `chatlytics_unsend`, `chatlytics_delete`, `chatlytics_pin`,
+`chatlytics_unsend`, `chatlytics_delete`, `chatlytics_pin`,
 `chatlytics_unpin` and `chatlytics_dispatch`. The same verbs on another chat stay on the bot's number.
 
 **A poll is a send.** `chatlytics_poll` posts `/api/v1/send` with `type: "poll"`, so on a summon it goes out
