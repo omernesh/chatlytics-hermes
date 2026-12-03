@@ -1,3 +1,24 @@
+## [5.7.0] - 2026-12-03
+
+### Fixed
+
+- **`chatlytics_dispatch` posts send verbs to `POST /api/v1/send`.** It sent them to `/api/v1/actions`, which
+  the hub always refuses for a bot token (403 `bot_send_via_dispatch_denied`), so a bot could not send
+  through dispatch at all (#45). Redirected, each in the `/send` shape the hub reads: `send` and `reply`
+  (text; a reply's `messageId` is the quoted message), `poll` and `sendPoll` (`type: "poll"`, the same body
+  as `chatlytics_poll`), `sendImage`, `sendVideo`, `sendFile`, `sendVoice` (media by http(s) URL),
+  `sendPollVote`, `sendLocation`, `sendContactVcard`, `sendEvent` and `sendLinkPreview`. `replyToId` becomes
+  `reply_to`. The send verbs `/send` can't carry (`forwardMessage`, `sendList`, `sendMulti`,
+  `sendButtonsReply`, the status verbs) and every other verb go to `/api/v1/actions` as before.
+
+### Changed
+
+- A dispatched send goes out like `chatlytics_send`: on a summoned turn it names the owner's session in the
+  summoned chat and the bot's elsewhere, and is refused when the route closed or the target is unclear.
+  The model's `session` (top-level or in `parameters`) is dropped for these verbs, as it already was for
+  `edit`. A media verb with a local path, a reply with no `messageId`, a poll with no `name`, a send with no
+  chat, and a poll vote whose poll id names another chat are refused without sending.
+
 ## [5.6.1] - 2026-12-03
 
 ### Fixed

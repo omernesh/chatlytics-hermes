@@ -213,6 +213,11 @@ _TARGET_PREFIX = re.compile(r"^(?:waha:|whatsapp:)?(?:chat:)?")
 _NOT_A_PERSON = ("@g.us", "@newsletter", "@broadcast")
 
 
+def strip_target_prefix(target: str) -> str:
+    """``target`` without the ``waha:`` / ``whatsapp:`` / ``chat:`` prefix the hub ignores."""
+    return _TARGET_PREFIX.sub("", target.strip())
+
+
 def send_target(scope: SummonScope, target: Any) -> str:
     """Is ``target`` this summon's chat, another chat, or can't that be told?
 

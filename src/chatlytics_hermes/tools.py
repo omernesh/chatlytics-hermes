@@ -52,7 +52,7 @@ from urllib.parse import quote
 import httpx
 
 from . import read_scope
-from .adapter import NO_TOKEN_PROMPT, _coerce_success_payload
+from .adapter import NO_TOKEN_PROMPT, _coerce_success_payload, _url_file_field
 from .client import ChatlyticsClient
 
 logger = logging.getLogger("chatlytics_hermes.tools")
@@ -906,6 +906,9 @@ DISPATCH_SCHEMA: Dict[str, Any] = {
     "title": "chatlytics_dispatch",
     "description": (
         "Dispatch any Chatlytics action by name (POST /api/v1/actions). "
+        "Send verbs (send, reply, poll, sendPoll, sendImage, sendVideo, sendFile, sendVoice, "
+        "sendPollVote, sendLocation, sendContactVcard, sendEvent, sendLinkPreview) and edit are "
+        "posted to POST /api/v1/send instead, like chatlytics_send; media must be an http(s) URL. "
         "Use chatlytics_actions to list the catalog. Use specific tools "
         "(chatlytics_send/react/...) for common operations."
     ),
@@ -1109,16 +1112,20 @@ async def chatlytics_poll(
     text = question or name
     if not text:
         return {"success": False, "error": "chatlytics_poll needs `question` (or its alias `name`)."}
-    body: Dict[str, Any] = {
+    return await _post(client, "/api/v1/send", _poll_body(chatId, text, options, multiple))
+
+
+def _poll_body(chatId: str, text: str, options: Any, multiple: Any) -> Dict[str, Any]:
+    """The ``/api/v1/send`` body of a poll: shared by ``chatlytics_poll`` and ``chatlytics_dispatch``."""
+    return {
         "chatId": chatId,
         "type": "poll",
         "poll": {
             "name": text,
-            "options": list(options),
+            "options": list(options) if isinstance(options, (list, tuple)) else options,
             "multipleAnswers": bool(multiple),
         },
     }
-    return await _post(client, "/api/v1/send", body)
 
 
 # ---------------------------------------------------------------------------
@@ -1576,6 +1583,129 @@ async def chatlytics_login(client: ChatlyticsClient) -> Dict[str, Any]:
     }
 
 
+# chatlytics.ai SEND_CLASS_ALTERNATIVE (src/bot-action-authz.ts): the send-class verbs the hub refuses on
+# /api/v1/actions for a bot token, and the /api/v1/send ``type`` that carries each. The verbs /send can't
+# carry (SEND_CLASS_NO_ROUTE: sendMulti, sendList, sendButtonsReply, forwardMessage, the status verbs) are
+# not here: they still go to /api/v1/actions, where a bot gets the hub's 403 and the operator key runs them.
+_DISPATCH_SEND_TYPES: Dict[str, str] = {
+    "send": "text",
+    "reply": "text",
+    "poll": "poll",
+    "sendPoll": "poll",
+    "sendImage": "image",
+    "sendVideo": "video",
+    "sendFile": "file",
+    "sendVoice": "voice",
+    "sendPollVote": "poll_vote",
+    "sendLocation": "location",
+    "sendContactVcard": "vcard",
+    "sendEvent": "event",
+    "sendLinkPreview": "link_preview",
+}
+
+# The action's own keys for its media, as the hub's channel.ts reads them (sendImage: image|url|file, ...).
+_DISPATCH_MEDIA_KEYS: Dict[str, Tuple[str, ...]] = {
+    "image": ("image", "url", "file"),
+    "video": ("video", "url", "file"),
+    "file": ("file", "url"),
+    "voice": ("voice", "file", "url"),
+}
+
+# The /send fields each rich type reads (chatlytics.ai src/proxy-send-rich-types.ts). They are the
+# action's own parameter names, so they pass as they are.
+_DISPATCH_RICH_FIELDS: Dict[str, Tuple[str, ...]] = {
+    "location": ("latitude", "longitude", "title", "name"),
+    "vcard": ("contacts", "fullName", "phoneNumber", "organization"),
+    "event": ("name", "startTime", "endTime", "description", "location", "extraGuestsAllowed"),
+    "link_preview": ("url", "title", "description", "text", "image"),
+    "poll_vote": ("votes", "vote"),
+}
+
+
+def _first_str(params: Dict[str, Any], *keys: str) -> Optional[str]:
+    for key in keys:
+        value = params.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def _id_chat(message_id: Optional[str]) -> Optional[str]:
+    named = read_scope.message_id_chats({"messageId": message_id}) if message_id else []
+    return named[0] if named else None
+
+
+async def _dispatch_send(client: ChatlyticsClient, action: str, params: Dict[str, Any]) -> Dict[str, Any]:
+    """A send-class ``chatlytics_dispatch`` verb, posted to ``/api/v1/send`` like ``chatlytics_send``.
+
+    DO NOT send it to ``/api/v1/actions``: the hub refuses it for a bot token, and a bot's send has to
+    pass the pairing and session checks of /send. DO NOT copy ``params`` into the body wholesale: only
+    the fields the type reads go in. A ``session`` from the model would make ``_name_outbound_session``
+    keep it on an ordinary turn, and the hub honours a session on a live reply route, so an ordinary turn
+    could write from the owner's number; and a ``messageId`` would be read as the chat the send is for.
+    ``_post`` names the account and refuses on a summon exactly as for ``chatlytics_send``.
+    """
+    send_type = _DISPATCH_SEND_TYPES[action]
+    chat = _first_str(params, "chatId", "to")
+    # The hub's precedence for the quoted message: reply_to, then replyToId, then replyTo.
+    reply_to = _first_str(params, "reply_to", "replyToId", "replyTo")
+
+    if action == "reply":
+        reply_to = _first_str(params, "messageId") or reply_to
+        if not reply_to:
+            return {"success": False, "error": "reply needs messageId, the message to quote. Nothing was sent."}
+        chat = chat or _id_chat(reply_to)
+    poll_id: Optional[str] = None
+    if send_type == "poll_vote":
+        poll_id = _first_str(params, "pollMessageId", "messageId")
+        named = _id_chat(poll_id)
+        if chat and named and not _same_chat(read_scope.strip_target_prefix(chat), named):
+            # The vote would answer a poll of another chat, from whichever account this chat is sent on.
+            return {"success": False, "error": "chatId is not the chat this poll's message id names. Nothing was sent."}
+        chat = chat or named
+    if not chat:
+        return {"success": False, "error": f"{action} needs chatId (or target). Nothing was sent."}
+
+    if send_type == "text":
+        text = params.get("text")
+        return await chatlytics_send(client, chatId=chat, text=text if isinstance(text, str) else "", replyTo=reply_to)
+    if send_type == "poll":
+        question = _first_str(params, "name", "question")
+        if not question:
+            return {"success": False, "error": f"{action} needs name (the question). Nothing was sent."}
+        multiple = next(
+            (params[k] for k in ("multipleAnswers", "allowMultiple", "multiple") if params.get(k) is not None), False
+        )
+        body = _poll_body(chat, question, params.get("options"), multiple is True)
+    elif send_type in _DISPATCH_MEDIA_KEYS:
+        body = {"chatId": chat, "type": send_type}
+        filename = _first_str(params, "filename", "fileName")
+        media = next((params[k] for k in _DISPATCH_MEDIA_KEYS[send_type] if params.get(k)), None)
+        if isinstance(media, dict):
+            body["file"] = {**media, **({"filename": filename} if filename and "filename" not in media else {})}
+        elif isinstance(media, str) and media.startswith(("http://", "https://")):
+            body["file"] = _url_file_field(media, filename)
+        else:
+            return {
+                "success": False,
+                "error": (
+                    f"{action} needs an http(s) URL of the media in `file`. Nothing was sent. For a local file "
+                    "use chatlytics_send_image / chatlytics_send_video / chatlytics_send_voice / chatlytics_send_file."
+                ),
+            }
+        caption = _first_str(params, "caption", "text")
+        if caption:
+            body["caption"] = caption
+    else:
+        body = {"chatId": chat, "type": send_type}
+        body.update({k: params[k] for k in _DISPATCH_RICH_FIELDS[send_type] if k in params})
+        if poll_id:
+            body["pollMessageId"] = poll_id
+    if reply_to and send_type != "poll_vote":
+        body["reply_to"] = reply_to
+    return await _post(client, "/api/v1/send", body)
+
+
 async def chatlytics_dispatch(
     client: ChatlyticsClient,
     *,
@@ -1602,6 +1732,10 @@ async def chatlytics_dispatch(
             text=str(merged.get("text") if merged.get("text") is not None else ""),
             chatId=merged.get("chatId") or None,
         )
+    if action in _DISPATCH_SEND_TYPES:
+        # chatlytics-hermes#45: the hub refuses every send-class verb on /api/v1/actions for a bot token
+        # (403 bot_send_via_dispatch_denied). Each one that /api/v1/send carries goes there instead.
+        return await _dispatch_send(client, action, merged)
     body: Dict[str, Any] = {"action": action}
     if merged:
         body["params"] = merged
