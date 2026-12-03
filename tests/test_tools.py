@@ -555,14 +555,6 @@ def _strict_hub(request):
             {"messageId": "m1", "chatId": CHAT_ID, "forEveryone": False},
         ),
         (
-            lambda c: chatlytics_poll(
-                c, chatId=CHAT_ID, question="q", options=["a", "b"]
-            ),
-            "poll",
-            {"chatId": CHAT_ID, "pollQuestion": "q", "pollOption": ["a", "b"],
-             "multipleAnswers": False},
-        ),
-        (
             lambda c: chatlytics_dispatch(
                 c, action="kick", target="t@g.us", parameters={"x": 1}
             ),
@@ -668,22 +660,42 @@ async def test_dispatch_edit_is_routed_to_send_and_ignores_a_model_session(
     assert not actions.called
 
 
-# Hub FIELD NAMES (channel.ts): poll reads pollQuestion/pollOption/multipleAnswers,
-# send-path actions read chatId/to only. A body can pass the strict top-level
-# check and still be ignored -- pin the names.
-_BANNED_POLL_KEYS = {"question", "options", "multiple"}
-
-
-async def test_poll_uses_hub_field_names(
+# omernesh/chatlytics-hermes#43: a bot token gets 403 bot_send_via_dispatch_denied for `poll` on
+# /api/v1/actions. Polls go through POST /api/v1/send {type:"poll", poll:{name, options,
+# multipleAnswers}} (chatlytics.ai src/mcp-server.ts send_poll handler).
+async def test_poll_posts_send_with_poll_body(
     client: ChatlyticsClient, mock_router: respx.MockRouter
 ) -> None:
-    route = mock_router.post("/api/v1/actions").mock(side_effect=_strict_hub)
-    await chatlytics_poll(client, chatId=CHAT_ID, question="q", options=["a", "b"], multiple=True)
-    params = _json.loads(route.calls.last.request.content)["params"]
-    assert not (set(params) & _BANNED_POLL_KEYS), params
-    assert params["pollQuestion"] == "q"
-    assert params["pollOption"] == ["a", "b"]
-    assert params["multipleAnswers"] is True
+    send = mock_router.post("/api/v1/send").mock(return_value=_send_ok())
+    actions = mock_router.post("/api/v1/actions").mock(return_value=httpx.Response(403, json={"error": "bot_send_via_dispatch_denied"}))
+    result = await chatlytics_poll(client, chatId=CHAT_ID, question="q", options=["a", "b"], multiple=True)
+    assert result["success"] is True, result
+    assert _json.loads(send.calls.last.request.content) == {
+        "chatId": CHAT_ID,
+        "type": "poll",
+        "poll": {"name": "q", "options": ["a", "b"], "multipleAnswers": True},
+    }
+    assert not actions.called
+
+
+async def test_poll_name_is_an_alias_of_question(
+    client: ChatlyticsClient, mock_router: respx.MockRouter
+) -> None:
+    send = mock_router.post("/api/v1/send").mock(return_value=_send_ok())
+    await chatlytics_poll(client, chatId=CHAT_ID, name="aliased", options=["a", "b"])
+    body = _json.loads(send.calls.last.request.content)
+    assert body["poll"] == {"name": "aliased", "options": ["a", "b"], "multipleAnswers": False}
+    await chatlytics_poll(client, chatId=CHAT_ID, question="q", name="ignored", options=["a", "b"])
+    assert _json.loads(send.calls.last.request.content)["poll"]["name"] == "q"
+
+
+async def test_poll_without_question_or_name_sends_nothing(
+    client: ChatlyticsClient, mock_router: respx.MockRouter
+) -> None:
+    send = mock_router.post("/api/v1/send").mock(return_value=_send_ok())
+    result = await chatlytics_poll(client, chatId=CHAT_ID, options=["a", "b"])
+    assert result["success"] is False
+    assert not send.called
 
 
 async def test_dispatch_target_maps_to_chatid_never_bare_target(

@@ -1,3 +1,15 @@
+## [5.6.1] - 2026-12-03
+
+### Fixed
+
+- **`chatlytics_poll` sends through `POST /api/v1/send` with `type: "poll"`.** It used to call the `poll`
+  action on `/api/v1/actions`, which the hub always refuses for a bot token (403
+  `bot_send_via_dispatch_denied`), so no bot could create a poll (#43). The body is
+  `{chatId, type: "poll", poll: {name, options, multipleAnswers}}`. `name` is accepted as an alias of
+  `question`; the tool's arguments are otherwise unchanged. The "may be refused" note is gone from the
+  tool description. A poll on a summoned turn now goes out like a summoned send (the owner's session),
+  and the question/name (255) and each option (100) are length-capped in the schema.
+
 ## [5.6.0] - 2026-11-12
 
 ### Fixed

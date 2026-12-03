@@ -593,22 +593,25 @@ POLL_SCHEMA: Dict[str, Any] = {
     "$schema": _DRAFT,
     "title": "chatlytics_poll",
     "description": (
-        "Create a WhatsApp poll in a chat. Bot-token callers may be refused: "
-        "poll is a send-class action, so the hub redirects bots to POST /api/v1/send."
+        "Create a WhatsApp poll in a chat. Sent through POST /api/v1/send "
+        "(type: poll), the route bot tokens use for every send. "
+        "``name`` is accepted as an alias of ``question``."
     ),
     "type": "object",
     "properties": {
         "chatId": _chat_id_field(),
-        "question": {"type": "string", "minLength": 1},
+        "question": {"type": "string", "minLength": 1, "maxLength": 255},
+        "name": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Alias of ``question``."},
         "options": {
             "type": "array",
-            "items": {"type": "string", "minLength": 1},
+            "items": {"type": "string", "minLength": 1, "maxLength": 100},
             "minItems": 2,
             "maxItems": 12,
         },
         "multiple": {"type": "boolean", "default": False, "description": "Allow multiple selections."},
     },
-    "required": ["chatId", "question", "options"],
+    "required": ["chatId", "options"],
+    "anyOf": [{"required": ["question"]}, {"required": ["name"]}],
     "additionalProperties": False,
 }
 
@@ -1090,22 +1093,32 @@ async def chatlytics_poll(
     client: ChatlyticsClient,
     *,
     chatId: str,
-    question: str,
+    question: Optional[str] = None,
     options: list,
     multiple: bool = False,
+    name: Optional[str] = None,
 ) -> Dict[str, Any]:
+    """Create a poll through ``POST /api/v1/send`` with ``type: "poll"``.
+
+    Bot tokens are refused on ``/api/v1/actions`` for every send-class action
+    (403 ``bot_send_via_dispatch_denied``; omernesh/chatlytics-hermes#43). The
+    body is the hub's ``send_poll`` shape (chatlytics.ai ``src/mcp-server.ts``
+    send_poll handler): ``poll: {name, options, multipleAnswers}``.
+    ``name`` is an alias of ``question``; ``question`` wins when both are set.
+    """
+    text = question or name
+    if not text:
+        return {"success": False, "error": "chatlytics_poll needs `question` (or its alias `name`)."}
     body: Dict[str, Any] = {
-        "action": "poll",
-        "params": {
-            "chatId": chatId,
-            # Hub poll reader (channel.ts) takes pollQuestion / pollOption /
-            # multipleAnswers; `question`/`options`/`multiple` are ignored.
-            "pollQuestion": question,
-            "pollOption": list(options),
+        "chatId": chatId,
+        "type": "poll",
+        "poll": {
+            "name": text,
+            "options": list(options),
             "multipleAnswers": bool(multiple),
         },
     }
-    return await _post(client, "/api/v1/actions", body)
+    return await _post(client, "/api/v1/send", body)
 
 
 # ---------------------------------------------------------------------------
