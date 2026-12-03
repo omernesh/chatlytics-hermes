@@ -600,11 +600,11 @@ POLL_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "properties": {
         "chatId": _chat_id_field(),
-        "question": {"type": "string", "minLength": 1},
-        "name": {"type": "string", "minLength": 1, "description": "Alias of ``question``."},
+        "question": {"type": "string", "minLength": 1, "maxLength": 255},
+        "name": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Alias of ``question``."},
         "options": {
             "type": "array",
-            "items": {"type": "string", "minLength": 1},
+            "items": {"type": "string", "minLength": 1, "maxLength": 100},
             "minItems": 2,
             "maxItems": 12,
         },

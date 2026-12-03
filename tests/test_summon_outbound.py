@@ -1723,13 +1723,11 @@ async def test_on_an_ordinary_turn_an_action_is_exactly_what_it_was() -> None:
 
 
 _OFF_ROUTE_TOOLS = [
-    (chatlytics_poll, "chatlytics_poll", {"chatId": PEER, "question": "q", "options": ["a", "b"]}),
     (chatlytics_unsend, "chatlytics_unsend", {"chatId": PEER, "messageId": "ABC"}),
     (chatlytics_delete, "chatlytics_delete", {"chatId": PEER, "messageId": "ABC"}),
     (chatlytics_pin, "chatlytics_pin", {"chatId": PEER, "messageId": "ABC"}),
     (chatlytics_unpin, "chatlytics_unpin", {"chatId": PEER, "messageId": "ABC"}),
     (chatlytics_pin, "chatlytics_pin", {"messageId": f"false_{PEER}_ABC"}),
-    (chatlytics_poll, "chatlytics_poll", {"chatId": PEER_DIGITS, "question": "q", "options": ["a", "b"]}),
     (chatlytics_dispatch, "chatlytics_dispatch", {"action": "send", "target": PEER, "parameters": {"text": "x"}}),
     (chatlytics_dispatch, "chatlytics_dispatch", {"action": "sendPoll", "parameters": {"chatId": PEER}}),
     (chatlytics_dispatch, "chatlytics_dispatch", {"action": "sendImage", "parameters": {"to": PEER}}),
@@ -1773,6 +1771,23 @@ async def test_on_an_ordinary_turn_those_actions_reach_the_hub_as_before(handler
     tool = _bound_tool(adapter, handler, name)
     await _in_turn("", lambda: tool(args))
     assert len(hub.bodies) == 1 and "session" not in hub.bodies[0][1]
+
+
+async def test_a_poll_goes_out_through_send_naming_the_turns_session() -> None:
+    # chatlytics-hermes#43: the poll is a send (type: poll), so it is named like chatlytics_send.
+    adapter, hub, conn = _adapter(_ActionHub())
+    summon = await _summon_on_route(adapter, hub, ENVELOPES["from_me_dm"], conn)
+    tool = _bound_tool(adapter, chatlytics_poll, "chatlytics_poll")
+    args = {"chatId": PEER, "question": "q", "options": ["a", "b"]}
+    out = json.loads(await _in_turn(summon.source.thread_id, lambda: tool(args)))
+    assert out["success"]
+    (path, body), = hub.bodies
+    assert path == "/api/v1/send" and body["type"] == "poll" and body["session"] == OWNER_SESSION
+    assert hub.ran == []
+    hub.bodies.clear()
+    await _in_turn("", lambda: tool(args))
+    (path, body), = hub.bodies
+    assert path == "/api/v1/send" and body["type"] == "poll" and body["session"] == BOT_SESSION
 
 
 async def test_an_edit_in_the_summoned_chat_goes_out_through_send_on_the_owners_number() -> None:
