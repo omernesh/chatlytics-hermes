@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Dict, List
 
-from chatlytics_hermes.adapter import ChatlyticsAdapter
+from chatlytics_hermes.adapter import ChatlyticsAdapter, _BotConn
 from tests._fixtures import FakePlatformConfig
 from tests.test_longpoll import BASE_URL, BOT_TOKEN, SESSION_ID
 
@@ -29,7 +29,9 @@ def _adapter(**extra_over: Any) -> ChatlyticsAdapter:
         "media_coalesce_ms": WINDOW_MS,
     }
     extra.update(extra_over)
-    return ChatlyticsAdapter(FakePlatformConfig(extra=extra))
+    a = ChatlyticsAdapter(FakePlatformConfig(extra=extra))
+    a._running = True  # a connected adapter; _coalesce_key refuses to hold otherwise
+    return a
 
 
 def _record(adapter: ChatlyticsAdapter) -> List[Any]:
@@ -147,3 +149,74 @@ async def test_disconnect_releases_a_held_media_turn() -> None:
     assert [e.text for e in events] == ["[media] video"]
     await _settle()
     assert len(events) == 1
+
+
+async def test_text_inside_the_window_merges_even_after_half_of_it() -> None:
+    a = _adapter()
+    events = _record(a)
+    await a._dispatch_envelope(_env("[media] video", media=True))
+    await asyncio.sleep(WINDOW_MS / 1000 / 2)
+    await a._dispatch_envelope(_env("forward it"))
+    assert [e.text for e in events] == ["forward it\n[media] video"]
+
+
+async def test_two_bot_connections_do_not_merge() -> None:
+    a = _adapter()
+    events = _record(a)
+    c1, c2 = _BotConn("tok-a", index=0), _BotConn("tok-b", index=1)
+    await a._dispatch_envelope(_env("[media] video", media=True), c1)
+    await a._dispatch_envelope(_env("text on the other bot"), c2)
+    assert [e.text for e in events] == ["text on the other bot"]
+    await _settle()
+    assert [e.text for e in events] == ["text on the other bot", "[media] video"]
+
+
+async def test_control_envelope_does_not_overtake_held_media() -> None:
+    a = _adapter()
+    events = _record(a)
+
+    async def _ctl(env: Dict[str, Any]) -> None:
+        events.append("CONTROL:" + env["action"])
+
+    a._handle_control_envelope = _ctl  # type: ignore[assignment]
+    await a._dispatch_envelope(_env("[media] video", media=True))
+    await a._dispatch_envelope({**_env(""), "kind": "control", "action": "interrupt"})
+    assert [e if isinstance(e, str) else e.text for e in events] == ["[media] video", "CONTROL:interrupt"]
+    await _settle()
+    assert len(events) == 2  # the released media is not sent again
+
+
+async def test_slash_command_text_is_never_merged_with_media() -> None:
+    a = _adapter()
+    events = _record(a)
+    await a._dispatch_envelope(_env("[media] video", media=True))
+    await a._dispatch_envelope(_env("/model gpt-x"))
+    assert [e.text for e in events] == ["[media] video", "/model gpt-x"]
+    await _settle()
+    assert len(events) == 2
+
+
+async def test_plaintext_gateway_command_is_never_merged_with_media() -> None:
+    a = _adapter()
+    events = _record(a)
+    await a._dispatch_envelope(_env("[media] video", media=True, chat=OWNER))
+    await a._dispatch_envelope(_env("restart gateway", chat=OWNER))
+    assert [e.text for e in events] == ["[media] video", "restart gateway"]
+
+
+async def test_nothing_is_held_once_disconnect_started() -> None:
+    a = _adapter()
+    events = _record(a)
+    await a.disconnect()
+    await a._dispatch_envelope(_env("[media] late video", media=True))
+    assert [e.text for e in events] == ["[media] late video"]  # straight through
+    assert a._held_media == {}
+
+
+async def test_merge_drops_the_duplicated_sender_tag() -> None:
+    from chatlytics_hermes.adapter import _merge_media_and_text
+    from types import SimpleNamespace
+
+    m = SimpleNamespace(text="[u1] [media: video | id: A]")
+    t = SimpleNamespace(text="[u1] forward it")
+    assert _merge_media_and_text(m, t).text == "[u1] forward it\n[media: video | id: A]"

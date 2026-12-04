@@ -625,6 +625,27 @@ def _coerce_success_payload(
 _DEFAULT_MEDIA_COALESCE_MS = 1500
 
 
+_PLAINTEXT_GATEWAY_FALLBACK = (
+    re.compile(r"^(?:please\s+)?restart\s+(?:the\s+)?(?:hermes\s+)?gateway[.!?\s]*$", re.IGNORECASE),
+    re.compile(r"^(?:please\s+)?restart\s+hermes[.!?\s]*$", re.IGNORECASE),
+)
+_LEADING_TAGS = re.compile(r"^(?:\[[^\]\n]*\] )+")
+
+
+def _is_command_text(text: Any) -> bool:
+    """True for text core treats as a command: ``/...`` or a plaintext gateway phrase."""
+    t = text.strip() if isinstance(text, str) else ""
+    if not t:
+        return False
+    if t.startswith("/"):
+        return True
+    try:
+        from gateway.platforms.base import _PLAINTEXT_GATEWAY_RESTART_PATTERNS as pats
+    except Exception:  # noqa: BLE001 -- older/other host: use the local copy
+        pats = _PLAINTEXT_GATEWAY_FALLBACK
+    return any(p.match(t) for p in pats)
+
+
 def _merge_media_and_text(media_event: Any, text_event: Any) -> Any:
     """One event for a media message and the text that followed it.
 
@@ -636,6 +657,10 @@ def _merge_media_and_text(media_event: Any, text_event: Any) -> Any:
 
     t = getattr(text_event, "text", "") or ""
     m = getattr(media_event, "text", "") or ""
+    # Both carry the same "[sender id] " / "[owner reply] " tags; keep one.
+    tags = _LEADING_TAGS.match(t)
+    if tags and m.startswith(tags.group(0)):
+        m = m[len(tags.group(0)):]
     changes: Dict[str, Any] = {"text": f"{t}\n{m}" if t and m else (t or m)}
     for field in ("media_urls", "media_types"):
         if hasattr(text_event, field):
@@ -2787,6 +2812,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         if kind is not None and kind != "message":
             if kind == "control":
+                # chatlytics#451: a held media turn was received BEFORE this
+                # control (/stop, /new ...), so it must reach core first.
+                if isinstance(chat_key, str):
+                    await self._flush_held_media(chat=chat_key)
                 await self._handle_control_envelope(env)
             else:
                 self._warn_unknown_control(
@@ -2996,8 +3025,11 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         The envelope timestamp is the server's routing time, not WhatsApp's,
         so the window is measured here, on arrival. The held turn is already
-        acked upstream; a process crash inside the window (default 1.5 s)
-        would lose it. disconnect() releases anything still held.
+        acked upstream, so a process crash inside the window loses it: at most
+        ``media_coalesce_s`` (default 1.5 s) of one lone media message per
+        sender/chat. disconnect() releases anything still held, and a control
+        envelope (/stop, /new) releases its chat's held media first. Text that
+        is a slash command or a plaintext gateway command is never merged.
         """
         key = self._coalesce_key(env, conn)
         if key is None:
@@ -3008,6 +3040,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             held_event, timer = held
             timer.cancel()
             if not env.get("has_media"):
+                if _is_command_text(env.get("text")):
+                    # A slash command or plaintext gateway command must reach
+                    # core on its own (args and phrase matching read the whole
+                    # text): media first, then the command, never merged.
+                    await self.handle_message(held_event)
+                    await self.handle_message(event)
+                    return
                 await self.handle_message(_merge_media_and_text(held_event, event))
                 return
             await self.handle_message(held_event)
@@ -3032,7 +3071,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
     def _coalesce_key(
         self, env: Dict[str, Any], conn: Optional["_BotConn"]
     ) -> Optional[tuple]:
-        if self.media_coalesce_s <= 0:
+        # Not running: disconnect() has flushed (or is flushing); nothing may
+        # be held after that or it would be lost.
+        if self.media_coalesce_s <= 0 or not self._running:
             return None
         chat, sender = env.get("entity_jid"), env.get("sender_jid")
         if not (isinstance(chat, str) and chat and isinstance(sender, str) and sender):
@@ -3050,15 +3091,23 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         except Exception:  # noqa: BLE001 -- a background release must not die silently
             logger.exception("held media turn failed to dispatch")
 
-    async def _flush_held_media(self) -> None:
-        """Dispatch every held media turn now (teardown). Never raises."""
-        held, self._held_media = self._held_media, {}
-        for event, timer in held.values():
+    async def _flush_held_media(self, chat: Optional[str] = None) -> None:
+        """Dispatch held media turns now, in arrival order. Never raises.
+
+        ``chat=None`` flushes everything (teardown); otherwise only that
+        chat's (a control envelope must not overtake its media).
+        """
+        keys = [k for k in self._held_media if chat is None or k[1] == chat]
+        for k in keys:
+            held = self._held_media.pop(k, None)
+            if held is None:
+                continue
+            event, timer = held
             timer.cancel()
             try:
                 await self.handle_message(event)
-            except Exception:  # noqa: BLE001 -- teardown never raises
-                logger.exception("held media turn failed to dispatch at disconnect")
+            except Exception:  # noqa: BLE001 -- flush never raises
+                logger.exception("held media turn failed to dispatch at flush")
 
     # --- Control envelopes (v4.3.0 — chatlytics v5.4 P6) -------------------
 
