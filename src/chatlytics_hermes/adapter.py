@@ -416,6 +416,25 @@ def _guess_content_type(filename: Optional[str]) -> str:
     return guess or "application/octet-stream"
 
 
+def _url_file_field(
+    url: str, filename: Optional[str] = None, content_type: Optional[str] = None
+) -> Dict[str, str]:
+    """The ``/api/v1/send`` ``file`` field for a remote URL: WAHA fetches it.
+
+    mimetype/filename are added when derivable so WAHA renders proper media instead of a generic
+    attachment. Shared by the adapter's media sends and ``chatlytics_dispatch``'s media verbs.
+    """
+    field: Dict[str, str] = {"url": url}
+    base = os.path.basename(url.split("?", 1)[0])
+    mime = content_type or _guess_content_type(filename or base)
+    if mime and mime != "application/octet-stream":
+        field["mimetype"] = mime
+    derived_name = filename or base or None
+    if derived_name:
+        field["filename"] = derived_name
+    return field
+
+
 def _read_file_sync(path: str) -> Tuple[bytes, str]:
     """Synchronous file read for ``asyncio.to_thread`` offload.
 
@@ -4964,18 +4983,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         # Branch 3: URL string — passthrough (WAHA fetches it).
         if isinstance(resource, str) and resource.startswith(("http://", "https://")):
-            field: Dict[str, str] = {"url": resource}
-            mime = content_type or _guess_content_type(
-                upload_filename or os.path.basename(resource.split("?", 1)[0])
-            )
-            if mime and mime != "application/octet-stream":
-                field["mimetype"] = mime
-            derived_name = upload_filename or (
-                os.path.basename(resource.split("?", 1)[0]) or None
-            )
-            if derived_name:
-                field["filename"] = derived_name
-            return field
+            return _url_file_field(resource, upload_filename, content_type)
 
         # Branch 4: string path that exists on disk — local file, inlined.
         if isinstance(resource, str) and Path(resource).expanduser().exists():

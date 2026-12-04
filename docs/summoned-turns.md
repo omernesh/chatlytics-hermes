@@ -188,16 +188,36 @@ from the wrong number.
 | A summon whose scope this process doesn't have | Nothing is sent | ERROR in the log. |
 
 This covers the reply, media, typing, the progress bubble, `chatlytics_send`, `chatlytics_reply`,
-`chatlytics_react`, the route-allowed verbs of `chatlytics_dispatch`, and the host's `send_message`
-tool. With no route open the hub answers a named own session exactly as it answers no session.
+`chatlytics_react`, the route-allowed verbs and the send verbs of `chatlytics_dispatch`, and the host's
+`send_message` tool. With no route open the hub answers a named own session exactly as it answers no session.
 
 **Actions the hub can't route.** The hub moves four `/api/v1/actions` verbs to the owner's number (`react`,
-`startTyping`, `stopTyping`, `sendSeen`). With a bot's bearer it refuses the send verbs (`poll`, `send`, ...)
-with a 403, and runs the others (`pin`, `unsend`, `delete`, ...) from the bot's number; with the
-operator key it runs them all on the default account. So on a summon, any other verb aimed at the summoned
-chat is refused in the plugin, by `chatId`, `to`, `target` or the chat in a full message id. That covers
-`chatlytics_unsend`, `chatlytics_delete`, `chatlytics_pin`,
-`chatlytics_unpin` and `chatlytics_dispatch`. The same verbs on another chat stay on the bot's number.
+`startTyping`, `stopTyping`, `sendSeen`). With a bot's bearer it refuses the send verbs with a 403, and
+runs the others (`pin`, `unsend`, `delete`, ...) from the bot's number; with the operator key it runs them
+all on the default account. So on a summon, any other verb aimed at the summoned chat is refused in the
+plugin, by `chatId`, `to`, `target` or the chat in a full message id. That covers `chatlytics_unsend`,
+`chatlytics_delete`, `chatlytics_pin`, `chatlytics_unpin`, and `chatlytics_dispatch` with any verb that
+isn't a send below, including the send verbs `/api/v1/send` can't carry (`forwardMessage`, `sendList`,
+`sendMulti`, `sendButtonsReply` and the status verbs), which still go to `/api/v1/actions`. The same verbs
+on another chat stay on the bot's number.
+
+**A dispatched send is a send.** `chatlytics_dispatch` posts the send verbs `/api/v1/send` carries to that
+route, not to `/api/v1/actions`: `send` and `reply` as text (a reply's `messageId` is the quoted message),
+`poll` and `sendPoll` as `type: "poll"`, `sendImage`, `sendVideo`, `sendFile` and `sendVoice` as media
+(an http(s) URL only), and `sendPollVote`, `sendLocation`, `sendContactVcard`, `sendEvent` and
+`sendLinkPreview` as their `/send` types (`sendLinkPreview` without an image: `/send` refuses one).
+**A vote is the voter's, so it isn't one of these sends on a summon.** `sendPollVote` aimed at the summoned
+chat, by `chatId`, `target`, `to` or the chat its poll id names, is refused with
+`summon_action_off_route`: from the owner's number it would be the owner's vote. A vote in another chat
+goes out from the bot's number. They go through the same call as `chatlytics_send`, so on a
+summon a send to the summoned chat names the owner's session and the envelope's chat id, a send to another
+chat names the bot's, a target that may be this person is refused, and a closed route is refused before
+anything is posted. The body carries only the fields the type reads: the model's `session`, top-level or
+in `parameters`, is dropped. The chat is `chatId` (or `target`, top-level or in `parameters`, or `to`),
+and it is what the account is chosen by; only a reply or a vote with
+neither takes it from its full message id, and a quoted id in another chat doesn't move the send to the
+owner's number (the hub then refuses the quote). A poll vote whose poll id names another chat than
+`chatId` is refused.
 
 **A poll is a send.** `chatlytics_poll` posts `/api/v1/send` with `type: "poll"`, so on a summon it goes out
 on the owner's number like `chatlytics_send`, and on an ordinary turn on the bot's.
@@ -509,7 +529,7 @@ What can't be decided without a real hub and real accounts. Each row says what d
 | R1 | A summon whose reply gets a 409, with the owner's DM refused too. Summon again within 30 seconds. | The new answer is in the chat and the old one never is, with no `from_me_route_expired` for the old one after the first. |
 | R2 | A summon whose `chatlytics_send` to its chat gets a 409. Summon again, and have the first turn call `chatlytics_send` to the chat. | Nothing from the first turn is in the chat. The log has `summon send refused, summon_route_closed`. The new summon's reply posts. |
 | M1 | Summon in a DM. Have the model send a file to a group the bot's session isn't in and another tenant session is. | The file is refused with `SESSION_CANNOT_REACH_TARGET`, the log has `route_closed=False`, and the turn's reply is in the summoned chat from the owner's number. |
-| A1 | Summon in a DM whose envelope has `chat_phone` and a `@lid` id. Have the model react with a message id from the search result, then pin that message and create a poll in the chat. | The reaction lands from the owner's number, with no `from_me_route_target_mismatch`. Pin and poll reach nobody, and the log has `summon send refused, summon_action_off_route` for each. |
+| A1 | Summon in a DM whose envelope has `chat_phone` and a `@lid` id. Have the model react with a message id from the search result, then pin that message and create a poll in the chat. | The reaction lands from the owner's number, with no `from_me_route_target_mismatch`. The pin reaches nobody, and the log has `summon send refused, summon_action_off_route`. The poll is a send: it posts from the owner's number, with `chatlytics_poll` and with `chatlytics_dispatch` `sendPoll` alike. |
 | H1 | Summon in a DM on a gateway with the hub's MCP server, under any server name, bearer of the summoned bot. Have the model call `send_message` to the envelope's chat id. Repeat with `send_media` and `send_poll`. | Refused each time: nothing reaches the chat from either number, and the log has `summon read refused` with `reason=hub_tool_skips_summon_checks`. The model then uses `chatlytics_send`, or the turn's reply, and that posts from the owner's number. |
 | H2 | The same, with `send_message` to the bare phone of that chat. | Refused as in H1. The person receives nothing from the bot's number. |
 | H3 | Summon, close the route with a person's message to the bot in that chat, then have the running turn call `send_message` to the chat id with no session, and again naming the owner's session. | Both refused in the plugin, so the hub's log has nothing for them. Nothing reaches the chat from either number. |

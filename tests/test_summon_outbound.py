@@ -1728,10 +1728,10 @@ _OFF_ROUTE_TOOLS = [
     (chatlytics_pin, "chatlytics_pin", {"chatId": PEER, "messageId": "ABC"}),
     (chatlytics_unpin, "chatlytics_unpin", {"chatId": PEER, "messageId": "ABC"}),
     (chatlytics_pin, "chatlytics_pin", {"messageId": f"false_{PEER}_ABC"}),
-    (chatlytics_dispatch, "chatlytics_dispatch", {"action": "send", "target": PEER, "parameters": {"text": "x"}}),
-    (chatlytics_dispatch, "chatlytics_dispatch", {"action": "sendPoll", "parameters": {"chatId": PEER}}),
-    (chatlytics_dispatch, "chatlytics_dispatch", {"action": "sendImage", "parameters": {"to": PEER}}),
+    # A send verb /api/v1/send can't carry stays on the actions dispatcher, so it is refused here. The ones
+    # it carries are sends now (chatlytics-hermes#45): see test_a_dispatched_send_in_the_summoned_chat_...
     (chatlytics_dispatch, "chatlytics_dispatch", {"action": "forwardMessage", "target": f"whatsapp:{PEER}"}),
+    (chatlytics_dispatch, "chatlytics_dispatch", {"action": "sendList", "parameters": {"chatId": PEER}}),
     (chatlytics_dispatch, "chatlytics_dispatch", {"action": "pin", "target": PEER, "session": OWNER_SESSION}),
     (chatlytics_dispatch, "chatlytics_dispatch", {"action": "someNewVerb", "parameters": {"target": PEER}}),
 ]
@@ -1788,6 +1788,167 @@ async def test_a_poll_goes_out_through_send_naming_the_turns_session() -> None:
     await _in_turn("", lambda: tool(args))
     (path, body), = hub.bodies
     assert path == "/api/v1/send" and body["type"] == "poll" and body["session"] == BOT_SESSION
+
+
+# chatlytics-hermes#45: a dispatched send verb is a send, named like chatlytics_send. One case per verb.
+_DISPATCH_SENDS = [
+    ("send", {"text": "x"}),
+    ("reply", {"messageId": f"false_{PEER}_Q", "text": "x"}),
+    ("poll", {"name": "q", "options": ["a", "b"]}),
+    ("sendPoll", {"name": "q", "options": ["a", "b"]}),
+    ("sendImage", {"file": "https://cdn.test/a.png"}),
+    ("sendVideo", {"file": "https://cdn.test/a.mp4"}),
+    ("sendFile", {"file": "https://cdn.test/a.pdf"}),
+    ("sendVoice", {"file": "https://cdn.test/a.ogg"}),
+    ("sendLocation", {"latitude": 1.0, "longitude": 2.0}),
+    ("sendContactVcard", {"contacts": [{"fullName": "A", "phoneNumber": "+10000000001"}]}),
+    ("sendEvent", {"name": "e", "startTime": 1800000000}),
+    ("sendLinkPreview", {"url": "https://example.test", "title": "t"}),
+]
+
+
+def _dispatched_send(hub: _Hub) -> Dict[str, Any]:
+    (path, body), = hub.bodies
+    assert path == "/api/v1/send" and hub.ran == []  # never the actions dispatcher
+    return body
+
+
+@pytest.mark.parametrize("action,params", _DISPATCH_SENDS)
+async def test_a_dispatched_send_in_the_summoned_chat_leaves_from_the_owner_and_elsewhere_from_the_bot(
+    action: str, params: Dict[str, Any]
+) -> None:
+    adapter, hub, conn = _adapter(_ActionHub())
+    summon = await _summon_on_route(adapter, hub, ENVELOPES["from_me_dm"], conn)
+    tool = _bound_tool(adapter, chatlytics_dispatch, "chatlytics_dispatch")
+    # In the summoned chat, in a spelling the envelope knows: the owner's session, the envelope's chat id.
+    # The model's session is not the one named.
+    args = {"action": action, "target": f"whatsapp:{PEER}", "session": BOT_SESSION, "parameters": params}
+    out = json.loads(await _in_turn(summon.source.thread_id, lambda: tool(args)))
+    assert out["success"], out
+    body = _dispatched_send(hub)
+    assert body["session"] == OWNER_SESSION and body["chatId"] == PEER
+    assert hub.left == [(OWNER_SESSION, PEER, body.get("text") or body["type"])]
+
+    # The same verb to another chat on the same summon: the bot's own session, never the owner's.
+    hub.bodies.clear(), hub.left.clear()
+    other = {k: (v.replace(PEER, "999@c.us") if isinstance(v, str) else v) for k, v in params.items()}
+    args = {"action": action, "target": "999@c.us", "session": OWNER_SESSION, "parameters": other}
+    out = json.loads(await _in_turn(summon.source.thread_id, lambda: tool(args)))
+    assert out["success"], out
+    body = _dispatched_send(hub)
+    assert body["session"] == BOT_SESSION and body["chatId"] == "999@c.us"
+    assert [s for s, _, _ in hub.left] == [BOT_SESSION]
+
+    # And on an ordinary turn, in the summoned chat: the bot's own, even with the model naming the owner's.
+    hub.bodies.clear(), hub.left.clear()
+    args = {"action": action, "target": PEER, "session": OWNER_SESSION, "parameters": {**params, "session": OWNER_SESSION}}
+    await _in_turn("", lambda: tool(args))
+    assert _dispatched_send(hub)["session"] == BOT_SESSION
+
+
+@pytest.mark.parametrize("action,params", _DISPATCH_SENDS)
+async def test_a_dispatched_send_after_the_route_closed_is_refused_and_sends_nothing(
+    action: str, params: Dict[str, Any], caplog: Any
+) -> None:
+    adapter, hub, conn = _adapter(_ActionHub())
+    summon = await _summon_on_route(adapter, hub, ENVELOPES["from_me_dm"], conn)
+    key = summon.source.thread_id
+    hub.routes.pop(PEER)  # a person's message closes the route
+    assert not (await adapter.send(PEER, "interim", metadata={"thread_id": key})).success
+    hub.routes[PEER] = OWNER_SESSION  # a new summon reopened it: the old turn stays out
+    bodies = len(hub.bodies)
+    tool = _bound_tool(adapter, chatlytics_dispatch, "chatlytics_dispatch")
+    caplog.set_level(logging.ERROR)
+    out = json.loads(await _in_turn(key, lambda: tool({"action": action, "target": PEER, "parameters": params})))
+    assert out == {"success": False, "error": read_scope.SummonRouteClosed.error}
+    assert len(hub.bodies) == bodies and hub.left == [] and hub.ran == []
+    assert "summon send refused, summon_route_closed" in caplog.text
+
+
+@pytest.mark.parametrize("args", [
+    {"action": "sendPollVote", "target": PEER, "parameters": {"pollMessageId": f"true_{PEER}_P", "votes": ["a"]}},
+    {"action": "sendPollVote", "parameters": {"pollMessageId": f"true_{PEER}_P", "votes": ["a"]}},
+    {"action": "sendPollVote", "parameters": {"chatId": f"whatsapp:{PEER}", "pollMessageId": "P", "votes": ["a"]}},
+    {"action": "sendPollVote", "parameters": {"target": PEER, "messageId": f"true_{PEER}_P", "votes": ["a"]}},
+])
+async def test_a_dispatched_vote_in_the_summoned_chat_is_refused_the_owner_never_votes(
+    args: Dict[str, Any], caplog: Any
+) -> None:
+    # Design decision (#46 review): a vote is the voter's. On a summon it would be the OWNER's vote.
+    adapter, hub, conn = _adapter(_ActionHub())
+    summon = await _summon_on_route(adapter, hub, ENVELOPES["from_me_dm"], conn)
+    tool = _bound_tool(adapter, chatlytics_dispatch, "chatlytics_dispatch")
+    caplog.set_level(logging.ERROR)
+    out = json.loads(await _in_turn(summon.source.thread_id, lambda: tool(args)))
+    assert out == {"success": False, "error": read_scope.SummonActionOffRoute.error}
+    assert hub.bodies == [] and hub.left == []
+    assert "summon send refused, summon_action_off_route" in caplog.text
+
+
+async def test_a_dispatched_vote_elsewhere_or_on_an_ordinary_turn_leaves_from_the_bot() -> None:
+    adapter, hub, conn = _adapter(_ActionHub())
+    summon = await _summon_on_route(adapter, hub, ENVELOPES["from_me_dm"], conn)
+    tool = _bound_tool(adapter, chatlytics_dispatch, "chatlytics_dispatch")
+    other = {"action": "sendPollVote", "parameters": {"pollMessageId": "true_999@c.us_P", "votes": ["a"]}}
+    assert json.loads(await _in_turn(summon.source.thread_id, lambda: tool(other)))["success"]
+    body = _dispatched_send(hub)
+    assert body["chatId"] == "999@c.us" and body["session"] == BOT_SESSION
+    hub.bodies.clear()
+    here = {"action": "sendPollVote", "target": PEER, "parameters": {"pollMessageId": f"true_{PEER}_P", "votes": ["a"]}}
+    assert json.loads(await _in_turn("", lambda: tool(here)))["success"]
+    assert _dispatched_send(hub)["session"] == BOT_SESSION
+
+
+async def test_a_target_inside_parameters_is_routed_like_the_top_level_one(caplog: Any) -> None:
+    adapter, hub, conn = _adapter(_ActionHub())
+    summon = await _summon_on_route(adapter, hub, ENVELOPES["from_me_dm"], conn)
+    tool = _bound_tool(adapter, chatlytics_dispatch, "chatlytics_dispatch")
+    key = summon.source.thread_id
+    await _in_turn(key, lambda: tool({"action": "send", "parameters": {"target": f"whatsapp:{PEER}", "text": "x"}}))
+    body = _dispatched_send(hub)
+    assert body["chatId"] == PEER and body["session"] == OWNER_SESSION
+    hub.bodies.clear()
+    await _in_turn(key, lambda: tool({"action": "send", "parameters": {"target": "999@c.us", "text": "x"}}))
+    assert _dispatched_send(hub)["session"] == BOT_SESSION
+
+    lid = await _summon_on_route(adapter, hub, LID_DM, conn)  # no chat_phone: a phone may be this person
+    hub.bodies.clear()
+    caplog.set_level(logging.ERROR)
+    out = json.loads(await _in_turn(lid.source.thread_id, lambda: tool(
+        {"action": "send", "parameters": {"target": PHONE_JID, "text": "x"}})))
+    assert out == {"success": False, "error": read_scope.SummonTargetUnclear.error} and hub.bodies == []
+
+
+async def test_a_dispatched_send_to_what_may_be_this_person_is_refused(caplog: Any) -> None:
+    adapter, hub, conn = _adapter(_ActionHub())
+    summon = await _summon_on_route(adapter, hub, LID_DM, conn)  # no chat_phone
+    tool = _bound_tool(adapter, chatlytics_dispatch, "chatlytics_dispatch")
+    caplog.set_level(logging.ERROR)
+    for action, params in (("send", {"text": "x"}), ("sendLocation", {"latitude": 1.0, "longitude": 2.0})):
+        out = json.loads(await _in_turn(summon.source.thread_id, lambda: tool(
+            {"action": action, "target": PHONE_JID, "parameters": params})))
+        assert out == {"success": False, "error": read_scope.SummonTargetUnclear.error}
+    assert hub.bodies == [] and "summon send refused, summon_target_unclear" in caplog.text
+
+
+async def test_a_dispatched_send_of_a_lost_summon_is_refused() -> None:
+    adapter, hub, _ = _adapter(_ActionHub())
+    tool = _bound_tool(adapter, chatlytics_dispatch, "chatlytics_dispatch")
+    out = json.loads(await _in_turn(read_scope.LOST_KEY, lambda: tool(
+        {"action": "sendPoll", "target": PEER, "parameters": {"name": "q", "options": ["a", "b"]}})))
+    assert out == {"success": False, "error": read_scope.SummonScopeLost.error} and hub.bodies == []
+
+
+async def test_a_dispatched_reply_quoting_the_summoned_chat_into_another_chat_stays_on_the_bot() -> None:
+    # The quoted id names the summoned chat, but the send is for another one: the chat decides the account,
+    # not the quote, so nothing leaves the owner's number for that chat (the hub then refuses the quote, 422).
+    adapter, hub, conn = _adapter(_ActionHub())
+    summon = await _summon_on_route(adapter, hub, ENVELOPES["from_me_dm"], conn)
+    tool = _bound_tool(adapter, chatlytics_dispatch, "chatlytics_dispatch")
+    await _in_turn(summon.source.thread_id, lambda: tool(
+        {"action": "reply", "target": "999@c.us", "parameters": {"messageId": f"false_{PEER}_Q", "text": "x"}}))
+    body = _dispatched_send(hub)
+    assert body["chatId"] == "999@c.us" and body["session"] == BOT_SESSION
 
 
 async def test_an_edit_in_the_summoned_chat_goes_out_through_send_on_the_owners_number() -> None:

@@ -698,6 +698,142 @@ async def test_poll_without_question_or_name_sends_nothing(
     assert not send.called
 
 
+# omernesh/chatlytics-hermes#45: every send-class verb the hub refuses on /api/v1/actions for a bot
+# token (chatlytics.ai SEND_CLASS_ALTERNATIVE) goes to /api/v1/send, in the shape that route reads
+# (chatlytics.ai src/proxy-send-handler.ts, src/proxy-send-rich-types.ts). Fake ids only.
+DM = "15550001234@c.us"
+QUOTED = f"false_{CHAT_ID}_Q1"
+POLL_MID = f"true_{CHAT_ID}_P1"
+
+_DISPATCH_SEND_CASES = [
+    ("send", {"text": "hi"}, {"chatId": CHAT_ID, "text": "hi"}),
+    ("send", {"text": "hi", "replyToId": QUOTED}, {"chatId": CHAT_ID, "text": "hi", "replyTo": QUOTED}),
+    ("reply", {"messageId": QUOTED, "text": "re"}, {"chatId": CHAT_ID, "text": "re", "replyTo": QUOTED}),
+    ("poll", {"name": "q", "options": ["a", "b"], "multipleAnswers": True},
+     {"chatId": CHAT_ID, "type": "poll", "poll": {"name": "q", "options": ["a", "b"], "multipleAnswers": True}}),
+    ("sendPoll", {"name": "q", "options": ["a", "b"], "replyToId": QUOTED},
+     {"chatId": CHAT_ID, "type": "poll", "poll": {"name": "q", "options": ["a", "b"], "multipleAnswers": False},
+      "reply_to": QUOTED}),
+    ("sendImage", {"file": "https://cdn.test/a.png", "caption": "c", "replyToId": QUOTED},
+     {"chatId": CHAT_ID, "type": "image", "file": {"url": "https://cdn.test/a.png", "mimetype": "image/png", "filename": "a.png"},
+      "caption": "c", "reply_to": QUOTED}),
+    ("sendVideo", {"url": "https://cdn.test/v.mp4"},
+     {"chatId": CHAT_ID, "type": "video", "file": {"url": "https://cdn.test/v.mp4", "mimetype": "video/mp4", "filename": "v.mp4"}}),
+    ("sendFile", {"file": "https://cdn.test/dl?id=7", "filename": "report.pdf", "caption": "r"},
+     {"chatId": CHAT_ID, "type": "file",
+      "file": {"url": "https://cdn.test/dl?id=7", "mimetype": "application/pdf", "filename": "report.pdf"}, "caption": "r"}),
+    ("sendVoice", {"voice": {"url": "https://cdn.test/n.ogg", "mimetype": "audio/ogg; codecs=opus"}},
+     {"chatId": CHAT_ID, "type": "voice", "file": {"url": "https://cdn.test/n.ogg", "mimetype": "audio/ogg; codecs=opus"}}),
+    ("sendPollVote", {"pollMessageId": POLL_MID, "votes": ["a"]},
+     {"chatId": CHAT_ID, "type": "poll_vote", "votes": ["a"], "pollMessageId": POLL_MID}),
+    ("sendLocation", {"latitude": 32.08, "longitude": 34.78, "title": "Here", "replyToId": QUOTED},
+     {"chatId": CHAT_ID, "type": "location", "latitude": 32.08, "longitude": 34.78, "title": "Here", "reply_to": QUOTED}),
+    ("sendContactVcard", {"contacts": [{"fullName": "A B", "phoneNumber": "+10000000001"}]},
+     {"chatId": CHAT_ID, "type": "vcard", "contacts": [{"fullName": "A B", "phoneNumber": "+10000000001"}]}),
+    ("sendEvent", {"name": "Meet", "startTime": 1800000000, "description": "d"},
+     {"chatId": CHAT_ID, "type": "event", "name": "Meet", "startTime": 1800000000, "description": "d"}),
+    ("sendLinkPreview", {"url": "https://example.test/x", "title": "X", "text": "see https://example.test/x"},
+     {"chatId": CHAT_ID, "type": "link_preview", "url": "https://example.test/x", "title": "X",
+      "text": "see https://example.test/x"}),
+]
+
+
+@pytest.mark.parametrize("action,params,expected", _DISPATCH_SEND_CASES, ids=[c[0] + str(i) for i, c in enumerate(_DISPATCH_SEND_CASES)])
+async def test_dispatch_send_verbs_post_send_in_its_shape(
+    client: ChatlyticsClient, mock_router: respx.MockRouter, action, params, expected
+) -> None:
+    send = mock_router.post("/api/v1/send").mock(return_value=_send_ok())
+    actions = mock_router.post("/api/v1/actions").mock(
+        return_value=httpx.Response(403, json={"success": False, "error": "bot_send_via_dispatch_denied"})
+    )
+    # A model-chosen session, inside params or top-level, never reaches /send.
+    result = await chatlytics_dispatch(
+        client, action=action, target=CHAT_ID, parameters={**params, "session": "theirs"}, session="theirs"
+    )
+    assert result["success"] is True, result
+    assert _json.loads(send.calls.last.request.content) == expected
+    assert not actions.called
+
+
+async def test_dispatch_reply_and_vote_take_the_chat_from_a_full_message_id(
+    client: ChatlyticsClient, mock_router: respx.MockRouter
+) -> None:
+    send = mock_router.post("/api/v1/send").mock(return_value=_send_ok())
+    await chatlytics_dispatch(client, action="reply", parameters={"messageId": QUOTED, "text": "re"})
+    assert _json.loads(send.calls.last.request.content)["chatId"] == CHAT_ID
+    await chatlytics_dispatch(client, action="sendPollVote", parameters={"messageId": POLL_MID, "votes": ["a"]})
+    body = _json.loads(send.calls.last.request.content)
+    assert body["chatId"] == CHAT_ID and body["pollMessageId"] == POLL_MID and "messageId" not in body
+
+
+@pytest.mark.parametrize("action,target,params,needle", [
+    ("sendImage", CHAT_ID, {"file": "/tmp/a.png"}, "http(s) URL"),
+    ("sendFile", CHAT_ID, {}, "http(s) URL"),
+    ("reply", CHAT_ID, {"text": "re"}, "messageId"),
+    ("send", None, {"text": "hi"}, "chatId"),
+    ("sendPoll", CHAT_ID, {"options": ["a", "b"]}, "name"),
+    ("sendPollVote", DM, {"pollMessageId": POLL_MID, "votes": ["a"]}, "poll's message id"),
+    # The hub's /send refuses an image on link_preview (400); the model is told here, before posting.
+    ("sendLinkPreview", CHAT_ID, {"url": "https://example.test/x", "title": "X", "image": "https://cdn.test/i.png"}, "image"),
+])
+async def test_dispatch_send_verbs_that_cant_be_shaped_send_nothing(
+    client: ChatlyticsClient, mock_router: respx.MockRouter, action, target, params, needle
+) -> None:
+    send = mock_router.post("/api/v1/send").mock(return_value=_send_ok())
+    actions = mock_router.post("/api/v1/actions").mock(return_value=httpx.Response(200, json={"success": True}))
+    result = await chatlytics_dispatch(client, action=action, target=target, parameters=params)
+    assert result["success"] is False and needle in result["error"] and "Nothing was sent" in result["error"]
+    assert not send.called and not actions.called
+
+
+# The /actions `send` aliases (chatlytics.ai channel.ts): `message` is the text, and a `contacts` array
+# is sent as vCards. `text` wins over `message`, as there.
+@pytest.mark.parametrize("params,expected", [
+    ({"message": "hi"}, {"chatId": CHAT_ID, "text": "hi"}),
+    ({"text": "t", "message": "m"}, {"chatId": CHAT_ID, "text": "t"}),
+    ({"contacts": [{"fullName": "A B", "phoneNumber": "+10000000001"}], "replyToId": QUOTED},
+     {"chatId": CHAT_ID, "type": "vcard", "contacts": [{"fullName": "A B", "phoneNumber": "+10000000001"}],
+      "reply_to": QUOTED}),
+])
+async def test_dispatch_send_keeps_the_actions_aliases(
+    client: ChatlyticsClient, mock_router: respx.MockRouter, params, expected
+) -> None:
+    send = mock_router.post("/api/v1/send").mock(return_value=_send_ok())
+    assert (await chatlytics_dispatch(client, action="send", target=CHAT_ID, parameters=params))["success"] is True
+    assert _json.loads(send.calls.last.request.content) == expected
+
+
+async def test_dispatch_send_reads_target_inside_parameters(
+    client: ChatlyticsClient, mock_router: respx.MockRouter
+) -> None:
+    send = mock_router.post("/api/v1/send").mock(return_value=_send_ok())
+    assert (await chatlytics_dispatch(client, action="send", parameters={"target": CHAT_ID, "text": "hi"}))["success"]
+    assert _json.loads(send.calls.last.request.content) == {"chatId": CHAT_ID, "text": "hi"}
+    # An explicit chatId still wins, as for the top-level target.
+    await chatlytics_dispatch(client, action="send", parameters={"target": DM, "chatId": CHAT_ID, "text": "hi"})
+    assert _json.loads(send.calls.last.request.content)["chatId"] == CHAT_ID
+
+
+def test_dispatch_schema_says_the_session_is_ignored_for_sends() -> None:
+    from chatlytics_hermes.tools import DISPATCH_SCHEMA
+
+    text = DISPATCH_SCHEMA["properties"]["session"]["description"]
+    assert "Ignored for send verbs and edit" in text
+
+
+@pytest.mark.parametrize("action", ["forwardMessage", "sendList", "sendTextStatus", "someNewVerb"])
+async def test_dispatch_verbs_send_cant_carry_still_go_to_actions(
+    client: ChatlyticsClient, mock_router: respx.MockRouter, action
+) -> None:
+    send = mock_router.post("/api/v1/send").mock(return_value=_send_ok())
+    actions = mock_router.post("/api/v1/actions").mock(side_effect=_strict_hub)
+    await chatlytics_dispatch(client, action=action, target=CHAT_ID, parameters={"x": 1}, session="s")
+    assert _json.loads(actions.calls.last.request.content) == {
+        "action": action, "params": {"chatId": CHAT_ID, "x": 1}, "session": "s",
+    }
+    assert not send.called
+
+
 async def test_dispatch_target_maps_to_chatid_never_bare_target(
     client: ChatlyticsClient, mock_router: respx.MockRouter
 ) -> None:
