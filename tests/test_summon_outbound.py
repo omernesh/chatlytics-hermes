@@ -1800,7 +1800,6 @@ _DISPATCH_SENDS = [
     ("sendVideo", {"file": "https://cdn.test/a.mp4"}),
     ("sendFile", {"file": "https://cdn.test/a.pdf"}),
     ("sendVoice", {"file": "https://cdn.test/a.ogg"}),
-    ("sendPollVote", {"pollMessageId": f"true_{PEER}_P", "votes": ["a"]}),
     ("sendLocation", {"latitude": 1.0, "longitude": 2.0}),
     ("sendContactVcard", {"contacts": [{"fullName": "A", "phoneNumber": "+10000000001"}]}),
     ("sendEvent", {"name": "e", "startTime": 1800000000}),
@@ -1864,6 +1863,60 @@ async def test_a_dispatched_send_after_the_route_closed_is_refused_and_sends_not
     assert out == {"success": False, "error": read_scope.SummonRouteClosed.error}
     assert len(hub.bodies) == bodies and hub.left == [] and hub.ran == []
     assert "summon send refused, summon_route_closed" in caplog.text
+
+
+@pytest.mark.parametrize("args", [
+    {"action": "sendPollVote", "target": PEER, "parameters": {"pollMessageId": f"true_{PEER}_P", "votes": ["a"]}},
+    {"action": "sendPollVote", "parameters": {"pollMessageId": f"true_{PEER}_P", "votes": ["a"]}},
+    {"action": "sendPollVote", "parameters": {"chatId": f"whatsapp:{PEER}", "pollMessageId": "P", "votes": ["a"]}},
+    {"action": "sendPollVote", "parameters": {"target": PEER, "messageId": f"true_{PEER}_P", "votes": ["a"]}},
+])
+async def test_a_dispatched_vote_in_the_summoned_chat_is_refused_the_owner_never_votes(
+    args: Dict[str, Any], caplog: Any
+) -> None:
+    # Design decision (#46 review): a vote is the voter's. On a summon it would be the OWNER's vote.
+    adapter, hub, conn = _adapter(_ActionHub())
+    summon = await _summon_on_route(adapter, hub, ENVELOPES["from_me_dm"], conn)
+    tool = _bound_tool(adapter, chatlytics_dispatch, "chatlytics_dispatch")
+    caplog.set_level(logging.ERROR)
+    out = json.loads(await _in_turn(summon.source.thread_id, lambda: tool(args)))
+    assert out == {"success": False, "error": read_scope.SummonActionOffRoute.error}
+    assert hub.bodies == [] and hub.left == []
+    assert "summon send refused, summon_action_off_route" in caplog.text
+
+
+async def test_a_dispatched_vote_elsewhere_or_on_an_ordinary_turn_leaves_from_the_bot() -> None:
+    adapter, hub, conn = _adapter(_ActionHub())
+    summon = await _summon_on_route(adapter, hub, ENVELOPES["from_me_dm"], conn)
+    tool = _bound_tool(adapter, chatlytics_dispatch, "chatlytics_dispatch")
+    other = {"action": "sendPollVote", "parameters": {"pollMessageId": "true_999@c.us_P", "votes": ["a"]}}
+    assert json.loads(await _in_turn(summon.source.thread_id, lambda: tool(other)))["success"]
+    body = _dispatched_send(hub)
+    assert body["chatId"] == "999@c.us" and body["session"] == BOT_SESSION
+    hub.bodies.clear()
+    here = {"action": "sendPollVote", "target": PEER, "parameters": {"pollMessageId": f"true_{PEER}_P", "votes": ["a"]}}
+    assert json.loads(await _in_turn("", lambda: tool(here)))["success"]
+    assert _dispatched_send(hub)["session"] == BOT_SESSION
+
+
+async def test_a_target_inside_parameters_is_routed_like_the_top_level_one(caplog: Any) -> None:
+    adapter, hub, conn = _adapter(_ActionHub())
+    summon = await _summon_on_route(adapter, hub, ENVELOPES["from_me_dm"], conn)
+    tool = _bound_tool(adapter, chatlytics_dispatch, "chatlytics_dispatch")
+    key = summon.source.thread_id
+    await _in_turn(key, lambda: tool({"action": "send", "parameters": {"target": f"whatsapp:{PEER}", "text": "x"}}))
+    body = _dispatched_send(hub)
+    assert body["chatId"] == PEER and body["session"] == OWNER_SESSION
+    hub.bodies.clear()
+    await _in_turn(key, lambda: tool({"action": "send", "parameters": {"target": "999@c.us", "text": "x"}}))
+    assert _dispatched_send(hub)["session"] == BOT_SESSION
+
+    lid = await _summon_on_route(adapter, hub, LID_DM, conn)  # no chat_phone: a phone may be this person
+    hub.bodies.clear()
+    caplog.set_level(logging.ERROR)
+    out = json.loads(await _in_turn(lid.source.thread_id, lambda: tool(
+        {"action": "send", "parameters": {"target": PHONE_JID, "text": "x"}})))
+    assert out == {"success": False, "error": read_scope.SummonTargetUnclear.error} and hub.bodies == []
 
 
 async def test_a_dispatched_send_to_what_may_be_this_person_is_refused(caplog: Any) -> None:

@@ -917,7 +917,13 @@ DISPATCH_SCHEMA: Dict[str, Any] = {
         "action": {"type": "string", "minLength": 1, "description": "Action name from the catalog."},
         "target": {"type": "string", "description": "Optional chat ID / JID / contact name (action-dependent)."},
         "parameters": {"type": "object", "description": "Action-specific parameters."},
-        "session": {"type": "string", "description": "Optional session ID."},
+        "session": {
+            "type": "string",
+            "description": (
+                "Optional session ID. Ignored for send verbs and edit: those go through POST /api/v1/send, "
+                "which sends from the turn's own account."
+            ),
+        },
     },
     "required": ["action"],
     "additionalProperties": False,
@@ -1617,7 +1623,7 @@ _DISPATCH_RICH_FIELDS: Dict[str, Tuple[str, ...]] = {
     "location": ("latitude", "longitude", "title", "name"),
     "vcard": ("contacts", "fullName", "phoneNumber", "organization"),
     "event": ("name", "startTime", "endTime", "description", "location", "extraGuestsAllowed"),
-    "link_preview": ("url", "title", "description", "text", "image"),
+    "link_preview": ("url", "title", "description", "text"),
     "poll_vote": ("votes", "vote"),
 }
 
@@ -1646,7 +1652,11 @@ async def _dispatch_send(client: ChatlyticsClient, action: str, params: Dict[str
     ``_post`` names the account and refuses on a summon exactly as for ``chatlytics_send``.
     """
     send_type = _DISPATCH_SEND_TYPES[action]
-    chat = _first_str(params, "chatId", "to")
+    if action == "send" and isinstance(params.get("contacts"), list):
+        send_type = "vcard"  # The hub's `send` action sent a contacts array as vCards (channel.ts).
+    # `target` inside parameters is the same as the top-level one: it only ever becomes the chatId, and
+    # the chatId is what _post routes on.
+    chat = _first_str(params, "chatId", "to", "target")
     # The hub's precedence for the quoted message: reply_to, then replyToId, then replyTo.
     reply_to = _first_str(params, "reply_to", "replyToId", "replyTo")
 
@@ -1665,9 +1675,28 @@ async def _dispatch_send(client: ChatlyticsClient, action: str, params: Dict[str
         chat = chat or named
     if not chat:
         return {"success": False, "error": f"{action} needs chatId (or target). Nothing was sent."}
+    if send_type == "poll_vote":
+        # DO NOT REMOVE. A vote is the voter's: on a summon, a vote in the summoned chat would be cast
+        # as the OWNER, from the owner's number. Refused there, as main's refuse_off_route_action did
+        # for the sendPollVote action; a vote in another chat stays on the bot's number.
+        try:
+            read_scope.refuse_off_route_action({"chatId": chat, "messageId": poll_id})
+        except read_scope.SummonSendRefused as exc:
+            read_scope.log_send_refused(exc, chat, read_scope.current_turn_key())
+            return {"success": False, "error": exc.error}
+    if send_type == "link_preview" and params.get("image") is not None:
+        return {
+            "success": False,
+            "error": (
+                "sendLinkPreview can't carry an image through /api/v1/send: the preview image would be fetched "
+                "from a URL the model gave. Send it without image. Nothing was sent."
+            ),
+        }
 
     if send_type == "text":
         text = params.get("text")
+        if not isinstance(text, str):
+            text = params.get("message")  # The hub's `send` action took `message` as the text.
         return await chatlytics_send(client, chatId=chat, text=text if isinstance(text, str) else "", replyTo=reply_to)
     if send_type == "poll":
         question = _first_str(params, "name", "question")

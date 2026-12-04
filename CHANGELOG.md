@@ -8,7 +8,8 @@
   (text; a reply's `messageId` is the quoted message), `poll` and `sendPoll` (`type: "poll"`, the same body
   as `chatlytics_poll`), `sendImage`, `sendVideo`, `sendFile`, `sendVoice` (media by http(s) URL),
   `sendPollVote`, `sendLocation`, `sendContactVcard`, `sendEvent` and `sendLinkPreview`. `replyToId` becomes
-  `reply_to`. The send verbs `/send` can't carry (`forwardMessage`, `sendList`, `sendMulti`,
+  `reply_to`. The `/actions` aliases of `send` are kept: `message` is the text, and a `contacts` array goes
+  out as vCards (`type: "vcard"`). A `target` inside `parameters` is read as the chat, like the top-level one. The send verbs `/send` can't carry (`forwardMessage`, `sendList`, `sendMulti`,
   `sendButtonsReply`, the status verbs) and every other verb go to `/api/v1/actions` as before.
 
 ### Changed
@@ -16,8 +17,11 @@
 - A dispatched send goes out like `chatlytics_send`: on a summoned turn it names the owner's session in the
   summoned chat and the bot's elsewhere, and is refused when the route closed or the target is unclear.
   The model's `session` (top-level or in `parameters`) is dropped for these verbs, as it already was for
-  `edit`. A media verb with a local path, a reply with no `messageId`, a poll with no `name`, a send with no
-  chat, and a poll vote whose poll id names another chat are refused without sending.
+  `edit`; the tool schema says so. A media verb with a local path, a reply with no `messageId`, a poll with no
+  `name`, a send with no chat, a poll vote whose poll id names another chat, and `sendLinkPreview` with an
+  `image` (which `/send` refuses) are refused without sending.
+- **A summon never casts the owner's vote.** `sendPollVote` aimed at the summoned chat stays refused
+  (`summon_action_off_route`), as before; a vote in another chat goes out from the bot's number.
 
 ## [5.6.1] - 2026-12-03
 

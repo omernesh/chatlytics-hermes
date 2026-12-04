@@ -205,11 +205,16 @@ on another chat stay on the bot's number.
 route, not to `/api/v1/actions`: `send` and `reply` as text (a reply's `messageId` is the quoted message),
 `poll` and `sendPoll` as `type: "poll"`, `sendImage`, `sendVideo`, `sendFile` and `sendVoice` as media
 (an http(s) URL only), and `sendPollVote`, `sendLocation`, `sendContactVcard`, `sendEvent` and
-`sendLinkPreview` as their `/send` types. They go through the same call as `chatlytics_send`, so on a
+`sendLinkPreview` as their `/send` types (`sendLinkPreview` without an image: `/send` refuses one).
+**A vote is the voter's, so it isn't one of these sends on a summon.** `sendPollVote` aimed at the summoned
+chat, by `chatId`, `target`, `to` or the chat its poll id names, is refused with
+`summon_action_off_route`: from the owner's number it would be the owner's vote. A vote in another chat
+goes out from the bot's number. They go through the same call as `chatlytics_send`, so on a
 summon a send to the summoned chat names the owner's session and the envelope's chat id, a send to another
 chat names the bot's, a target that may be this person is refused, and a closed route is refused before
 anything is posted. The body carries only the fields the type reads: the model's `session`, top-level or
-in `parameters`, is dropped. The chat is `chatId` (or `target`, or `to`); only a reply or a vote with
+in `parameters`, is dropped. The chat is `chatId` (or `target`, top-level or in `parameters`, or `to`),
+and it is what the account is chosen by; only a reply or a vote with
 neither takes it from its full message id, and a quoted id in another chat doesn't move the send to the
 owner's number (the hub then refuses the quote). A poll vote whose poll id names another chat than
 `chatId` is refused.

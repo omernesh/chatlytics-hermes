@@ -773,6 +773,8 @@ async def test_dispatch_reply_and_vote_take_the_chat_from_a_full_message_id(
     ("send", None, {"text": "hi"}, "chatId"),
     ("sendPoll", CHAT_ID, {"options": ["a", "b"]}, "name"),
     ("sendPollVote", DM, {"pollMessageId": POLL_MID, "votes": ["a"]}, "poll's message id"),
+    # The hub's /send refuses an image on link_preview (400); the model is told here, before posting.
+    ("sendLinkPreview", CHAT_ID, {"url": "https://example.test/x", "title": "X", "image": "https://cdn.test/i.png"}, "image"),
 ])
 async def test_dispatch_send_verbs_that_cant_be_shaped_send_nothing(
     client: ChatlyticsClient, mock_router: respx.MockRouter, action, target, params, needle
@@ -782,6 +784,41 @@ async def test_dispatch_send_verbs_that_cant_be_shaped_send_nothing(
     result = await chatlytics_dispatch(client, action=action, target=target, parameters=params)
     assert result["success"] is False and needle in result["error"] and "Nothing was sent" in result["error"]
     assert not send.called and not actions.called
+
+
+# The /actions `send` aliases (chatlytics.ai channel.ts): `message` is the text, and a `contacts` array
+# is sent as vCards. `text` wins over `message`, as there.
+@pytest.mark.parametrize("params,expected", [
+    ({"message": "hi"}, {"chatId": CHAT_ID, "text": "hi"}),
+    ({"text": "t", "message": "m"}, {"chatId": CHAT_ID, "text": "t"}),
+    ({"contacts": [{"fullName": "A B", "phoneNumber": "+10000000001"}], "replyToId": QUOTED},
+     {"chatId": CHAT_ID, "type": "vcard", "contacts": [{"fullName": "A B", "phoneNumber": "+10000000001"}],
+      "reply_to": QUOTED}),
+])
+async def test_dispatch_send_keeps_the_actions_aliases(
+    client: ChatlyticsClient, mock_router: respx.MockRouter, params, expected
+) -> None:
+    send = mock_router.post("/api/v1/send").mock(return_value=_send_ok())
+    assert (await chatlytics_dispatch(client, action="send", target=CHAT_ID, parameters=params))["success"] is True
+    assert _json.loads(send.calls.last.request.content) == expected
+
+
+async def test_dispatch_send_reads_target_inside_parameters(
+    client: ChatlyticsClient, mock_router: respx.MockRouter
+) -> None:
+    send = mock_router.post("/api/v1/send").mock(return_value=_send_ok())
+    assert (await chatlytics_dispatch(client, action="send", parameters={"target": CHAT_ID, "text": "hi"}))["success"]
+    assert _json.loads(send.calls.last.request.content) == {"chatId": CHAT_ID, "text": "hi"}
+    # An explicit chatId still wins, as for the top-level target.
+    await chatlytics_dispatch(client, action="send", parameters={"target": DM, "chatId": CHAT_ID, "text": "hi"})
+    assert _json.loads(send.calls.last.request.content)["chatId"] == CHAT_ID
+
+
+def test_dispatch_schema_says_the_session_is_ignored_for_sends() -> None:
+    from chatlytics_hermes.tools import DISPATCH_SCHEMA
+
+    text = DISPATCH_SCHEMA["properties"]["session"]["description"]
+    assert "Ignored for send verbs and edit" in text
 
 
 @pytest.mark.parametrize("action", ["forwardMessage", "sendList", "sendTextStatus", "someNewVerb"])
