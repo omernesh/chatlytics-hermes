@@ -487,7 +487,9 @@ A host without this key (0.22.5) behaves as before. Nothing here has run from a 
 
 ### What doesn't change
 
-Accounts, routes, session keys, history, memory (the memory strip stays summon-only), the owner-DM fallback, the bubble, the home-channel notice and redelivery. A limited turn keeps its `source.thread_id`, starts no clean session, and keeps `chatlytics_send` and the hub's MCP send tools: `hub_tool_skips_summon_checks` and `summon_action_off_route` are summon-only. The scope has `kind` chat and its own tables, and its key isn't in the summon format, so nothing on the send path can take it for a summon.
+Accounts, routes, session keys, history, the owner-DM fallback, the bubble, the home-channel notice and redelivery. A limited turn keeps its `source.thread_id`, starts no clean session, and keeps `chatlytics_send` and the hub's MCP send tools: `hub_tool_skips_summon_checks` and `summon_action_off_route` are summon-only. The scope has `kind` chat and its own tables, and its key isn't in the summon format, so nothing on the send path can take it for a summon.
+
+Memory is the one exception (chatlytics#952, 2026-11-03): in a direct chat, the memory strip also keys on this line, so a DM from anyone but the owner loses the owner's memory as a summon does. A group's line keeps it. A DM with no line, or on a host that can't strip, is refused before dispatch (`memory_strip.chat_refusal`).
 
 The line and its key are the same on every turn of a chat in one process, so the system prompt doesn't change from turn to turn and a session that keeps its history keeps its provider cache.
 

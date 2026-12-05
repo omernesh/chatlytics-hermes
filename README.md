@@ -255,10 +255,17 @@ See [docs/features.md](docs/features.md) for the full behavior contracts.
   `chatlytics#956: summon read refused tool=... reason=... scope=... turn=...`. Summons
   are refused on a host that can't run the hooks.
 - **Full read access only in the owner's own DM with the bot (chatlytics#956)**: every other
-  Chatlytics turn reads only its chat on the bot's own session, and keeps its session, history,
-  memory and sends. The owner is `allow_admin_from`, so a bot without one is limited on every
+  Chatlytics turn reads only its chat on the bot's own session, and keeps its session, history
+  and sends. The owner is `allow_admin_from`, so a bot without one is limited on every
   turn, and an owner reached under both `@c.us` and `@lid` must list both. See
   [The chat read scope](docs/summoned-turns.md#the-chat-read-scope).
+- **The owner's memory stays out of a direct chat with anyone else (chatlytics#952)**: a DM
+  to the bot's own number from anyone but the owner is answered to that person, so its
+  requests lose the memory fences, the memory blocks and stored text in `memory` tool
+  results, as a summoned turn does. The owner's own DM with the bot and group chats keep
+  their memory. The owner check is the read scope's (`allow_admin_from`), so a bot without
+  one strips every DM. Such a DM is refused, with an ERROR naming chatlytics#952, on a host
+  that can't strip memory or when the turn's prompt lost its read limit line.
 - **Tools work everywhere (v4.5.2/v4.5.3)** — a module-level live-adapter
   registry fixed "adapter is not connected" on hermes 0.16 longpoll
   gateways, and host-injected kwargs (e.g. `task_id`) are now filtered to

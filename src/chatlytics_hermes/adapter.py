@@ -2986,6 +2986,16 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     "configured channel prompt was dropped for chat %s",
                     body["chatId"],
                 )
+        # chatlytics#952: a direct chat with anyone but the owner runs without the owner's memory,
+        # or not at all. Checked on the final prompt. See memory_strip.chat_refusal. Keep in sync
+        # with inbound.py. DO NOT REMOVE.
+        if not is_summon:
+            refusal = memory_strip.chat_refusal(
+                env, event, getattr(self.config, "extra", None) or {}, authenticated=True,
+            )
+            if refusal:
+                memory_strip.log_chat_refused(body["chatId"], refusal)
+                return
 
         # #5: a refusal must never be silent — WARN with the reason before the
         # gateway (which logs only "Unauthorized user") drops it.

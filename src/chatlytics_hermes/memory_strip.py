@@ -45,6 +45,14 @@ Fail closed, because a silent no-op after a hermes-agent upgrade is the main ris
   locks the request down;
 - a ``memory`` tool result that can't be parsed is replaced with a fixed error.
 
+Third-party direct chats with the bot's own number (Omer, 2026-11-03, chatlytics#952): every
+direct chat but the owner's own DM with the bot carries the chat read scope's line (read_scope.py),
+and the reply goes to the other person, so the request is stripped the same way, cut at that line.
+The owner check is ``owner.is_owner_dm``, the one that lifts the read scope. A line whose scope this
+process can't name as a group's (a restart, an eviction) counts as a direct chat. Groups keep their
+memory: no decision covers them yet. Fail closed here too: :func:`chat_refusal` drops a third-party
+direct chat before dispatch when the strip can't run or the turn carries no line to find.
+
 DO NOT widen this to other turns without an explicit decision (chatlytics#952).
 """
 
@@ -58,6 +66,7 @@ from pathlib import Path
 from typing import Any, Callable, List, Mapping, Optional, Tuple
 
 from . import read_scope
+from .owner import is_owner_dm
 from .trigger_context import (
     CHAT_LIMIT_MARKER,
     CHAT_SCOPE_TOKEN,
@@ -408,17 +417,32 @@ def _line_start(text: str, at: int) -> int:
     return text.rfind("\n", 0, at) + 1
 
 
-def _token_line_start(text: str) -> Optional[int]:
-    """Where the context line holding the token starts. A token outside such a line (the model
-    wrote it into an entry) is no boundary: the rest of that entry would count as past it."""
-    at = text.rfind(SUMMON_TOKEN)
+def _marked_line_start(text: str, token: str, marker: str) -> Optional[int]:
+    """Where the line holding ``token`` starts, when that line starts with ``marker``."""
+    at = text.rfind(token)
     if at < 0:
         return None
     start = _line_start(text, at)
-    return start if text.startswith(TURN_CONTEXT_MARKER, start) else None
+    return start if text.startswith(marker, start) else None
 
 
-def _stale_line_at(text: str, rewritten: bool) -> Optional[int]:
+def _summon_line_start(text: str) -> Optional[int]:
+    return _marked_line_start(text, SUMMON_TOKEN, TURN_CONTEXT_MARKER)
+
+
+def _chat_line_start(text: str) -> Optional[int]:
+    return _marked_line_start(text, CHAT_SCOPE_TOKEN, CHAT_LIMIT_MARKER)
+
+
+def _token_line_start(text: str) -> Optional[int]:
+    """Where the context line holding a token starts: the summon's line, or the chat read scope's.
+    A token outside such a line (the model wrote it into an entry) is no boundary: the rest of that
+    entry would count as past it. Both lines follow the frozen prompt, so the first is the bound."""
+    found = [at for at in (_summon_line_start(text), _chat_line_start(text)) if at is not None]
+    return min(found) if found else None
+
+
+def _stale_line_at(text: str, rewritten: bool, marker: str = TURN_CONTEXT_MARKER) -> Optional[int]:
     """The last marker in ``text``, when it is past what memory can reach; else None.
 
     Only reached with no current token. An entry quoting the marker comes before the host's
@@ -426,7 +450,7 @@ def _stale_line_at(text: str, rewritten: bool) -> Optional[int]:
     The lengths are a second opinion for text past the line that imitates the tail. They mean
     nothing on a rewritten prompt, and with no tail and no usable length the answer is yes.
     """
-    at = text.rfind(TURN_CONTEXT_MARKER)
+    at = text.rfind(marker)
     if at < 0:
         return None
     found = [m.start() for p in (_PROFILE_LINE, _DATE_LINE, _RUNTIME_HEADING) if (m := _last(p, text, 0, len(text)))]
@@ -446,8 +470,8 @@ def _context_line_start(text: str, rewritten: bool) -> int:
     start = _token_line_start(text)
     if start is not None:
         return start
-    at = _stale_line_at(text, rewritten)
-    return _line_start(text, at) if at is not None else len(text)
+    stale = [at for m in (TURN_CONTEXT_MARKER, CHAT_LIMIT_MARKER) if (at := _stale_line_at(text, rewritten, m)) is not None]
+    return _line_start(text, min(stale)) if stale else len(text)
 
 
 def _is_rewritten(request: Mapping[str, Any]) -> bool:
@@ -460,6 +484,10 @@ def _is_rewritten(request: Mapping[str, Any]) -> bool:
 
 
 _LINE, _STALE, _TOKEN_ONLY = "line", "stale", "token only"
+# A third-party direct chat with the bot's own number (chatlytics#952, 2026-11-03). Not a summon:
+# read_scope.py binds these as the chat read scope, exactly as before this strip.
+_CHAT, _STALE_CHAT = "chat line", "stale chat line"
+_SUMMON_EVIDENCE = frozenset({_LINE, _STALE, _TOKEN_ONLY})
 
 
 def _system_strings(request: Mapping[str, Any]) -> Optional[List[str]]:
@@ -493,14 +521,15 @@ def _note_read_scope(request: Mapping[str, Any], evidence: Optional[str], sessio
             joined = "\n\n".join(_system_strings(request) or ())
             at = joined.rfind(SUMMON_TOKEN)
             named = joined[at:].split("\n", 1)[0] if at >= 0 else ""
-        elif evidence is None:
-            # A chat read scope is not a summon: memory stays, and this only binds the ids.
+        elif evidence not in _SUMMON_EVIDENCE:
+            # A chat read scope is not a summon, whether or not its memory goes (chatlytics#952):
+            # this only binds the ids.
             joined = "\n\n".join(_system_strings(request) or ())
             at = joined.rfind(CHAT_SCOPE_TOKEN)
             if at >= 0 and joined.startswith(CHAT_LIMIT_MARKER, _line_start(joined, at)):
                 read_scope.note_chat_request(joined[at:].split("\n", 1)[0], session_id, task_id)
                 return
-        read_scope.note_request(evidence is not None, named, session_id, task_id)
+        read_scope.note_request(evidence in _SUMMON_EVIDENCE, named, session_id, task_id)
     except Exception:  # noqa: BLE001
         logger.exception("chatlytics#956: could not note the read scope of a provider request")
 
@@ -515,12 +544,35 @@ def _summon_evidence(request: Mapping[str, Any]) -> Optional[str]:
     system = _system_strings(request)
     if system is None:
         rest = _strings({k: v for k, v in request.items() if k not in _TOOL_KEYS})
-        return _LINE if any(TURN_CONTEXT_MARKER in text or SUMMON_TOKEN in text for text in rest) else None
+        if any(TURN_CONTEXT_MARKER in text or SUMMON_TOKEN in text for text in rest):
+            return _LINE
+        # No group can be told from here, so a chat read scope's line counts as a direct chat's.
+        return _STALE_CHAT if any(CHAT_LIMIT_MARKER in text or CHAT_SCOPE_TOKEN in text for text in rest) else None
     # Joined: a provider may split the prompt into cache tiers.
     joined = "\n\n".join(system)
+    rewritten = _is_rewritten(request)
     if SUMMON_TOKEN in joined:
-        return _LINE if _token_line_start(joined) is not None else _TOKEN_ONLY
-    return _STALE if _stale_line_at(joined, _is_rewritten(request)) is not None else None
+        return _LINE if _summon_line_start(joined) is not None else _TOKEN_ONLY
+    if _stale_line_at(joined, rewritten) is not None:
+        return _STALE
+    return _chat_evidence(joined, rewritten)
+
+
+def _chat_evidence(joined: str, rewritten: bool) -> Optional[str]:
+    """Does a chat read scope's line say this reply reaches a third party in a direct chat?
+
+    The owner's own DM has no such line (read_scope.open_chat_turn). A group's line, by a scope this
+    process opened, keeps the memory. Anything else with the line goes: a key this process can't
+    name, the token without its line, or a line without this process's token past the prompt's tail
+    (a channel prompt pinned before a restart). An entry quoting the marker sits before the tail and
+    changes nothing, as for a summon.
+    """
+    if CHAT_SCOPE_TOKEN in joined:
+        if _chat_line_start(joined) is None:
+            return _STALE_CHAT
+        named = joined[joined.rfind(CHAT_SCOPE_TOKEN):].split("\n", 1)[0]
+        return None if read_scope.chat_line_is_group(named) else _CHAT
+    return _STALE_CHAT if _stale_line_at(joined, rewritten, CHAT_LIMIT_MARKER) is not None else None
 
 
 def is_summoned_request(request: Mapping[str, Any]) -> bool:
@@ -690,34 +742,38 @@ def _lockdown(request: Mapping[str, Any]) -> dict:
 _logged_turn: Optional[str] = None
 
 
-def _log_pass(report: StripReport, turn_id: Any) -> None:
+def _log_pass(report: StripReport, turn_id: Any, kind: str = "summoned turn") -> None:
     global _logged_turn
     if report.stray_tags or report.unanchored:
         logger.error(
-            "chatlytics#952: memory shape on a summoned turn differs from what this plugin "
+            "chatlytics#952: memory shape on a %s differs from what this plugin "
             "pins (stray fence tags=%d, blocks without a tail anchor=%d); removed by "
             "over-cutting. Check the hermes-agent version. turn=%s",
-            report.stray_tags, report.unanchored, turn_id,
+            kind, report.stray_tags, report.unanchored, turn_id,
         )
     if turn_id == _logged_turn:
         return
     _logged_turn = turn_id
     if report.changed:
         logger.info(
-            "chatlytics#952: summoned turn: removed %d memory fence(s) and %d memory prompt "
+            "chatlytics#952: %s: removed %d memory fence(s) and %d memory prompt "
             "block(s), and rewrote %d memory tool result(s). turn=%s",
-            report.fences, report.blocks, report.store_echoes, turn_id,
+            kind, report.fences, report.blocks, report.store_echoes, turn_id,
         )
     else:
-        logger.warning(
-            "chatlytics#952: summoned turn: no memory found to remove. Expected only when "
+        # Every turn of a third-party direct chat comes here, so an agent with no memory would
+        # warn on each of them. The probe in strip_ready is what catches a host that changed.
+        logger.log(
+            logging.WARNING if kind == "summoned turn" else logging.INFO,
+            "chatlytics#952: %s: no memory found to remove. Expected only when "
             "this agent has no memory; otherwise check the hermes-agent version. turn=%s",
-            turn_id,
+            kind, turn_id,
         )
 
 
 def llm_request_middleware(**kwargs: Any) -> Optional[dict]:
-    """hermes-agent ``llm_request`` middleware: acts only on a summoned request."""
+    """hermes-agent ``llm_request`` middleware: acts on a summoned request, and on a third-party
+    direct chat's (chatlytics#952)."""
     request = kwargs.get("request")
     if not isinstance(request, dict):
         logger.error(
@@ -725,25 +781,34 @@ def llm_request_middleware(**kwargs: Any) -> Optional[dict]:
             "contract changed; a summoned turn cannot be stripped.", type(request).__name__,
         )
         return None
+    kind = "summoned turn"
     try:
         evidence = _summon_evidence(request)
         if kwargs.get("turn_id") != _PROBE_TURN:
             _note_read_scope(request, evidence, kwargs.get("session_id"), kwargs.get("task_id"))
         if evidence is None:
             return None
-        if evidence != _LINE:
+        if evidence in (_CHAT, _STALE_CHAT):
+            kind = "third-party direct chat"
+        if evidence in (_STALE, _TOKEN_ONLY):
             logger.error(
                 "chatlytics#952: treating a turn as summoned (%s): the system prompt has the "
                 "context line without this process's token, or the token without the line. Usually "
                 "a channel prompt pinned before a restart or upgrade, otherwise text quoting them. "
                 "Memory is removed from it. turn=%s", evidence, kwargs.get("turn_id"),
             )
+        elif evidence == _STALE_CHAT:
+            logger.warning(
+                "chatlytics#952: treating a turn as a third-party direct chat: its read limit line "
+                "has no scope this process can name. Usually a channel prompt pinned before a "
+                "restart. Memory is removed from it. turn=%s", kwargs.get("turn_id"),
+            )
         stripped, report = strip_summoned_request(request)
     except Exception:  # noqa: BLE001 -- the host would swallow it and send memory on
-        logger.exception("chatlytics#952: strip failed on a summoned turn; request locked down")
+        logger.exception("chatlytics#952: strip failed on a %s; request locked down", kind)
         return {"request": _lockdown(request), "source": "chatlytics", "reason": "#952 lockdown"}
     if kwargs.get("turn_id") != _PROBE_TURN:
-        _log_pass(report, kwargs.get("turn_id"))
+        _log_pass(report, kwargs.get("turn_id"), kind)
     if not report.changed:
         return None
     return {"request": stripped, "source": "chatlytics", "reason": "#952 memory stripped"}
@@ -906,4 +971,45 @@ def log_summon_refused(chat_id: Any, reason: str) -> None:
         "chatlytics#952: refused a turn the owner summoned in chat %s, because owner memory "
         "or its read scope could not be enforced: %s. The bot stays silent in that chat. Fix the "
         "hermes-agent/plugin pairing to restore summons.", chat_id, reason,
+    )
+
+
+def _is_group_turn(env: Mapping[str, Any], event: Any) -> bool:
+    """Read the same way as read_scope.open_chat_turn, so the two agree on what a group is."""
+    chat_id = env.get("entity_jid") or getattr(getattr(event, "source", None), "chat_id", None) or ""
+    return env.get("chat_type") == "group" or str(chat_id).casefold().endswith("@g.us")
+
+
+def chat_refusal(env: Mapping[str, Any], event: Any, extra: Any, *, authenticated: bool) -> Optional[str]:
+    """Why a third-party direct chat must not be dispatched; None for every other turn (chatlytics#952).
+
+    Call it after ``event.channel_prompt`` is final. The turn runs with memory only when it is the
+    owner's own DM with the bot (``authenticated`` and ``owner.is_owner_dm``, as for the read scope) or a
+    group. Any other turn is answered without memory, or not at all: the strip must be ready, and the
+    chat read scope's line must be on the prompt, since the middleware finds the turn by that line.
+    Call it for every turn that is not a summon; a summon is :func:`summon_refusal`'s. An unsigned
+    webhook's ``trigger_source`` is not believed, so it is checked here, by its envelope alone. Never
+    raises: a check that can't run refuses.
+    """
+    try:
+        if _is_group_turn(env, event):
+            return None
+        if authenticated and is_owner_dm(getattr(event, "source", None), extra):
+            return None
+        reason = strip_ready()
+        if reason:
+            return reason
+        prompt = getattr(event, "channel_prompt", None)
+        if not isinstance(prompt, str) or _chat_line_start(prompt) is None:
+            return "the turn carries no chat read limit line, so its memory could not be found to remove"
+        return None
+    except Exception as exc:  # noqa: BLE001 -- the turn would run with the owner's memory
+        return f"the check failed: {type(exc).__name__}"
+
+
+def log_chat_refused(chat_id: Any, reason: str) -> None:
+    logger.error(
+        "chatlytics#952: refused a turn in chat %s, a direct chat with someone other than the owner, "
+        "because the owner's memory could not be kept out of it: %s. The bot stays silent in that chat. "
+        "Fix the hermes-agent/plugin pairing to restore these chats.", chat_id, reason,
     )

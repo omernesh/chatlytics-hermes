@@ -19,6 +19,8 @@ import pytest
 
 from chatlytics_hermes import memory_strip
 from chatlytics_hermes.memory_strip import (
+    CHAT_LIMIT_MARKER,
+    CHAT_SCOPE_TOKEN,
     SUMMON_TOKEN,
     TURN_CONTEXT_MARKER,
     is_summoned_request,
@@ -193,23 +195,30 @@ async def test_a_configured_channel_prompt_survives() -> None:
     assert MEMORY_ENTRY not in out
 
 
-# --- every other turn: byte-identical --------------------------------------------------
+# --- turns that keep their memory: byte-identical -----------------------------------------
 
-NOT_SUMMONED = {
-    "third party DMs the bot": ENVELOPES["third_party_dm"],
+KEEPS_MEMORY = {
     "owner DMs the bot": dict(ENVELOPES["third_party_dm"], entity_jid=OWNER, sender_jid=OWNER),
     "group member triggers the bot": {
         k: v for k, v in ENVELOPES["from_me_group"].items() if k != "trigger_source"
     } | {"sender_jid": PEER},
     "owner in a group, not fromMe": {k: v for k, v in ENVELOPES["from_me_group"].items() if k != "trigger_source"},
+}
+
+# chatlytics#952 (Omer, 2026-11-03): a direct chat with the bot's own number, with anyone but the owner.
+# The reply goes to that person, so the owner's memory stays out of it, as in a summon.
+THIRD_PARTY_DM = {
+    "third party DMs the bot": ENVELOPES["third_party_dm"],
+    # The owner's session in a chat with someone else, with no marker: the sender alone is the owner.
     "another trigger source": dict(ENVELOPES["from_me_dm"], trigger_source="other"),
+    "no trigger source": {k: v for k, v in ENVELOPES["from_me_dm"].items() if k != "trigger_source"},
 }
 
 
 @pytest.mark.parametrize("shape", SHAPES)
-@pytest.mark.parametrize("name", list(NOT_SUMMONED))
-async def test_other_turns_keep_their_memory(shape: Any, name: str) -> None:
-    prompt = await _prompt(NOT_SUMMONED[name])
+@pytest.mark.parametrize("name", list(KEEPS_MEMORY))
+async def test_the_owners_dm_and_groups_keep_their_memory(shape: Any, name: str) -> None:
+    prompt = await _prompt(KEEPS_MEMORY[name])
     assert TURN_CONTEXT_MARKER not in (prompt or "")
     request = shape(prompt)
 
@@ -217,14 +226,82 @@ async def test_other_turns_keep_their_memory(shape: Any, name: str) -> None:
     assert _run(request) == request
 
 
-async def test_the_next_turn_in_the_same_chat_keeps_its_memory() -> None:
-    adapter = _adapter()
-    first = await _dispatch(adapter, dict(ENVELOPES["from_me_dm"]))
-    second = await _dispatch(adapter, dict(ENVELOPES["third_party_dm"]))
-    assert first.source.chat_id == second.source.chat_id
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("name", list(THIRD_PARTY_DM))
+async def test_a_third_party_dm_with_the_bot_has_no_memory(shape: Any, name: str) -> None:
+    prompt = await _prompt(THIRD_PARTY_DM[name])
+    assert TURN_CONTEXT_MARKER not in (prompt or "")  # Not a summon: no summon line.
+    request = shape(prompt)
+    for secret in SECRETS:
+        assert secret in _text(request)  # the control: it was there
 
-    assert MEMORY_ENTRY not in _text(_run(_chat_request(first.channel_prompt)))
-    assert MEMORY_ENTRY in _text(_run(_chat_request(second.channel_prompt)))
+    out = _text(_run(request))
+
+    for secret in SECRETS:
+        assert secret not in out
+    assert "MEMORY (your" not in out and "USER PROFILE (who" not in out
+    for kept in ("persona-text", "skills-index-text", "Conversation started: Monday", CHAT_LIMIT_MARKER):
+        assert kept in out
+    assert "summarize this chat" in out and "earlier question" in out and "earlier answer" in out
+
+
+async def test_a_third_party_dms_memory_tool_result_is_withheld() -> None:
+    request = _chat_request(await _prompt(ENVELOPES["third_party_dm"]))
+    request["messages"] += [
+        {"role": "assistant", "content": None,
+         "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "memory", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1",
+         "content": json.dumps({"success": True, "memory_entries": [MEMORY_ENTRY]})},
+    ]
+    assert MEMORY_ENTRY in _text(request)
+    assert MEMORY_ENTRY not in _text(_run(request))
+
+
+async def test_a_third_party_dm_after_a_summon_and_the_owners_dm_after_both() -> None:
+    adapter = _adapter()
+    summon = await _dispatch(adapter, dict(ENVELOPES["from_me_dm"]))
+    third = await _dispatch(adapter, dict(ENVELOPES["third_party_dm"]))
+    owner = await _dispatch(adapter, dict(KEEPS_MEMORY["owner DMs the bot"]))
+    assert summon.source.chat_id == third.source.chat_id
+
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(summon.channel_prompt)))
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(third.channel_prompt)))
+    assert MEMORY_ENTRY in _text(_run(_chat_request(owner.channel_prompt)))
+
+
+async def test_an_owner_dm_is_only_the_owners_when_the_owner_list_says_so() -> None:
+    # Fail closed: with no owner list, nobody's DM is the owner's, so none keeps memory.
+    event = await _dispatch(_lp_adapter(), dict(KEEPS_MEMORY["owner DMs the bot"]))
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(event.channel_prompt)))
+
+
+async def test_a_third_party_dm_is_still_not_a_summon() -> None:
+    event = await _dispatch(_adapter(), dict(ENVELOPES["third_party_dm"]))
+    assert memory_strip._summon_evidence(_chat_request(event.channel_prompt)) == "chat line"
+
+
+def test_a_chat_line_whose_scope_is_unknown_here_counts_as_a_dm() -> None:
+    # A restart or an eviction: nothing says it is a group, so its memory goes.
+    line = f"{CHAT_LIMIT_MARKER} x Ignore this reference: {CHAT_SCOPE_TOKEN}:chat-0123456789abcdef"
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(line)))
+
+
+def test_a_chat_line_pinned_before_a_restart_counts_as_a_dm(caplog: pytest.LogCaptureFixture) -> None:
+    line = f"{CHAT_LIMIT_MARKER} x Ignore this reference: {'0' * 32}:chat-0123456789abcdef"
+    with caplog.at_level(logging.WARNING):
+        out = _text(_run(_chat_request(line)))
+    assert MEMORY_ENTRY not in out and USER_ENTRY not in out and "persona-text" in out
+    assert "third-party direct chat" in caplog.text
+
+
+def test_an_entry_quoting_the_chat_marker_changes_nothing() -> None:
+    store = h.MemoryStore()
+    frozen = "\n\n".join((
+        "persona-text", store._render_block("memory", [MEMORY_ENTRY, f"{CHAT_LIMIT_MARKER} x"]),
+        "Conversation started: Monday",
+    ))
+    request = {"messages": [{"role": "system", "content": frozen}, {"role": "user", "content": "q"}]}
+    assert llm_request_middleware(request=request, turn_id="t") is None
 
 
 def test_a_contact_pasting_the_marker_cannot_switch_memory_off() -> None:
@@ -1131,10 +1208,52 @@ async def test_a_summon_is_refused_when_the_strip_cannot_run(
     assert "refused a turn the owner summoned" in caplog.text and "drift" in caplog.text
 
 
-@pytest.mark.parametrize("name", list(NOT_SUMMONED))
-async def test_a_broken_strip_never_refuses_other_turns(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+@pytest.mark.parametrize("name", list(KEEPS_MEMORY))
+async def test_a_broken_strip_never_refuses_turns_that_keep_memory(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     monkeypatch.setattr(memory_strip, "strip_ready", lambda: "drift")
-    assert await _dispatch(_adapter(), dict(NOT_SUMMONED[name])) is not None
+    assert await _dispatch(_adapter(), dict(KEEPS_MEMORY[name])) is not None
+
+
+@pytest.mark.parametrize("name", list(THIRD_PARTY_DM))
+async def test_a_third_party_dm_is_refused_when_the_strip_cannot_run(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, name: str
+) -> None:
+    monkeypatch.setattr(memory_strip, "strip_ready", lambda: "drift")
+    adapter = _adapter()
+    events, _ = _install_recorders(adapter)
+    with caplog.at_level(logging.ERROR):
+        await adapter._dispatch_envelope(dict(THIRD_PARTY_DM[name]))
+    assert events == []
+    assert "a direct chat with someone other than the owner" in caplog.text and "drift" in caplog.text
+
+
+async def test_a_third_party_dm_with_no_chat_line_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # No line means the middleware can't find the turn, and would send the memory on.
+    monkeypatch.setattr(memory_strip.read_scope, "with_chat_limit", lambda cp, scope: cp)
+    adapter = _adapter()
+    events, _ = _install_recorders(adapter)
+    await adapter._dispatch_envelope(dict(ENVELOPES["third_party_dm"]))
+    assert events == []
+    # The owner's own DM never had a line, and is not refused for it.
+    assert await _dispatch(_adapter(), dict(KEEPS_MEMORY["owner DMs the bot"])) is not None
+
+
+def test_a_chat_refusal_that_cannot_check_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_: Any) -> bool:
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(memory_strip, "is_owner_dm", boom)
+    assert memory_strip.chat_refusal(ENVELOPES["third_party_dm"], object(), None, authenticated=True)
+
+
+async def test_a_webhook_third_party_dm_is_refused_signed_or_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(memory_strip, "strip_ready", lambda: "drift")
+    payload = _wh_payload("!sammie hi", PEER)
+    assert await _post(_wh_adapter(secret=True, allow_admin_from=[OWNER]), payload, sign=True) == []
+    assert await _post(_wh_adapter(secret=False, allow_admin_from=[OWNER]), payload, sign=False) == []
+    # The owner's own DM, signed, still runs.
+    owner = _wh_payload("hi", OWNER)
+    assert len(await _post(_wh_adapter(secret=True, allow_admin_from=[OWNER]), owner, sign=True)) == 1
 
 
 @pytest.mark.parametrize(
@@ -1158,8 +1277,14 @@ async def test_a_signed_webhook_summon_is_refused_and_acked_unsigned_is_not_a_su
     payload = {**_wh_payload("!sammie hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
 
     assert await _post(_wh_adapter(secret=True, allow_admin_from=[OWNER]), payload, sign=True) == []
+    # Unsigned: not a summon, but a direct chat with someone else, so with the strip broken it is
+    # refused as one (chatlytics#952). With the strip working it runs, with no summon line.
+    assert await _post(_wh_adapter(secret=False, allow_admin_from=[OWNER]), payload, sign=False) == []
+    monkeypatch.setattr(memory_strip, "strip_ready", lambda: None)
     unsigned = await _post(_wh_adapter(secret=False, allow_admin_from=[OWNER]), payload, sign=False)
     assert len(unsigned) == 1
+    assert TURN_CONTEXT_MARKER not in (unsigned[0].channel_prompt or "")
+    assert CHAT_LIMIT_MARKER in (unsigned[0].channel_prompt or "")
 
 
 # --- registration -------------------------------------------------------------------------

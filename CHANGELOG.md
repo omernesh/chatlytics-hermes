@@ -1,3 +1,19 @@
+## [Unreleased]
+
+### Changed
+
+- **The owner's memory stays out of a direct chat with anyone else (omernesh/chatlytics.ai#952).**
+  A DM to the bot's own number from anyone but the owner is answered to that person, and the
+  agent host adds the owner's memory to every turn. Those turns' requests are now stripped the
+  way a summoned turn's are: memory fences, the MEMORY / USER PROFILE blocks and the provider
+  block, and stored text in `memory` tool results. The turn is found by its chat read limit
+  line; the owner's own DM with the bot (`allow_admin_from`, the read scope's check) has none
+  and keeps its memory. Groups keep their memory: no decision covers them yet.
+- **Fails closed.** Such a DM is refused before dispatch, with an ERROR naming chatlytics#952,
+  when the strip can't run on this host or the final prompt has no read limit line. A line
+  whose scope the process can't name (a restart) counts as a direct chat's. An unsigned
+  webhook is never the owner's DM, so its memory goes too.
+
 ## [5.7.0] - 2026-12-03
 
 ### Fixed

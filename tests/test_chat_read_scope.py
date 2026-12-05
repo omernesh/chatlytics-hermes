@@ -778,12 +778,21 @@ async def test_the_line_is_the_same_on_every_turn_of_a_chat() -> None:
     assert (await _dispatch(adapter, _env(PEER, PEER, session="another"))).channel_prompt != first
 
 
-async def test_a_limited_request_is_not_a_summoned_one_so_memory_stays() -> None:
-    event = await _dispatch(_bot(), dict(THIRD_DM))
+async def test_a_limited_groups_request_is_not_a_summoned_one_so_memory_stays() -> None:
+    event = await _dispatch(_bot(), dict(MEMBER_GROUP))
     system = f"<memory-context>a note</memory-context>\n\n{event.channel_prompt}"
     assert not is_summoned_request({"messages": [{"role": "system", "content": system}]})
     assert _request(event, system=system) is None  # The middleware changes nothing.
     assert _reason(_hook(LM, EVERY_ACCOUNT)) == "session_not_summon"  # And the ids were bound.
+
+
+async def test_a_third_party_dm_loses_its_memory_but_reads_as_a_limited_chat_not_a_summon() -> None:
+    # chatlytics#952 (2026-11-03): the memory goes, and the read scope is the chat's, exactly as before.
+    event = await _dispatch(_bot(), dict(THIRD_DM))
+    assert is_summoned_request({"messages": [{"role": "system", "content": event.channel_prompt}]})
+    _request(event)
+    assert _reason(_hook(LM, EVERY_ACCOUNT)) == "session_not_summon"
+    assert _hook(LM, {"chat_id": PEER, "session": BOT, "limit": 5}) is None
 
 
 async def test_a_request_with_no_line_releases_the_ids() -> None:

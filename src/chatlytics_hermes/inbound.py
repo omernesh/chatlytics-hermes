@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, Optional
 from aiohttp import web
 
 from . import read_scope
-from .memory_strip import log_summon_refused, summon_refusal
+from .memory_strip import chat_refusal, log_chat_refused, log_summon_refused, summon_refusal
 from .trigger_context import FROM_ME, with_trigger_context
 from .owner import (
     apply_owner_access,
@@ -327,11 +327,12 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
                     return web.json_response({"status": "accepted"}, status=200)
         elif payload.get("trigger_source") == FROM_ME:
             # An unsigned sender is unauthenticated, so this can't be believed, and it runs
-            # as an ordinary turn with full memory. If it is real, the reply reaches a third party.
+            # as an ordinary turn. An unsigned turn is never the owner's DM, so its memory goes
+            # (chatlytics#952, chat_refusal below), but it gets no summon context line.
             logger.warning(
                 "chatlytics#952: an unsigned webhook says the owner summoned this turn in chat %r. "
-                "Without CHATLYTICS_WEBHOOK_SECRET that can't be verified, so it gets no context "
-                "line and no memory strip, and the reply is sent with full memory available. Set "
+                "Without CHATLYTICS_WEBHOOK_SECRET that can't be verified, so it runs as an ordinary "
+                "turn with no summon context line. Set "
                 "the secret or use CHATLYTICS_INBOUND_MODE=longpoll.",
                 event.source.chat_id,
             )
@@ -398,6 +399,15 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
                     )
         except Exception:  # noqa: BLE001 -- prompt injection must never break dispatch
             logger.debug("channel_prompt injection raised; continuing")
+        # chatlytics#952 — same as adapter._dispatch_envelope (keep in sync). Outside the try above on
+        # purpose: a direct chat with anyone but the owner runs without the owner's memory, or not at
+        # all, and a prompt that failed to build must stop it. DO NOT REMOVE.
+        if summon_scope is None:
+            refusal = chat_refusal(payload, event, _owner_extra, authenticated=bool(secret))
+            if refusal:
+                log_chat_refused(event.source.chat_id, refusal)
+                # 200, not 5xx: a retry cannot change this answer.
+                return web.json_response({"status": "accepted"}, status=200)
 
         # #5: never a silent refusal — WARN with the reason (advisory only).
         report_gateway_refusal(

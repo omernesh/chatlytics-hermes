@@ -596,6 +596,18 @@ def note_chat_request(named: str, session_id: Any, task_id: Any) -> None:
             _bound.popitem(last=False)
 
 
+def chat_line_is_group(named: str) -> bool:
+    """Is the chat read scope a line names a group's, as this process opened it? (chatlytics#952)
+
+    memory_strip.py keeps memory only for a group's line. A key this process has no entry for (a restart,
+    an eviction) is not known to be a group, so it answers False, and the turn loses its memory.
+    """
+    found = _CHAT_KEY.findall(named)
+    with _lock:
+        scope = _chat_scopes.get(found[-1]) if found else None
+    return scope is not None and scope.is_group
+
+
 def note_request(summoned: bool, system_text: str, session_id: Any, task_id: Any) -> None:
     """Called for every provider request. A summoned one binds its ids; any other releases them.
 
