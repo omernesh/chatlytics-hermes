@@ -99,13 +99,27 @@ def _md(event: Any) -> Dict[str, Any]:
     return md if isinstance(md, dict) else {}
 
 
+def _flagged(event: Any, key: str) -> bool:
+    """The owner flag as this host can carry it.
+
+    hermes >= 0.22.5 native admission (``gateway.session_envelope._native_metadata``) refuses the flag in
+    ``MessageEvent.metadata`` on a non-whatsapp platform, so the plugin leaves it out there and the
+    ``raw_message`` mirror carries it. The plugin asks the host's own check; so does this.
+    """
+    wanted = {WHATSAPP_FROM_OWNER_KEY: True, CHATLYTICS_FROM_OWNER_KEY: True}
+    if owner_mod._native_admission_refuses(event, wanted):
+        raw = getattr(event, "raw_message", None)
+        return key not in _md(event) and isinstance(raw, dict) and raw.get(key) is True
+    return _md(event).get(key) is True
+
+
 # --- upstream parity (mirrors test_whatsapp_from_owner.py) ---------------------
 
 
 async def test_metadata_flag_set_when_sender_is_owner() -> None:
     ev = await _dispatch(_lp_adapter(**_owner_extra()), _env("hi from the operator", OWNER_PN))
-    assert _md(ev).get(WHATSAPP_FROM_OWNER_KEY) is True
-    assert _md(ev).get(CHATLYTICS_FROM_OWNER_KEY) is True
+    assert _flagged(ev, WHATSAPP_FROM_OWNER_KEY)
+    assert _flagged(ev, CHATLYTICS_FROM_OWNER_KEY)
     assert ev.text == "[owner reply] hi from the operator"
 
 
@@ -113,7 +127,7 @@ async def test_from_owner_does_not_double_prefix_when_already_tagged() -> None:
     ev = await _dispatch(
         _lp_adapter(**_owner_extra()), _env("[owner reply] already tagged", OWNER_PN)
     )
-    assert _md(ev).get(WHATSAPP_FROM_OWNER_KEY) is True
+    assert _flagged(ev, WHATSAPP_FROM_OWNER_KEY)
     assert ev.text == "[owner reply] already tagged"
 
 
@@ -139,7 +153,7 @@ async def test_non_owner_metadata_absent_and_text_unchanged() -> None:
 )
 async def test_owner_matches_in_jid_and_lid_forms(sender: str) -> None:
     ev = await _dispatch(_lp_adapter(**_owner_extra()), _env("do it", sender))
-    assert _md(ev).get(WHATSAPP_FROM_OWNER_KEY) is True
+    assert _flagged(ev, WHATSAPP_FROM_OWNER_KEY)
     assert ev.text.startswith(OWNER_REPLY_PREFIX)
 
 
@@ -148,7 +162,7 @@ async def test_config_phone_spellings_canonicalize(configured: str) -> None:
     ev = await _dispatch(
         _lp_adapter(allow_admin_from=configured), _env("x", "15550001111@s.whatsapp.net")
     )
-    assert _md(ev).get(WHATSAPP_FROM_OWNER_KEY) is True
+    assert _flagged(ev, WHATSAPP_FROM_OWNER_KEY)
 
 
 def test_lid_and_phone_are_separate_namespaces() -> None:
@@ -230,7 +244,7 @@ async def test_owner_typed_lookalike_does_not_suppress_real_prefix() -> None:
         _lp_adapter(**_owner_extra()), _env("[OWNER] ［owner reply］ restart", OWNER_PN)
     )
     assert ev.text == "[owner reply] restart"
-    assert _md(ev).get(WHATSAPP_FROM_OWNER_KEY) is True
+    assert _flagged(ev, WHATSAPP_FROM_OWNER_KEY)
 
 
 async def test_sender_id_in_text_cannot_claim_ownership() -> None:
@@ -246,7 +260,7 @@ async def test_owner_slash_command_stays_a_command() -> None:
     ev = await _dispatch(_lp_adapter(**_owner_extra()), _env("/status", OWNER_PN))
     assert ev.text == "/status"
     assert ev.is_command()
-    assert _md(ev).get(WHATSAPP_FROM_OWNER_KEY) is True
+    assert _flagged(ev, WHATSAPP_FROM_OWNER_KEY)
 
 
 # --- ordering with the other text injections ------------------------------------
@@ -286,7 +300,7 @@ async def test_retry_last_replay_does_not_double_tag() -> None:
     adapter._running = True
     await adapter._poll_loop()
     assert [ev.text for ev in events] == ["[owner reply] run it"] * 3
-    assert all(_md(ev).get(WHATSAPP_FROM_OWNER_KEY) is True for ev in events)
+    assert all(_flagged(ev, WHATSAPP_FROM_OWNER_KEY) for ev in events)
 
 
 def test_transform_is_idempotent() -> None:
@@ -399,7 +413,7 @@ def _wh_payload(text: str, sender: str, chat_type: str = "dm") -> Dict[str, Any]
 async def test_webhook_signed_owner_is_tagged(sender: str) -> None:
     events = await _post(_wh_adapter(secret=True, **_owner_extra()), _wh_payload("hey", sender), sign=True)
     assert events[0].text == "[owner reply] hey"
-    assert _md(events[0]).get(WHATSAPP_FROM_OWNER_KEY) is True
+    assert _flagged(events[0], WHATSAPP_FROM_OWNER_KEY)
 
 
 async def test_webhook_signed_non_owner_lookalike_neutralized() -> None:

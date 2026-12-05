@@ -875,6 +875,20 @@ def _is_hub_server(name: str) -> bool:
         return True
 
 
+def host_mcp_tool_name() -> Any:
+    """The host's own ``mcp_prefixed_tool_name``; raises ImportError on a host without one.
+
+    Hermes v0.23.6 moved it to ``tools.mcp.schema``. The old ``tools.mcp_tool_schema`` name keeps working
+    only while the host's compat finder is installed, and only through Hermes v0.26: a host that drops
+    it would land in :func:`_hub_write_tool`'s ``except`` with no log line, refusing every cut name.
+    """
+    try:
+        from tools.mcp.schema import mcp_prefixed_tool_name
+    except ImportError:
+        from tools.mcp_tool_schema import mcp_prefixed_tool_name
+    return mcp_prefixed_tool_name
+
+
 def _hub_write_tool(tool_name: Any) -> bool:
     """A hub MCP tool that sends or acts, in any spelling, under any server name. Asked of MCP tools only."""
     base, _ = _base_name(tool_name)
@@ -884,9 +898,9 @@ def _hub_write_tool(tool_name: Any) -> bool:
         if not _CUT_MCP_NAME.fullmatch(name):
             return False
         try:
-            from tools.mcp_tool_schema import mcp_prefixed_tool_name
             from tools.registry import registry
 
+            mcp_prefixed_tool_name = host_mcp_tool_name()
             server = (registry.get_toolset_for_tool(name) or "").removeprefix("mcp-")
             if server and not any(mcp_prefixed_tool_name(server, tool) == name for tool in _HUB_WRITES):
                 return False

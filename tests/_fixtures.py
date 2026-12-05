@@ -32,3 +32,19 @@ class FakePlatformConfig:
 # ``SessionContext``). A stand-in context handed to the real host must carry them too; ``None`` is
 # the host's own default and means "the route's user". Older hosts ignore the extra attributes.
 HOST_TURN_ACTOR = {"actor_user_id": None, "actor_user_name": None, "turn_event": None}
+
+
+def host_mcp_tool_name() -> Any:
+    """The host's ``mcp_prefixed_tool_name`` under whichever module this Hermes keeps it in, or skip.
+
+    Hermes v0.23.6 moved it from ``tools.mcp_tool_schema`` to ``tools.mcp.schema``; the old name resolves
+    only once the host's bootstrap has installed its compat finder, which a test process never does.
+    """
+    import pytest
+
+    from chatlytics_hermes import read_scope
+
+    try:
+        return read_scope.host_mcp_tool_name()
+    except ImportError as exc:
+        pytest.skip(f"host has no MCP tool-name function: {exc}")

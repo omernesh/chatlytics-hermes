@@ -151,8 +151,9 @@ _SAFE_MEMORY_ERROR = re.compile(
 )
 # agent/tool_guardrails.py ``append_toolguard_guidance`` and the identical-call notice: a repeated
 # failure's stop instructions, plain text after the JSON. The host's only stop for a failure with
-# no retry cap (``ambiguous``).
-_GUARDRAIL_TAIL = re.compile(r"(?:\n\n\[(?:Tool loop (?:hard stop|warning): \w+; count=\d+; |hermes note: )[^\n]*\])+\Z")
+# no retry cap (``ambiguous``). Hermes v0.23.6 added a third label, ``Tool loop steer``
+# (``toolguard_note``), for an identical-call streak; without it the whole row was withheld.
+_GUARDRAIL_TAIL = re.compile(r"(?:\n\n\[(?:Tool loop (?:hard stop|warning|steer):\w+; count=\d+; |hermes note: )[^\n]*\])+\Z")
 # agent/anthropic_adapter.py renames the tool on OAuth requests (``mcp__context_notes``).
 _MEMORY_TOOL_NAMES = frozenset({"memory", "context_notes"})
 # agent/anthropic_message_convert.py, what the host fills an empty user row with.

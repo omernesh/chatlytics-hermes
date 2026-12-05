@@ -20,6 +20,7 @@ from chatlytics_hermes import read_scope
 from chatlytics_hermes.read_scope import pre_tool_call, transform_tool_result
 from chatlytics_hermes.trigger_context import SUMMON_TOKEN, render_trigger_context
 from tests.test_chat_read_scope import _bot  # noqa: F401
+from tests._fixtures import host_mcp_tool_name
 from tests.test_owner_tagging import _dispatch
 from tests.test_read_scope_real_agent import (  # noqa: F401 -- the fixture
     Provider, _call, _everyone, _scope, _text, _tool_rows, _tools, host,
@@ -268,10 +269,10 @@ def test_other_tools_are_not_touched_on_a_turn_with_no_scope(real_check: Path) -
 
 
 def test_a_name_the_host_cut_is_known_by_the_registry(real_check: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    schema = pytest.importorskip("tools.mcp_tool_schema")
+    tool_name = host_mcp_tool_name()
     registry = pytest.importorskip("tools.registry").registry
     server = "lextrove_limited_owner_session_of_a_very_long_name"
-    cut = schema.mcp_prefixed_tool_name(server, "list_messages_with_a_long_name")
+    cut = tool_name(server, "list_messages_with_a_long_name")
     assert len(cut) <= 64 and not cut.endswith("list_messages")
     monkeypatch.setenv("CHATLYTICS_LEXTROVE_LIMITED_SERVER", server)
     registry.register(name=cut, toolset=f"mcp-{server}", handler=lambda *_a, **_k: "{}", schema={
@@ -301,8 +302,8 @@ def test_a_registered_tool_of_another_toolset_is_not_taken_for_the_limited_serve
 
 
 def test_the_prefix_is_the_hosts(real_check: Path) -> None:
-    schema = pytest.importorskip("tools.mcp_tool_schema")
-    assert schema.mcp_prefixed_tool_name("lextrove_limited", "list_messages") == f"{read_scope.summon_read_prefix()}list_messages"
+    tool_name = host_mcp_tool_name()
+    assert tool_name("lextrove_limited", "list_messages") == f"{read_scope.summon_read_prefix()}list_messages"
 
 
 # --- through the host's real tool loop -----------------------------------------------------------

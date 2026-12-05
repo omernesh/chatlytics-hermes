@@ -1585,6 +1585,19 @@ def test_a_guardrail_row_keeps_its_stop_text_and_loses_the_store() -> None:
     assert json.loads(row[: -len(tail)]) == {"success": False, "error": json.loads(FAILED_WRITE)["error"], "usage": "1/2"}
 
 
+def test_a_steer_row_keeps_its_stop_text_and_loses_the_store() -> None:
+    # Hermes v0.23.6 ``toolguard_note``: f"[{label}: {code}; count={n}; {message}]", label "Tool loop steer".
+    tail = (
+        "\n\n[Tool loop warning: repeated_exact_failure_warning; count=5; memory has failed 5 times.]"
+        "\n\n[Tool loop steer: identical_call_streak_steer; count=5; This is the 5th consecutive identical call to memory.]"
+    )
+    request = _summoned("q")
+    request["messages"] += _shaped_exchange("chat", "memory", FAILED_WRITE + tail)
+    row = _run(request)["messages"][-1]["content"]
+    assert row.endswith(tail)
+    assert json.loads(row[: -len(tail)]) == {"success": False, "error": json.loads(FAILED_WRITE)["error"], "usage": "1/2"}
+
+
 def test_a_truncated_row_keeps_the_stop_text_too() -> None:
     tail = "\n\n[Tool loop warning: x_warning; count=2; stop]"
     request = _summoned("q")

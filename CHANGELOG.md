@@ -1,3 +1,20 @@
+## [5.6.1] - 2026-12-03
+
+### Fixed
+
+- **The summon hub-write check reads the host's MCP tool names from `tools.mcp.schema`.** Hermes v0.23.6
+  moved `tools.mcp_tool_schema` there and keeps the old name only as a compat alias (through v0.26). On a
+  host without the alias the import failed inside the check's `except`, with no log line, and every MCP
+  tool whose name the host had cut to 64 characters was refused as a hub write. The plugin now tries the
+  new module first and falls back to the old one, so older hosts behave as before.
+
+### Tests
+
+- `tests/test_hermes_module_moves.py` refuses the old module name the way upstream's strict compat
+  finder does, and checks that a cut, non-write MCP tool name is still read correctly.
+- Tests that read the host's MCP tool names go through the same lookup, so they run on Hermes v0.23.6
+  instead of skipping.
+
 ## [5.6.0] - 2026-11-12
 
 ### Fixed

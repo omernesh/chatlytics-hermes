@@ -32,6 +32,7 @@ from chatlytics_hermes.tools import (
     chatlytics_unpin,
     chatlytics_unsend,
 )
+from tests._fixtures import host_mcp_tool_name
 from tests.test_owner_tagging import BOT_TOKEN, _install_recorders, _lp_adapter
 from tests.test_trigger_context import ENVELOPES, OWNER, OWNER_SESSION, PEER
 
@@ -1899,11 +1900,11 @@ _LONG_SERVER = "a_very_long_operator_chosen_server_name_nothing_more"
 def mcp_tools() -> Any:
     """Register MCP tools in the host's real registry, under the name and toolset the host gives them."""
     registry = pytest.importorskip("tools.registry").registry
-    schema_module = pytest.importorskip("tools.mcp_tool_schema")
+    tool_name = host_mcp_tool_name()
     names: List[str] = []
 
     def register(server: str, tool: str, description: str) -> str:
-        name = schema_module.mcp_prefixed_tool_name(server, tool)
+        name = tool_name(server, tool)
         registry.register(name=name, toolset=f"mcp-{server}", handler=lambda *_a, **_k: "{}", schema={
             "name": name, "description": description, "parameters": {"type": "object", "properties": {}},
         })
