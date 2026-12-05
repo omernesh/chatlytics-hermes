@@ -259,13 +259,16 @@ See [docs/features.md](docs/features.md) for the full behavior contracts.
   and sends. The owner is `allow_admin_from`, so a bot without one is limited on every
   turn, and an owner reached under both `@c.us` and `@lid` must list both. See
   [The chat read scope](docs/summoned-turns.md#the-chat-read-scope).
-- **The owner's memory stays out of a direct chat with anyone else (chatlytics#952)**: a DM
-  to the bot's own number from anyone but the owner is answered to that person, so its
-  requests lose the memory fences, the memory blocks and stored text in `memory` tool
-  results, as a summoned turn does. The owner's own DM with the bot and group chats keep
-  their memory. The owner check is the read scope's (`allow_admin_from`), so a bot without
-  one strips every DM. Such a DM is refused, with an ERROR naming chatlytics#952, on a host
-  that can't strip memory or when the turn's prompt lost its read limit line.
+- **The owner's memory stays only in the owner's own DM with the bot (chatlytics#952)**:
+  every other chat on the bot's own number, groups included, is answered to someone else,
+  so its requests lose the memory fences, the memory blocks and stored text in `memory`
+  tool results, as a summoned turn does. The owner check is the read scope's
+  (`allow_admin_from`), so a bot without one strips every chat, the owner's DM too. The
+  owner can opt a bot in: an authenticated envelope (bot bearer or signed webhook) with
+  `dispatch.owner_memory_sharing` exactly `true` keeps the memory. Anything else (missing,
+  `false`, a string, a number, or the field anywhere outside `dispatch`) strips. A turn that
+  must be stripped is refused, with an ERROR naming chatlytics#952, on a host that can't
+  strip memory or when its prompt lost its read limit line.
 - **Tools work everywhere (v4.5.2/v4.5.3)** — a module-level live-adapter
   registry fixed "adapter is not connected" on hermes 0.16 longpoll
   gateways, and host-injected kwargs (e.g. `task_id`) are now filtered to

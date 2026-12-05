@@ -2986,8 +2986,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     "configured channel prompt was dropped for chat %s",
                     body["chatId"],
                 )
-        # chatlytics#952: a direct chat with anyone but the owner runs without the owner's memory,
-        # or not at all. Checked on the final prompt. See memory_strip.chat_refusal. Keep in sync
+        # chatlytics#952: any chat but the owner's own DM runs without the owner's memory, or not
+        # at all, unless the owner opted in. Checked on the final prompt. See memory_strip.chat_refusal. Keep in sync
         # with inbound.py. DO NOT REMOVE.
         if not is_summon:
             refusal = memory_strip.chat_refusal(

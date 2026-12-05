@@ -327,8 +327,8 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
                     return web.json_response({"status": "accepted"}, status=200)
         elif payload.get("trigger_source") == FROM_ME:
             # An unsigned sender is unauthenticated, so this can't be believed, and it runs
-            # as an ordinary turn. An unsigned turn is never the owner's DM, so its memory goes
-            # (chatlytics#952, chat_refusal below), but it gets no summon context line.
+            # as an ordinary turn. An unsigned turn is never the owner's DM and its opt-in is not
+            # believed, so its memory goes (chatlytics#952, chat_refusal below). No summon line.
             logger.warning(
                 "chatlytics#952: an unsigned webhook says the owner summoned this turn in chat %r. "
                 "Without CHATLYTICS_WEBHOOK_SECRET that can't be verified, so it runs as an ordinary "
@@ -400,8 +400,9 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
         except Exception:  # noqa: BLE001 -- prompt injection must never break dispatch
             logger.debug("channel_prompt injection raised; continuing")
         # chatlytics#952 — same as adapter._dispatch_envelope (keep in sync). Outside the try above on
-        # purpose: a direct chat with anyone but the owner runs without the owner's memory, or not at
-        # all, and a prompt that failed to build must stop it. DO NOT REMOVE.
+        # purpose: any chat but the owner's own DM runs without the owner's memory, or not at all, unless
+        # a signed envelope says the owner opted in, and a prompt that failed to build must stop it.
+        # DO NOT REMOVE.
         if summon_scope is None:
             refusal = chat_refusal(payload, event, _owner_extra, authenticated=bool(secret))
             if refusal:

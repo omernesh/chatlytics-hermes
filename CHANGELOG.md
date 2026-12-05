@@ -2,17 +2,29 @@
 
 ### Changed
 
-- **The owner's memory stays out of a direct chat with anyone else (omernesh/chatlytics.ai#952).**
-  A DM to the bot's own number from anyone but the owner is answered to that person, and the
-  agent host adds the owner's memory to every turn. Those turns' requests are now stripped the
-  way a summoned turn's are: memory fences, the MEMORY / USER PROFILE blocks and the provider
-  block, and stored text in `memory` tool results. The turn is found by its chat read limit
-  line; the owner's own DM with the bot (`allow_admin_from`, the read scope's check) has none
-  and keeps its memory. Groups keep their memory: no decision covers them yet.
-- **Fails closed.** Such a DM is refused before dispatch, with an ERROR naming chatlytics#952,
-  when the strip can't run on this host or the final prompt has no read limit line. A line
-  whose scope the process can't name (a restart) counts as a direct chat's. An unsigned
-  webhook is never the owner's DM, so its memory goes too.
+- **The owner's memory stays only in the owner's own DM with the bot (omernesh/chatlytics.ai#952).**
+  Every other chat on the bot's own number, groups included, is answered to someone else, and
+  the agent host adds the owner's memory to every turn. Those turns' requests are now stripped
+  the way a summoned turn's are: memory fences, the MEMORY / USER PROFILE blocks and the
+  provider block, and stored text in `memory` tool results. The turn is found by its chat read
+  limit line; the owner's own DM with the bot (`allow_admin_from`, the read scope's check) has
+  none and keeps its memory. A bot with no `allow_admin_from` strips every chat.
+
+### Added
+
+- **Per-bot opt-in: `dispatch.owner_memory_sharing`.** When an authenticated envelope (bot
+  bearer, or a signed webhook) carries `dispatch.owner_memory_sharing` exactly `true`, that
+  chat's turns keep the owner's memory. Missing, `false` and any non-boolean value strip. The
+  field counts only in the hub's `dispatch` block, never in message text or metadata. The
+  opt-in is part of the chat scope's key, so a turn without it never names a scope with it.
+  Summoned turns are not affected.
+
+### Fail closed
+
+- A turn that must be stripped is refused before dispatch, with an ERROR naming
+  chatlytics#952, when the strip can't run on this host or the final prompt has no read limit
+  line. A line whose scope the process can't name (a restart) has no opt-in. An unsigned
+  webhook is never the owner's DM and its opt-in is not believed.
 
 ## [5.7.0] - 2026-12-03
 

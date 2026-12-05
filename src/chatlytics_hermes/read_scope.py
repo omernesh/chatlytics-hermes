@@ -115,6 +115,10 @@ class SummonScope:
     route_closed: bool = False
     # KIND_CHAT limits reads only. Everything about sends and the hub's write tools is KIND_SUMMON's.
     kind: str = KIND_SUMMON
+    # chatlytics#952: the bot's owner opted in to share their memory with this chat's turns. Set only from
+    # an authenticated envelope's ``dispatch.owner_memory_sharing is True`` (:func:`owner_memory_shared`),
+    # and part of the chat scope's key, so a line names one answer for its whole life.
+    owner_memory: bool = False
 
 
 @dataclass(frozen=True)
@@ -462,7 +466,9 @@ def _forget_chat_turn(profile: str, chat: Optional[str]) -> None:
         _chat_turns.pop((profile, chat or ""), None)
 
 
-def _chat_scope(key: str, session: Optional[str], chat_id: str, is_group: bool, phone: Optional[str]) -> SummonScope:
+def _chat_scope(
+    key: str, session: Optional[str], chat_id: str, is_group: bool, phone: Optional[str], owner_memory: bool = False,
+) -> SummonScope:
     """This key's scope. DO NOT make a new one when it has one.
 
     A running turn's ids are in it, and a message from someone else in the chat mid-turn would forget them,
@@ -476,6 +482,7 @@ def _chat_scope(key: str, session: Optional[str], chat_id: str, is_group: bool, 
         if scope is None:
             return SummonScope(
                 key=key, session=session, chat_id=chat_id, is_group=is_group, phone=phone, chat_forms=forms, kind=KIND_CHAT,
+                owner_memory=owner_memory,
             )
         scope.is_group, scope.phone, scope.chat_forms = is_group, phone, forms
         return scope
@@ -545,8 +552,11 @@ def open_chat_turn(
             session = None
         is_group = env.get("chat_type") == "group" or chat_id.casefold().endswith("@g.us")
         phone = None if is_group else _safe_phone(env.get("chat_phone"))
-        digest = hashlib.sha256("\0".join((CHAT_SCOPE_TOKEN, chat_id, session or "")).encode("utf-8")).hexdigest()[:16]
-        scope = _chat_scope(f"chat-{digest}", session, chat_id, is_group, phone)
+        # chatlytics#952: the owner's opt-in is in the key, so a turn without it can never name a scope with it.
+        owner_memory = bool(authenticated) and owner_memory_shared(env)
+        parts = (CHAT_SCOPE_TOKEN, chat_id, session or "") + (("owner-memory",) if owner_memory else ())
+        digest = hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:16]
+        scope = _chat_scope(f"chat-{digest}", session, chat_id, is_group, phone, owner_memory)
         _remember_chat_turn(profile, chat_key or "", scope)
         owner_known = bool(authenticated) and bool(
             owner_ids_for_chat_type(extra, "dm") or owner_ids_for_chat_type(extra, "group")
@@ -596,16 +606,28 @@ def note_chat_request(named: str, session_id: Any, task_id: Any) -> None:
             _bound.popitem(last=False)
 
 
-def chat_line_is_group(named: str) -> bool:
-    """Is the chat read scope a line names a group's, as this process opened it? (chatlytics#952)
+def owner_memory_shared(env: Mapping[str, Any]) -> bool:
+    """Did the hub say the bot's owner shares their memory with this turn? (chatlytics#952, Omer 2026-12-05)
 
-    memory_strip.py keeps memory only for a group's line. A key this process has no entry for (a restart,
-    an eviction) is not known to be a group, so it answers False, and the turn loses its memory.
+    Only ``dispatch.owner_memory_sharing`` exactly ``True`` counts: missing, false, a string or a number all
+    mean no. The dispatch block is the hub's, never the message text or metadata a contact writes. The
+    caller must also hold the envelope as authenticated (the bot's bearer or a signed webhook): an unsigned
+    one can claim anything. DO NOT rename the field: chatlytics.ai sends it under this name.
+    """
+    dispatch = env.get("dispatch") if isinstance(env, Mapping) else None
+    return isinstance(dispatch, Mapping) and dispatch.get("owner_memory_sharing") is True
+
+
+def chat_line_shares_owner_memory(named: str) -> bool:
+    """Does the chat read scope a line names carry the owner's opt-in, as this process opened it?
+
+    memory_strip.py keeps memory only then. A key this process has no entry for (a restart, an eviction)
+    is not known to have it, so it answers False, and the turn loses its memory.
     """
     found = _CHAT_KEY.findall(named)
     with _lock:
         scope = _chat_scopes.get(found[-1]) if found else None
-    return scope is not None and scope.is_group
+    return scope is not None and scope.owner_memory is True
 
 
 def note_request(summoned: bool, system_text: str, session_id: Any, task_id: Any) -> None:

@@ -778,8 +778,19 @@ async def test_the_line_is_the_same_on_every_turn_of_a_chat() -> None:
     assert (await _dispatch(adapter, _env(PEER, PEER, session="another"))).channel_prompt != first
 
 
-async def test_a_limited_groups_request_is_not_a_summoned_one_so_memory_stays() -> None:
-    event = await _dispatch(_bot(), dict(MEMBER_GROUP))
+@pytest.mark.parametrize("env", [MEMBER_GROUP, OWNER_GROUP], ids=["group member", "owner in a group"])
+async def test_a_groups_memory_goes_but_it_reads_as_a_limited_chat_not_a_summon(env: Dict[str, Any]) -> None:
+    # chatlytics#952 (Omer, 2026-12-05): groups lose the owner's memory too.
+    event = await _dispatch(_bot(), dict(env))
+    assert is_summoned_request({"messages": [{"role": "system", "content": event.channel_prompt}]})
+    _request(event)
+    assert _reason(_hook(LM, EVERY_ACCOUNT)) == "session_not_summon"  # Bound as a chat scope.
+    assert _hook(LM, {"chat_id": GROUP, "session": BOT, "limit": 5}) is None
+
+
+async def test_an_opted_in_groups_request_is_left_alone_and_still_limited() -> None:
+    env = dict(MEMBER_GROUP, dispatch={"reason": "group-paired-always-on", "owner_memory_sharing": True})
+    event = await _dispatch(_bot(), env)
     system = f"<memory-context>a note</memory-context>\n\n{event.channel_prompt}"
     assert not is_summoned_request({"messages": [{"role": "system", "content": system}]})
     assert _request(event, system=system) is None  # The middleware changes nothing.

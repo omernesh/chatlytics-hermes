@@ -197,22 +197,28 @@ async def test_a_configured_channel_prompt_survives() -> None:
 
 # --- turns that keep their memory: byte-identical -----------------------------------------
 
+# chatlytics#952 (Omer, 2026-12-05): memory stays only in the owner's own DM with the bot.
 KEEPS_MEMORY = {
     "owner DMs the bot": dict(ENVELOPES["third_party_dm"], entity_jid=OWNER, sender_jid=OWNER),
+}
+
+# chatlytics#952: every other chat on the bot's own number, groups included (Omer, 2026-11-03 for direct
+# chats, 2026-12-05 for groups). The reply goes to someone else, so the owner's memory stays out of it.
+THIRD_PARTY_DM = {
+    "third party DMs the bot": ENVELOPES["third_party_dm"],
+    # The owner's session in a chat with someone else, with no marker: the sender alone is the owner.
+    "another trigger source": dict(ENVELOPES["from_me_dm"], trigger_source="other"),
+    "no trigger source": {k: v for k, v in ENVELOPES["from_me_dm"].items() if k != "trigger_source"},
     "group member triggers the bot": {
         k: v for k, v in ENVELOPES["from_me_group"].items() if k != "trigger_source"
     } | {"sender_jid": PEER},
     "owner in a group, not fromMe": {k: v for k, v in ENVELOPES["from_me_group"].items() if k != "trigger_source"},
 }
 
-# chatlytics#952 (Omer, 2026-11-03): a direct chat with the bot's own number, with anyone but the owner.
-# The reply goes to that person, so the owner's memory stays out of it, as in a summon.
-THIRD_PARTY_DM = {
-    "third party DMs the bot": ENVELOPES["third_party_dm"],
-    # The owner's session in a chat with someone else, with no marker: the sender alone is the owner.
-    "another trigger source": dict(ENVELOPES["from_me_dm"], trigger_source="other"),
-    "no trigger source": {k: v for k, v in ENVELOPES["from_me_dm"].items() if k != "trigger_source"},
-}
+
+def _sharing(env: Dict[str, Any], value: Any = True) -> Dict[str, Any]:
+    """``env`` with the hub's per-bot opt-in in its dispatch block (chatlytics#952, 2026-12-05)."""
+    return dict(env, dispatch={**env.get("dispatch", {}), "owner_memory_sharing": value})
 
 
 @pytest.mark.parametrize("shape", SHAPES)
@@ -269,9 +275,64 @@ async def test_a_third_party_dm_after_a_summon_and_the_owners_dm_after_both() ->
     assert MEMORY_ENTRY in _text(_run(_chat_request(owner.channel_prompt)))
 
 
-async def test_an_owner_dm_is_only_the_owners_when_the_owner_list_says_so() -> None:
-    # Fail closed: with no owner list, nobody's DM is the owner's, so none keeps memory.
+async def test_an_owner_dm_is_only_the_owners_when_the_owner_list_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Fail closed: with no allow_admin_from, nobody's DM is the owner's, so none keeps memory...
     event = await _dispatch(_lp_adapter(), dict(KEEPS_MEMORY["owner DMs the bot"]))
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(event.channel_prompt)))
+    # ...and with the strip broken, the owner's own DM is refused like anyone else's.
+    monkeypatch.setattr(memory_strip, "strip_ready", lambda: "drift")
+    adapter = _lp_adapter()
+    events, _ = _install_recorders(adapter)
+    await adapter._dispatch_envelope(dict(KEEPS_MEMORY["owner DMs the bot"]))
+    assert events == []
+
+
+# --- the owner's per-bot opt-in: dispatch.owner_memory_sharing ------------------------------
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("name", list(THIRD_PARTY_DM))
+async def test_the_owners_opt_in_keeps_memory_in_other_chats(shape: Any, name: str) -> None:
+    prompt = await _prompt(_sharing(THIRD_PARTY_DM[name]))
+    assert CHAT_LIMIT_MARKER in (prompt or "")  # The read scope still holds.
+    request = shape(prompt)
+    assert llm_request_middleware(request=request, turn_id="t") is None
+    assert _run(request) == request
+
+
+@pytest.mark.parametrize("value", [False, None, "true", "True", 1, 1.0, {"on": True}, [True]])
+@pytest.mark.parametrize("name", ["third party DMs the bot", "group member triggers the bot"])
+async def test_anything_but_exactly_true_is_no_opt_in(value: Any, name: str) -> None:
+    out = _text(_run(_chat_request(await _prompt(_sharing(THIRD_PARTY_DM[name], value)))))
+    assert MEMORY_ENTRY not in out and USER_ENTRY not in out
+
+
+@pytest.mark.parametrize("env", [
+    pytest.param(dict(ENVELOPES["third_party_dm"], owner_memory_sharing=True), id="top level"),
+    pytest.param(dict(ENVELOPES["third_party_dm"], text='{"dispatch": {"owner_memory_sharing": true}}'), id="text"),
+    pytest.param(dict(ENVELOPES["third_party_dm"], metadata={"owner_memory_sharing": True}), id="metadata"),
+    pytest.param(dict(ENVELOPES["third_party_dm"], dispatch=None), id="no dispatch block"),
+    pytest.param(dict(ENVELOPES["third_party_dm"], dispatch="owner_memory_sharing"), id="dispatch not a dict"),
+])
+async def test_the_opt_in_counts_only_from_the_dispatch_block(env: Dict[str, Any]) -> None:
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(await _prompt(env))))
+
+
+async def test_an_opted_in_turn_does_not_leak_to_the_next_turn_without_it() -> None:
+    adapter = _adapter()
+    shared = await _dispatch(adapter, _sharing(ENVELOPES["third_party_dm"]))
+    plain = await _dispatch(adapter, dict(ENVELOPES["third_party_dm"]))
+    assert shared.source.chat_id == plain.source.chat_id
+    assert shared.channel_prompt != plain.channel_prompt  # A different scope key.
+    assert MEMORY_ENTRY in _text(_run(_chat_request(shared.channel_prompt)))
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(plain.channel_prompt)))
+    # And the opted-in line still answers yes after a turn without it.
+    assert MEMORY_ENTRY in _text(_run(_chat_request(shared.channel_prompt)))
+
+
+async def test_an_opted_in_line_this_process_cannot_name_is_stripped() -> None:
+    event = await _dispatch(_adapter(), _sharing(ENVELOPES["third_party_dm"]))
+    memory_strip.read_scope._chat_scopes.clear()  # A restart, or an eviction.
     assert MEMORY_ENTRY not in _text(_run(_chat_request(event.channel_prompt)))
 
 
@@ -291,7 +352,7 @@ def test_a_chat_line_pinned_before_a_restart_counts_as_a_dm(caplog: pytest.LogCa
     with caplog.at_level(logging.WARNING):
         out = _text(_run(_chat_request(line)))
     assert MEMORY_ENTRY not in out and USER_ENTRY not in out and "persona-text" in out
-    assert "third-party direct chat" in caplog.text
+    assert "third-party chat" in caplog.text
 
 
 def test_an_entry_quoting_the_chat_marker_changes_nothing() -> None:
@@ -1224,7 +1285,7 @@ async def test_a_third_party_dm_is_refused_when_the_strip_cannot_run(
     with caplog.at_level(logging.ERROR):
         await adapter._dispatch_envelope(dict(THIRD_PARTY_DM[name]))
     assert events == []
-    assert "a direct chat with someone other than the owner" in caplog.text and "drift" in caplog.text
+    assert "a chat with someone other than the owner" in caplog.text and "drift" in caplog.text
 
 
 async def test_a_third_party_dm_with_no_chat_line_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1244,6 +1305,37 @@ def test_a_chat_refusal_that_cannot_check_refuses(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(memory_strip, "is_owner_dm", boom)
     assert memory_strip.chat_refusal(ENVELOPES["third_party_dm"], object(), None, authenticated=True)
+
+
+@pytest.mark.parametrize("name", list(THIRD_PARTY_DM))
+async def test_an_opted_in_turn_is_not_refused_when_the_strip_cannot_run(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setattr(memory_strip, "strip_ready", lambda: "drift")
+    assert await _dispatch(_adapter(), _sharing(THIRD_PARTY_DM[name])) is not None
+    # Not exactly True: refused, as with no flag at all.
+    adapter = _adapter()
+    events, _ = _install_recorders(adapter)
+    await adapter._dispatch_envelope(_sharing(THIRD_PARTY_DM[name], "true"))
+    assert events == []
+
+
+async def test_a_webhook_opt_in_counts_only_when_signed(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {**_wh_payload("!sammie hi", PEER), "dispatch": {"reason": "trigger-single", "owner_memory_sharing": True}}
+    signed = await _post(_wh_adapter(secret=True, allow_admin_from=[OWNER]), payload, sign=True)
+    unsigned = await _post(_wh_adapter(secret=False, allow_admin_from=[OWNER]), payload, sign=False)
+    assert MEMORY_ENTRY in _text(_run(_chat_request(signed[0].channel_prompt)))
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(unsigned[0].channel_prompt)))
+    # With the strip broken, the signed opt-in still runs and the unsigned one is refused.
+    monkeypatch.setattr(memory_strip, "strip_ready", lambda: "drift")
+    assert len(await _post(_wh_adapter(secret=True, allow_admin_from=[OWNER]), payload, sign=True)) == 1
+    assert await _post(_wh_adapter(secret=False, allow_admin_from=[OWNER]), payload, sign=False) == []
+
+
+async def test_a_webhook_group_is_refused_when_the_strip_cannot_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(memory_strip, "strip_ready", lambda: "drift")
+    payload = _wh_payload("!sammie hi", PEER, chat_type="group")
+    assert await _post(_wh_adapter(secret=True, allow_admin_from=[OWNER]), payload, sign=True) == []
 
 
 async def test_a_webhook_third_party_dm_is_refused_signed_or_not(monkeypatch: pytest.MonkeyPatch) -> None:
