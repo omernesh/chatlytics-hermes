@@ -9,6 +9,10 @@
   provider block, and stored text in `memory` tool results. The turn is found by its chat read
   limit line; the owner's own DM with the bot (`allow_admin_from`, the read scope's check) has
   none and keeps its memory. A bot with no `allow_admin_from` strips every chat.
+- **Memory-provider tool results are withheld too.** On a stripped turn (a summon, or any chat
+  but the owner's own DM) the result of every tool a memory provider adds (for example
+  `retaindb_search`, `retaindb_profile`, `brv_query`) is replaced with a fixed "withheld"
+  error. The host's own list of those tools is used (`MemoryManager.get_all_tool_names`).
 
 ### Added
 
@@ -17,7 +21,11 @@
   chat's turns keep the owner's memory. Missing, `false` and any non-boolean value strip. The
   field counts only in the hub's `dispatch` block, never in message text or metadata. The
   opt-in is part of the chat scope's key, so a turn without it never names a scope with it.
-  Summoned turns are not affected.
+  It covers summons as well: a summon from a number on `allow_admin_from` keeps the memory when
+  its envelope carries the flag, and its context line says so. A summon from any other number
+  stays stripped. A bot with no `allow_admin_from` ignores the flag everywhere, the owner's DM
+  included. `/retry` takes the flag from the retry's own envelope, never from the remembered
+  message, so sharing turned off since then stays off.
 
 ### Fail closed
 
@@ -25,6 +33,14 @@
   chatlytics#952, when the strip can't run on this host or the final prompt has no read limit
   line. A line whose scope the process can't name (a restart) has no opt-in. An unsigned
   webhook is never the owner's DM and its opt-in is not believed.
+- A process that can't list the memory-provider tools locks a stripped request down, and the
+  pre-dispatch check reports it as not ready.
+
+### Known gap
+
+- Compaction's summary call and MoA's reference calls don't go through `llm_request`
+  middleware, so they still see the owner's memory on a stripped turn, and a compaction
+  summary can carry it into later turns. No plugin hook can close it: omernesh/chatlytics-hermes#49.
 
 ## [5.7.0] - 2026-12-03
 

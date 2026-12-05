@@ -223,7 +223,7 @@ def _sharing(env: Dict[str, Any], value: Any = True) -> Dict[str, Any]:
 
 @pytest.mark.parametrize("shape", SHAPES)
 @pytest.mark.parametrize("name", list(KEEPS_MEMORY))
-async def test_the_owners_dm_and_groups_keep_their_memory(shape: Any, name: str) -> None:
+async def test_only_the_owners_own_dm_keeps_its_memory(shape: Any, name: str) -> None:
     prompt = await _prompt(KEEPS_MEMORY[name])
     assert TURN_CONTEXT_MARKER not in (prompt or "")
     request = shape(prompt)
@@ -1854,3 +1854,271 @@ async def test_the_warning_is_only_for_an_unsigned_from_me(caplog: pytest.LogCap
         await _post(_wh_adapter(secret=False), ordinary, sign=False)
         await _post(_wh_adapter(secret=True, allow_admin_from=[OWNER]), summoned, sign=True)
     assert "unsigned webhook" not in caplog.text
+
+
+# --- review fix pass (chatlytics#952, 2026-12-05) ---------------------------------------------
+# Captured at import, before conftest stubs it for every test.
+REAL_TRACK = memory_strip.track_memory_managers
+OTHER_OWNER = "972544000009@c.us"  # A fake number on nobody's list.
+
+
+# Finding 1: an owner summon honours the opt-in; anything else about a summon stays stripped.
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("name", ["from_me_dm", "from_me_group"])
+async def test_an_owner_summon_with_the_opt_in_keeps_its_memory(shape: Any, name: str) -> None:
+    prompt = await _prompt(_sharing(ENVELOPES[name]))
+    assert TURN_CONTEXT_MARKER in (prompt or "")  # Still a summon, with its read limits.
+    assert "chose to share your stored memory" in prompt and "was left out of this turn" not in prompt
+    request = shape(prompt)
+    assert llm_request_middleware(request=request, turn_id="t") is None
+    assert _run(request) == request
+
+
+@pytest.mark.parametrize("value", [False, None, "true", 1])
+@pytest.mark.parametrize("name", ["from_me_dm", "from_me_group"])
+async def test_a_summon_without_exactly_true_is_stripped_and_told_so(value: Any, name: str) -> None:
+    prompt = await _prompt(_sharing(ENVELOPES[name], value))
+    assert "was left out of this turn" in prompt and "chose to share" not in prompt
+    out = _text(_run(_chat_request(prompt)))
+    assert MEMORY_ENTRY not in out and USER_ENTRY not in out
+
+
+@pytest.mark.parametrize("name", ["from_me_dm", "from_me_group"])
+@pytest.mark.parametrize("lists", [
+    pytest.param({"allow_admin_from": [OTHER_OWNER], "group_allow_admin_from": [OTHER_OWNER]}, id="another owner"),
+    pytest.param({"group_allow_admin_from": [OWNER]}, id="owner on the group list only"),
+])
+async def test_a_summon_from_a_number_off_the_owner_list_is_stripped_despite_the_opt_in(
+    name: str, lists: Dict[str, Any]
+) -> None:
+    event = await _dispatch(_lp_adapter(**lists), _sharing(ENVELOPES[name]))
+    assert "was left out of this turn" in event.channel_prompt
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(event.channel_prompt)))
+
+
+async def test_an_opted_in_summon_still_binds_its_read_scope_as_a_summon() -> None:
+    event = await _dispatch(_adapter(), _sharing(ENVELOPES["from_me_group"]))
+    request = _chat_request(event.channel_prompt)
+    assert memory_strip._summon_evidence(request) == memory_strip._LINE_SHARED
+    assert is_summoned_request(request)
+    assert llm_request_middleware(request=request, turn_id="t", session_id="sess-952", task_id="task-952") is None
+    bound = memory_strip.read_scope._bound["sess-952"]
+    assert bound.kind == memory_strip.read_scope.KIND_SUMMON
+    assert bound.key == event.source.thread_id and bound.owner_memory is True
+
+
+async def test_an_opted_in_summon_whose_scope_is_lost_is_stripped() -> None:
+    event = await _dispatch(_adapter(), _sharing(ENVELOPES["from_me_dm"]))
+    memory_strip.read_scope._scopes.clear()  # A restart, or an eviction.
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(event.channel_prompt)))
+
+
+async def test_one_summons_opt_in_does_not_reach_the_next_summon() -> None:
+    adapter = _adapter()
+    shared = await _dispatch(adapter, _sharing(dict(ENVELOPES["from_me_dm"], message_id="m-952-a")))
+    plain = await _dispatch(adapter, dict(ENVELOPES["from_me_dm"], message_id="m-952-b"))
+    assert MEMORY_ENTRY in _text(_run(_chat_request(shared.channel_prompt)))
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(plain.channel_prompt)))
+
+
+async def test_an_unsigned_webhook_summon_with_the_opt_in_is_stripped() -> None:
+    payload = {**_wh_payload("!sammie hi", OWNER), "trigger_source": "from_me", "dispatch": {"owner_memory_sharing": True}}
+    unsigned = await _post(_wh_adapter(secret=False, allow_admin_from=[OWNER]), payload, sign=False)
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(unsigned[0].channel_prompt)))
+
+
+# Finding 2: with no owner list (allow_admin_from) the opt-in counts for nothing.
+
+NO_OWNER_LIST = {**THIRD_PARTY_DM, **KEEPS_MEMORY}
+
+
+@pytest.mark.parametrize("lists", [
+    pytest.param({}, id="no lists"),
+    pytest.param({"group_allow_admin_from": [OWNER]}, id="group list only"),
+])
+@pytest.mark.parametrize("name", list(NO_OWNER_LIST))
+async def test_the_opt_in_on_a_bot_with_no_owner_list_strips_every_chat(lists: Dict[str, Any], name: str) -> None:
+    event = await _dispatch(_lp_adapter(**lists), _sharing(NO_OWNER_LIST[name]))
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(event.channel_prompt)))
+
+
+@pytest.mark.parametrize("name", ["from_me_dm", "from_me_group"])
+async def test_an_opted_in_summon_on_a_bot_with_no_owner_list_is_stripped(name: str) -> None:
+    event = await _dispatch(_lp_adapter(), _sharing(ENVELOPES[name]))
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(event.channel_prompt)))
+
+
+async def test_the_opt_in_with_no_owner_list_is_refused_when_the_strip_cannot_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(memory_strip, "strip_ready", lambda: "drift")
+    adapter = _lp_adapter()
+    events, _ = _install_recorders(adapter)
+    await adapter._dispatch_envelope(_sharing(ENVELOPES["third_party_dm"]))
+    assert events == []
+    assert memory_strip.chat_refusal(_sharing(ENVELOPES["third_party_dm"]), object(), {}, authenticated=True)
+
+
+async def test_a_signed_webhook_opt_in_on_a_bot_with_no_owner_list_is_stripped() -> None:
+    payload = {**_wh_payload("!sammie hi", PEER), "dispatch": {"owner_memory_sharing": True}}
+    signed = await _post(_wh_adapter(secret=True), payload, sign=True)
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(signed[0].channel_prompt)))
+
+
+# Finding 3: every memory-provider tool's result goes, and a process that can't list them locks down.
+
+PROVIDER_SECRET = "owner-provider-row"
+PROVIDER_ROW = json.dumps({"results": [{"content": PROVIDER_SECRET, "score": 0.9}]})
+
+
+class _RetainProvider:
+    name = "retaindb"
+
+    def get_tool_schemas(self) -> List[Dict[str, Any]]:
+        return [{"name": n, "description": "d", "parameters": {"type": "object", "properties": {}}}
+                for n in ("retaindb_search", "retaindb_profile")]
+
+
+@pytest.fixture
+def provider_tools(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A real hermes-agent MemoryManager with an external provider, noted by the real tracker."""
+    memory_manager = pytest.importorskip("agent.memory_manager")
+    if not hasattr(memory_manager.MemoryManager, "get_all_tool_names"):
+        pytest.skip("host MemoryManager can't list its tools")
+    import hermes_cli.config
+
+    monkeypatch.setattr(hermes_cli.config, "load_config", lambda: {})
+    monkeypatch.setattr(memory_strip, "track_memory_managers", REAL_TRACK)
+    assert REAL_TRACK() is None
+    manager = memory_manager.MemoryManager()
+    manager.add_provider(_RetainProvider())
+    assert {"retaindb_search", "retaindb_profile"} <= memory_strip.provider_tool_names()
+    return manager
+
+
+@pytest.mark.parametrize("name", ["retaindb_search", "retaindb_profile", "mcp__retaindb_search", "mcp_retaindb_profile"])
+@pytest.mark.parametrize("shape", TOOL_SHAPES)
+async def test_a_memory_providers_tool_result_is_withheld_in_a_stripped_chat(
+    provider_tools: Any, shape: str, name: str
+) -> None:
+    request = _chat_request(await _prompt(ENVELOPES["third_party_dm"]))
+    request["messages"] += _shaped_exchange(shape, name, PROVIDER_ROW)
+    assert PROVIDER_SECRET in _text(request)  # the control: it was there
+    out = _text(_run(request))
+    assert PROVIDER_SECRET not in out
+    assert "Memory provider result withheld" in out
+    assert ('"9"' if "name on the row" in shape else '"1"') in out  # The pairing holds.
+
+
+async def test_a_providers_guardrail_tail_is_kept(provider_tools: Any) -> None:
+    request = _summoned("q")
+    request["messages"] += _shaped_exchange(
+        "chat", "retaindb_search", PROVIDER_ROW + "\n\n[Tool loop warning: repeated_exact_failure_warning; count=2; stop]"
+    )
+    out = _text(_run(request))
+    assert PROVIDER_SECRET not in out and "Tool loop warning" in out
+
+
+async def test_a_providers_tool_result_stays_where_memory_stays(provider_tools: Any) -> None:
+    request = _chat_request(await _prompt(KEEPS_MEMORY["owner DMs the bot"]))
+    request["messages"] += _shaped_exchange("chat", "retaindb_search", PROVIDER_ROW)
+    assert _run(request) == request
+    shared = _chat_request(await _prompt(_sharing(ENVELOPES["third_party_dm"])))
+    shared["messages"] += _shaped_exchange("chat", "retaindb_search", PROVIDER_ROW)
+    assert _run(shared) == shared
+
+
+def test_another_tools_result_is_not_taken_for_a_providers(provider_tools: Any) -> None:
+    request = _summoned("q")
+    request["messages"] += _shaped_exchange("chat", "web_search", PROVIDER_ROW)
+    assert PROVIDER_SECRET in _text(_run(request))
+
+
+def test_a_manager_made_before_tracking_is_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    memory_manager = pytest.importorskip("agent.memory_manager")
+    import hermes_cli.config
+
+    monkeypatch.setattr(hermes_cli.config, "load_config", lambda: {})
+    monkeypatch.setattr(memory_strip, "track_memory_managers", REAL_TRACK)
+    monkeypatch.setattr(memory_strip, "_tracking", False)
+    monkeypatch.setattr(memory_strip, "_managers", __import__("weakref").WeakSet())
+    early = memory_manager.MemoryManager()
+    early.add_provider(_RetainProvider())
+    assert "retaindb_search" in memory_strip.provider_tool_names()
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+async def test_provider_tools_that_cannot_be_listed_lock_the_request_down(
+    monkeypatch: pytest.MonkeyPatch, shape: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(memory_strip, "track_memory_managers", lambda: "drift")
+    request = shape(await _prompt(ENVELOPES["third_party_dm"]))
+    with caplog.at_level(logging.ERROR):
+        out = _run(request)
+    assert out == memory_strip._lockdown(request)
+    assert "strip failed" in caplog.text
+
+
+def test_provider_tools_that_cannot_be_listed_mean_not_ready(real_ready: Any) -> None:
+    real_ready.setattr(memory_strip, "track_memory_managers", lambda: "drift")
+    reason = REAL_STRIP_READY()
+    assert reason is not None and "memory-provider tools" in reason
+
+
+def test_the_tracker_reports_a_host_without_a_memory_manager(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(memory_strip, "_tracking", False)
+    monkeypatch.setitem(sys.modules, "agent.memory_manager", None)
+    assert "can't be imported" in (REAL_TRACK() or "")
+    assert memory_strip._tracking is False
+
+
+# Finding 4: /retry takes the opt-in from the retry, never from the remembered message.
+
+
+def _retry(chat: str, session: str, **extra: Any) -> Dict[str, Any]:
+    return {"kind": "control", "action": "retry_last", "session_id": session, "chat_type": "dm",
+            "entity_jid": chat, "sender_jid": chat, "ts": 1, **extra}
+
+
+@pytest.mark.parametrize("retry_dispatch", [
+    pytest.param(None, id="no dispatch block"),
+    pytest.param({"owner_memory_sharing": False}, id="sharing off"),
+    pytest.param({"owner_memory_sharing": "true"}, id="not exactly true"),
+])
+@pytest.mark.parametrize("name", ["third_party_dm", "from_me_dm"])
+async def test_a_retry_does_not_bring_back_an_opt_in_the_owner_turned_off(name: str, retry_dispatch: Any) -> None:
+    env = _sharing(ENVELOPES[name])
+    adapter = _adapter()
+    events, _ = _install_recorders(adapter)
+    await adapter._dispatch_envelope(dict(env))
+    extra = {} if retry_dispatch is None else {"dispatch": retry_dispatch}
+    await adapter._dispatch_envelope(_retry(env["entity_jid"], env["session_id"], **extra))
+    assert len(events) == 2
+    assert MEMORY_ENTRY in _text(_run(_chat_request(events[0].channel_prompt)))  # the control
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(events[1].channel_prompt)))
+
+
+@pytest.mark.parametrize("name", ["third_party_dm", "from_me_dm"])
+async def test_a_retry_that_carries_the_opt_in_keeps_memory(name: str) -> None:
+    env = dict(ENVELOPES[name])
+    adapter = _adapter()
+    events, _ = _install_recorders(adapter)
+    await adapter._dispatch_envelope(dict(env))
+    await adapter._dispatch_envelope(_retry(env["entity_jid"], env["session_id"], dispatch={"owner_memory_sharing": True}))
+    assert len(events) == 2
+    assert MEMORY_ENTRY not in _text(_run(_chat_request(events[0].channel_prompt)))  # the control
+    assert MEMORY_ENTRY in _text(_run(_chat_request(events[1].channel_prompt)))
+
+
+def test_the_retry_replay_keeps_the_rest_of_the_dispatch_block_and_the_memo() -> None:
+    from chatlytics_hermes.adapter import _with_retry_opt_in
+
+    memo = {"text": "hi", "dispatch": {"reason": "trigger-single", "owner_memory_sharing": True}}
+    replay = _with_retry_opt_in(memo, _retry(PEER, "s"))
+    assert replay == {"text": "hi", "dispatch": {"reason": "trigger-single"}}
+    assert memo["dispatch"]["owner_memory_sharing"] is True  # The memo is not edited.
+    assert _with_retry_opt_in({"text": "hi"}, _retry(PEER, "s")) == {"text": "hi"}
+    on = _with_retry_opt_in({"text": "hi"}, _retry(PEER, "s", dispatch={"owner_memory_sharing": True}))
+    assert on["dispatch"] == {"owner_memory_sharing": True}

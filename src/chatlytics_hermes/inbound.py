@@ -376,6 +376,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
                 cp = with_trigger_context(
                     cp, payload, summon_scope.key if summon_scope else None,
                     read_scope.summon_read_prefix() if summon_scope else None,
+                    memory_shared=bool(summon_scope and summon_scope.owner_memory),
                 )
             # chatlytics#956 — same as adapter._dispatch_envelope (keep in sync). An unsigned webhook
             # is never the owner, and reads nothing. DO NOT REMOVE.

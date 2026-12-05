@@ -8,13 +8,15 @@ hermes-agent injects memory into every turn regardless of who reads the reply:
 - the built-in MEMORY and USER PROFILE blocks, followed by the memory provider's
   block, in the system prompt, which is built once per session and frozen.
 
-hermes-agent 0.22.5 has no per-turn switch. ``skip_memory`` is a constructor option,
-the gateway never passes it, and the frozen prompt outlives any single turn. The one
-supported point that covers all of it is ``llm_request`` middleware, which sees the
-final provider request and runs again for every attempt, including after a fallback
-to another model. So the rewrite happens here, and only when the request itself says
-the turn is summoned: the context line rides ``channel_prompt`` into the system prompt,
-after the frozen part, and carries a token random per process (``SUMMON_TOKEN``).
+hermes-agent (0.22.5 through 0.23.1) has no per-turn switch. ``skip_memory`` is a constructor
+option, the gateway never passes it, and the frozen prompt outlives any single turn. The one
+supported point that covers the turn is ``llm_request`` middleware, which sees the final provider
+request and runs again for every attempt, including after a fallback to another model. So the
+rewrite happens here, and only when the request itself says whose turn it is: a context line rides
+``channel_prompt`` into the system prompt, after the frozen part, and carries a token random per
+process (``SUMMON_TOKEN`` for a summon, ``CHAT_SCOPE_TOKEN`` for any other chat, below). Compaction's
+summary call and MoA's reference calls don't go through that middleware, so they are NOT covered:
+chatlytics-hermes#49.
 
 Detection is that token anywhere in the system strings, and no length is read to decide
 it, so a forged block length can only make the cut bigger. A line without the current
@@ -43,29 +45,40 @@ Fail closed, because a silent no-op after a hermes-agent upgrade is the main ris
 - on a prompt the host did not rewrite, a block whose length doesn't check out, or a
   header line that isn't a whole block header, raises :class:`MemoryShapeError`, which
   locks the request down;
-- a ``memory`` tool result that can't be parsed is replaced with a fixed error.
+- a ``memory`` tool result that can't be parsed is replaced with a fixed error, and the result of
+  every memory-provider tool (``MemoryManager.get_all_tool_names``) is replaced outright. A process
+  that can't list those tools locks the request down (:func:`provider_tool_names`).
 
 Every other chat on the bot's own number (Omer, 2026-11-03 for direct chats, 2026-12-05 for groups,
 chatlytics#952): every turn but the owner's own DM with the bot carries the chat read scope's line
 (read_scope.py), and the reply goes to someone else, so the request is stripped the same way, cut at
 that line. The owner check is ``owner.is_owner_dm``, the one that lifts the read scope, so a bot with
-no ``allow_admin_from`` strips every chat. The one way to keep memory there is the owner's per-bot
-opt-in, ``dispatch.owner_memory_sharing`` exactly ``True`` on an authenticated envelope
-(``read_scope.owner_memory_shared``), recorded on the line's scope. A line whose scope this process
-can't name (a restart, an eviction) has no opt-in. Fail closed here too: :func:`chat_refusal` drops
-such a turn before dispatch when the strip can't run or the turn carries no line to find.
+no ``allow_admin_from`` strips every chat, the owner's DM included.
+
+The owner's per-bot opt-in (Omer, 2026-12-05) is the one way to keep memory on a turn that would lose
+it: ``dispatch.owner_memory_sharing`` exactly ``True`` on an authenticated envelope
+(``read_scope.owner_memory_shared``), on a bot with an owner list. For a chat it is
+``read_scope.owner_memory_applies``; for a summon the summoning number must also be on that list
+(``read_scope.summon_shares_owner_memory``). It is recorded on the line's scope when the turn is
+dispatched, and the middleware reads it from there, never from the prompt. A line whose scope this
+process can't name (a restart, an eviction) has no opt-in. Fail closed here too: :func:`chat_refusal`
+drops such a turn before dispatch when the strip can't run or the turn carries no line to find.
 
 DO NOT widen this to other turns without an explicit decision (chatlytics#952).
 """
 
 from __future__ import annotations
 
+import functools
+import gc
 import json
 import logging
 import re
+import threading
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, FrozenSet, List, Mapping, Optional, Tuple
 
 from . import read_scope
 from .owner import is_owner_dm
@@ -141,6 +154,9 @@ _MEMORY_RESULT_KEYS = frozenset({
 _STORE_KEY_HINTS = ("_entries", "_entry", "matches")
 _MEMORY_ERROR_WITHHELD = "Memory tool result withheld on this turn."
 _MEMORY_RESULT_LOST = json.dumps({"success": False, "error": _MEMORY_ERROR_WITHHELD}, ensure_ascii=False)
+_PROVIDER_RESULT_WITHHELD = json.dumps(
+    {"success": False, "error": "Memory provider result withheld on this turn."}, ensure_ascii=False,
+)
 # The ``error`` texts of tools/memory_tool_store.py that are safe to show: their only free text is
 # what the model itself sent as old_text and content. ``_stale_entry_message`` holds a whole stored
 # entry, and any wording not listed here is treated the same way.
@@ -486,10 +502,13 @@ def _is_rewritten(request: Mapping[str, Any]) -> bool:
 
 
 _LINE, _STALE, _TOKEN_ONLY = "line", "stale", "token only"
+# A summon whose scope carries the owner's opt-in (chatlytics#952): still a summon for the read scope,
+# and its memory stays.
+_LINE_SHARED = "line, memory shared"
 # Any chat on the bot's own number but the owner's own DM (chatlytics#952). Not a summon:
 # read_scope.py binds these as the chat read scope, exactly as before this strip.
 _CHAT, _STALE_CHAT = "chat line", "stale chat line"
-_SUMMON_EVIDENCE = frozenset({_LINE, _STALE, _TOKEN_ONLY})
+_SUMMON_EVIDENCE = frozenset({_LINE, _LINE_SHARED, _STALE, _TOKEN_ONLY})
 
 
 def _system_strings(request: Mapping[str, Any]) -> Optional[List[str]]:
@@ -519,7 +538,7 @@ def _note_read_scope(request: Mapping[str, Any], evidence: Optional[str], sessio
     """
     try:
         named = ""
-        if evidence == _LINE:
+        if evidence in (_LINE, _LINE_SHARED):
             joined = "\n\n".join(_system_strings(request) or ())
             at = joined.rfind(SUMMON_TOKEN)
             named = joined[at:].split("\n", 1)[0] if at >= 0 else ""
@@ -539,6 +558,9 @@ def _note_read_scope(request: Mapping[str, Any], evidence: Optional[str], sessio
 def _summon_evidence(request: Mapping[str, Any]) -> Optional[str]:
     """What says this request is summoned, or None for every other turn.
 
+    ``_LINE_SHARED`` is a summon whose scope, as this process opened it, carries the owner's opt-in:
+    the read scope binds it as a summon, and the middleware leaves it alone (chatlytics#952).
+
     Only the system strings count: history and tool results can hold any token, including
     this process's if the model repeated it. When no system prompt can be located the shape
     is new to us, so the whole request is searched: a false positive costs memory, not privacy.
@@ -554,7 +576,10 @@ def _summon_evidence(request: Mapping[str, Any]) -> Optional[str]:
     joined = "\n\n".join(system)
     rewritten = _is_rewritten(request)
     if SUMMON_TOKEN in joined:
-        return _LINE if _summon_line_start(joined) is not None else _TOKEN_ONLY
+        if _summon_line_start(joined) is None:
+            return _TOKEN_ONLY
+        named = joined[joined.rfind(SUMMON_TOKEN):].split("\n", 1)[0]
+        return _LINE_SHARED if read_scope.summon_line_shares_owner_memory(named) else _LINE
     if _stale_line_at(joined, rewritten) is not None:
         return _STALE
     return _chat_evidence(joined, rewritten)
@@ -612,14 +637,91 @@ def _tool_names(request: Mapping[str, Any]) -> dict:
     return names
 
 
-def _result_scrubber(name: Any, report: StripReport) -> Optional[Callable[[str], str]]:
-    """What to do to a tool result's text. None for any tool that isn't ``memory``.
+# --- memory-provider tools ---------------------------------------------------------
+# A provider's tools (retaindb_profile, retaindb_search, brv_query, ...) are not in the tool registry: the
+# agent routes them to its MemoryManager (agent/tool_executor.py, "Memory-provider tools ... are not in the
+# registry"), and only that manager can list them (``get_all_tool_names``). The middleware is given no agent,
+# so the managers are noted as they get a provider: :func:`track_memory_managers`.
+_managers: "weakref.WeakSet[Any]" = weakref.WeakSet()
+_tracking = False
+_tracking_lock = threading.Lock()
+
+
+def track_memory_managers() -> Optional[str]:
+    """Note every hermes-agent MemoryManager of this process. None once it works, else why not.
+
+    Wraps ``MemoryManager.add_provider`` to remember the manager, then calls the host's own method
+    unchanged: nothing about the manager is altered. Managers made before this ran are found once by
+    their class. DO NOT remove: without it a provider tool's result reaches a stripped turn whole.
+    """
+    global _tracking
+    with _tracking_lock:
+        if _tracking:
+            return None
+        try:
+            from agent.memory_manager import MemoryManager
+        except Exception as exc:  # noqa: BLE001 -- any drift means the names can't be listed
+            return f"agent.memory_manager can't be imported: {type(exc).__name__}"
+        original = getattr(MemoryManager, "add_provider", None)
+        if not callable(original) or not callable(getattr(MemoryManager, "get_all_tool_names", None)):
+            return "MemoryManager has no add_provider or get_all_tool_names"
+        if not getattr(original, "_chatlytics_952", False):
+            @functools.wraps(original)
+            def add_provider(self: Any, provider: Any) -> Any:
+                _managers.add(self)
+                return original(self, provider)
+
+            add_provider._chatlytics_952 = True  # type: ignore[attr-defined]
+            MemoryManager.add_provider = add_provider
+        for found in gc.get_referrers(MemoryManager):
+            if isinstance(found, MemoryManager):
+                _managers.add(found)
+        _tracking = True
+        return None
+
+
+def provider_tool_names() -> FrozenSet[str]:
+    """Every memory-provider tool of every MemoryManager in this process.
+
+    Raises :class:`MemoryShapeError` when they can't be listed, which locks the request down: a
+    union over profiles strips only provider tools, and a missing name would let one through whole.
+    """
+    reason = track_memory_managers()
+    if reason:
+        raise MemoryShapeError(f"memory-provider tools can't be listed: {reason}")
+    names: set = set()
+    for manager in list(_managers):
+        listed = manager.get_all_tool_names()
+        names.update(n for n in listed if isinstance(n, str))
+    return frozenset(names)
+
+
+def _withhold_provider_result(text: str, report: StripReport) -> str:
+    """A memory-provider tool's result, replaced. Its rows are stored memory in the provider's own shape,
+    so nothing of it is kept but the host's guardrail tail, read the same way as for ``memory``."""
+    report.store_echoes += 1
+    tail = _GUARDRAIL_TAIL.search(text)
+    if tail is not None and "\n" not in text[: tail.start()] and text.startswith("{"):
+        return _PROVIDER_RESULT_WITHHELD + tail.group()
+    return _PROVIDER_RESULT_WITHHELD
+
+
+def _bare_tool_name(name: str) -> str:
+    return name.removeprefix("mcp__").removeprefix("mcp_")
+
+
+def _result_scrubber(
+    name: Any, report: StripReport, provider_tools: FrozenSet[str] = frozenset(),
+) -> Optional[Callable[[str], str]]:
+    """What to do to a tool result's text. None for any tool that isn't ``memory`` or a memory provider's.
 
     A result whose call can't be found is treated as one only if it mentions a store key.
     """
     if isinstance(name, str):
-        if name.removeprefix("mcp__").removeprefix("mcp_") in _MEMORY_TOOL_NAMES:
+        if _bare_tool_name(name) in _MEMORY_TOOL_NAMES:
             return lambda text: _scrub_memory_result(text, report)
+        if name in provider_tools or _bare_tool_name(name) in provider_tools:
+            return lambda text: _withhold_provider_result(text, report)
         return None
 
     def if_store_shaped(text: str) -> str:
@@ -656,7 +758,9 @@ def _scrub_result_content(content: Any, scrub: Callable[[str], str]) -> Any:
     return kept
 
 
-def _scrub_tool_row(row: Mapping[str, Any], names: Mapping[str, str], report: StripReport) -> Any:
+def _scrub_tool_row(
+    row: Mapping[str, Any], names: Mapping[str, str], report: StripReport, provider_tools: FrozenSet[str] = frozenset(),
+) -> Any:
     """A tool result in any request shape. The call id stays, so the pairing holds."""
     if row.get("type") == "function_call_output":
         call_id, key, holder = row.get("call_id"), "output", row
@@ -666,7 +770,7 @@ def _scrub_tool_row(row: Mapping[str, Any], names: Mapping[str, str], report: St
         call_id, key, holder = row["toolResult"].get("toolUseId"), "content", row["toolResult"]
     else:
         call_id, key, holder = row.get("tool_call_id"), "content", row
-    scrub = _result_scrubber(names.get(call_id) or row.get("name"), report)
+    scrub = _result_scrubber(names.get(call_id) or row.get("name"), report, provider_tools)
     if scrub is None or key not in holder:
         return row
     cleaned = {**holder, key: _scrub_result_content(holder[key], scrub)}
@@ -697,9 +801,10 @@ def strip_summoned_request(request: Mapping[str, Any]) -> Tuple[dict, StripRepor
         return _strip_system(text, report, rewritten)
 
     names = _tool_names(request)
+    providers = provider_tool_names()
 
     def tool_part(part: Mapping[str, Any]) -> Any:
-        return _scrub_tool_row(part, names, report)
+        return _scrub_tool_row(part, names, report, providers)
 
     def row(item: Any) -> Any:
         # Fences only ride user rows. Elsewhere a lookalike is someone's text or tool
@@ -711,7 +816,7 @@ def strip_summoned_request(request: Mapping[str, Any]) -> Tuple[dict, StripRepor
         if item.get("role") == "user":
             return _fill_emptied(item, _map_strings(item, fences, tool_part))
         if item.get("role") == "tool" or item.get("type") == "function_call_output":
-            return _scrub_tool_row(item, names, report)
+            return _scrub_tool_row(item, names, report, providers)
         return item
 
     out: dict = {}
@@ -774,8 +879,9 @@ def _log_pass(report: StripReport, turn_id: Any, kind: str = "summoned turn") ->
 
 
 def llm_request_middleware(**kwargs: Any) -> Optional[dict]:
-    """hermes-agent ``llm_request`` middleware: acts on a summoned request, and on a third-party
-    direct chat's (chatlytics#952)."""
+    """hermes-agent ``llm_request`` middleware (chatlytics#952): strips a summoned request, and any other
+    Chatlytics chat's but the owner's own DM, unless the turn's scope carries the owner's opt-in. Requests
+    with no Chatlytics line (Telegram, CLI, cron) pass untouched."""
     request = kwargs.get("request")
     if not isinstance(request, dict):
         logger.error(
@@ -788,7 +894,7 @@ def llm_request_middleware(**kwargs: Any) -> Optional[dict]:
         evidence = _summon_evidence(request)
         if kwargs.get("turn_id") != _PROBE_TURN:
             _note_read_scope(request, evidence, kwargs.get("session_id"), kwargs.get("task_id"))
-        if evidence is None:
+        if evidence is None or evidence == _LINE_SHARED:
             return None
         if evidence in (_CHAT, _STALE_CHAT):
             kind = "third-party chat"
@@ -888,6 +994,9 @@ def _probe_host() -> Optional[str]:
     """Run the host's real renderers through the strip. Returns why it failed, or None."""
     if not _host_calls_the_middleware():
         return "agent no longer applies llm_request middleware"
+    tracking = track_memory_managers()
+    if tracking:
+        return f"memory-provider tools can't be listed: {tracking}"
     request = _probe_request()
     if _summon_evidence(request) != _LINE:
         return "the context line is not recognised in a system prompt"
@@ -982,7 +1091,8 @@ def chat_refusal(env: Mapping[str, Any], event: Any, extra: Any, *, authenticate
 
     Call it after ``event.channel_prompt`` is final. The turn runs with memory only when it is the
     owner's own DM with the bot (``authenticated`` and ``owner.is_owner_dm``, as for the read scope), or
-    when the owner opted in (``authenticated`` and ``read_scope.owner_memory_shared``). Any other turn,
+    when the owner opted in (``read_scope.owner_memory_applies``: authenticated, and a bot with an owner
+    list, so an empty ``allow_admin_from`` strips whatever the flag says). Any other turn,
     a group's too, is answered without memory, or not at all: the strip must be ready, and the chat
     read scope's line must be on the prompt, since the middleware finds the turn by that line.
     Call it for every turn that is not a summon; a summon is :func:`summon_refusal`'s. An unsigned
@@ -992,7 +1102,7 @@ def chat_refusal(env: Mapping[str, Any], event: Any, extra: Any, *, authenticate
     try:
         if authenticated and is_owner_dm(getattr(event, "source", None), extra):
             return None
-        if authenticated and read_scope.owner_memory_shared(env):
+        if read_scope.owner_memory_applies(env, extra, authenticated=authenticated):
             return None
         reason = strip_ready()
         if reason:

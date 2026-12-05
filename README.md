@@ -248,7 +248,8 @@ See [docs/features.md](docs/features.md) for the full behavior contracts.
   the model can look something up when the owner's message asks for it. Summons are
   refused, with an ERROR in the log, on a hermes-agent without `llm_request`
   middleware, after that middleware is unloaded, or with a memory format this plugin
-  does not recognise. Verified on hermes-agent 0.22.5. Other turns are untouched.
+  does not recognise. Verified on hermes-agent 0.22.5 and 0.23.1. Other chats: see the
+  chatlytics#952 bullet below.
 - **A summoned turn reads only its own chat, and starts clean (chatlytics#956)**: see
   [docs/summoned-turns.md](docs/summoned-turns.md). Enforced in code on the tool call and
   on its result, against the values in the envelope. Refused reads are logged as
@@ -266,9 +267,14 @@ See [docs/features.md](docs/features.md) for the full behavior contracts.
   (`allow_admin_from`), so a bot without one strips every chat, the owner's DM too. The
   owner can opt a bot in: an authenticated envelope (bot bearer or signed webhook) with
   `dispatch.owner_memory_sharing` exactly `true` keeps the memory. Anything else (missing,
-  `false`, a string, a number, or the field anywhere outside `dispatch`) strips. A turn that
+  `false`, a string, a number, or the field anywhere outside `dispatch`) strips. The opt-in
+  also covers a summon from a number on `allow_admin_from`; a summon from any other number
+  stays stripped. With no `allow_admin_from` the flag is ignored everywhere. `/retry` takes the
+  flag from the retry, never from the remembered message. On a stripped turn the results of a
+  memory provider's own tools (`retaindb_search`, `brv_query`, ...) are withheld too. A turn that
   must be stripped is refused, with an ERROR naming chatlytics#952, on a host that can't
-  strip memory or when its prompt lost its read limit line.
+  strip memory or when its prompt lost its read limit line. Not covered: compaction's summary
+  call and MoA's reference calls, which skip the middleware (chatlytics-hermes#49).
 - **Tools work everywhere (v4.5.2/v4.5.3)** — a module-level live-adapter
   registry fixed "adapter is not connected" on hermes 0.16 longpoll
   gateways, and host-injected kwargs (e.g. `task_id`) are now filtered to
