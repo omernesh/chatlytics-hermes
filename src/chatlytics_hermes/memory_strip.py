@@ -60,8 +60,10 @@ it: ``dispatch.owner_memory_sharing`` exactly ``True`` on an authenticated envel
 (``read_scope.owner_memory_shared``), on a bot with an owner list. For a chat it is
 ``read_scope.owner_memory_applies``; for a summon the summoning number must also be on that list
 (``read_scope.summon_shares_owner_memory``). It is recorded on the line's scope when the turn is
-dispatched, and the middleware reads it from there, never from the prompt. A line whose scope this
-process can't name (a restart, an eviction) has no opt-in. Fail closed here too: :func:`chat_refusal`
+dispatched, and the middleware reads it from there, never from the prompt. A summon's line counts
+only when it is the request's own context line (:func:`_is_own_summon_line`), since a whole line can
+be copied into a memory entry. A line whose scope this process can't name (a restart, an eviction)
+has no opt-in. Fail closed here too: :func:`chat_refusal`
 drops such a turn before dispatch when the strip can't run or the turn carries no line to find.
 
 DO NOT widen this to other turns without an explicit decision (chatlytics#952).
@@ -455,9 +457,11 @@ def _chat_line_start(text: str) -> Optional[int]:
 def _token_line_start(text: str) -> Optional[int]:
     """Where the context line holding a token starts: the summon's line, or the chat read scope's.
     A token outside such a line (the model wrote it into an entry) is no boundary: the rest of that
-    entry would count as past it. Both lines follow the frozen prompt, so the first is the bound."""
+    entry would count as past it. A turn has one real line, after the frozen prompt, but a whole line
+    can be copied into a memory entry, so the LATER of the two is the bound (chatlytics#952 review:
+    the earlier one let a copied summon line end the cut inside memory). Later only cuts more."""
     found = [at for at in (_summon_line_start(text), _chat_line_start(text)) if at is not None]
-    return min(found) if found else None
+    return max(found) if found else None
 
 
 def _stale_line_at(text: str, rewritten: bool, marker: str = TURN_CONTEXT_MARKER) -> Optional[int]:
@@ -576,13 +580,37 @@ def _summon_evidence(request: Mapping[str, Any]) -> Optional[str]:
     joined = "\n\n".join(system)
     rewritten = _is_rewritten(request)
     if SUMMON_TOKEN in joined:
-        if _summon_line_start(joined) is None:
+        summon_at = _summon_line_start(joined)
+        if summon_at is None:
             return _TOKEN_ONLY
+        chat_at = _chat_line_start(joined)
+        if chat_at is not None and chat_at > summon_at:
+            # A chat's own line comes after the frozen prompt, so a summon line before it is a copy (a memory
+            # entry): this is that chat's turn, and a summon's opt-in or scope never speaks for it.
+            return _chat_evidence(joined, rewritten)
         named = joined[joined.rfind(SUMMON_TOKEN):].split("\n", 1)[0]
-        return _LINE_SHARED if read_scope.summon_line_shares_owner_memory(named) else _LINE
+        if read_scope.summon_line_shares_owner_memory(named) and _is_own_summon_line(joined, rewritten):
+            return _LINE_SHARED
+        return _LINE
     if _stale_line_at(joined, rewritten) is not None:
         return _STALE
     return _chat_evidence(joined, rewritten)
+
+
+def _is_own_summon_line(joined: str, rewritten: bool) -> bool:
+    """Is the summon line holding the token this request's own context line, and the only one? (chatlytics#952)
+
+    Only then may its scope's opt-in keep the memory. The token can also sit in text the model saved
+    (a memory entry, the provider block) or in a channel prompt pinned after a chat's line, and a copy
+    of an opted-in summon's line there would name that summon's scope on a turn of another chat. So:
+    the token exactly once, no chat read scope's token at all (a chat line wins: it never keeps memory
+    by a summon's opt-in), and the line is the prompt's last marker, past the tail and the memory blocks
+    (:func:`_stale_line_at`). Anything ambiguous is no opt-in: the turn is stripped as a summon.
+    """
+    if joined.count(SUMMON_TOKEN) != 1 or CHAT_SCOPE_TOKEN in joined:
+        return False
+    start = _summon_line_start(joined)
+    return start is not None and _stale_line_at(joined, rewritten) == start
 
 
 def _chat_evidence(joined: str, rewritten: bool) -> Optional[str]:

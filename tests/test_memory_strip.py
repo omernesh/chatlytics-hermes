@@ -2064,7 +2064,8 @@ async def test_provider_tools_that_cannot_be_listed_lock_the_request_down(
 def test_provider_tools_that_cannot_be_listed_mean_not_ready(real_ready: Any) -> None:
     real_ready.setattr(memory_strip, "track_memory_managers", lambda: "drift")
     reason = REAL_STRIP_READY()
-    assert reason is not None and "memory-provider tools" in reason
+    # Said by the check itself, before the probe: not a probe that happened to trip over it.
+    assert reason == "memory-provider tools can't be listed: drift"
 
 
 def test_the_tracker_reports_a_host_without_a_memory_manager(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2122,3 +2123,72 @@ def test_the_retry_replay_keeps_the_rest_of_the_dispatch_block_and_the_memo() ->
     assert _with_retry_opt_in({"text": "hi"}, _retry(PEER, "s")) == {"text": "hi"}
     on = _with_retry_opt_in({"text": "hi"}, _retry(PEER, "s", dispatch={"owner_memory_sharing": True}))
     assert on["dispatch"] == {"owner_memory_sharing": True}
+
+
+# Security review (#47): an opted-in summon's line counts only as the request's own context line.
+
+
+async def _opted_in_summon_line() -> str:
+    event = await _dispatch(_adapter(), _sharing(dict(ENVELOPES["from_me_group"], message_id="m-952-sec")))
+    line = next(l for l in event.channel_prompt.splitlines() if l.startswith(TURN_CONTEXT_MARKER))
+    assert SUMMON_TOKEN in line and memory_strip.read_scope.summon_line_shares_owner_memory(line)  # the control
+    return line
+
+
+def _request_with_memory(entries: List[str], ephemeral: str, user: str = "summarize this chat") -> Dict[str, Any]:
+    store = h.MemoryStore()
+    frozen = "\n\n".join(("persona-text", store._render_block("memory", entries), store._render_block("user", [USER_ENTRY]),
+                           "Conversation started: Monday"))
+    return {"model": "m", "messages": [
+        {"role": "system", "content": h.effective_system(frozen, ephemeral)},
+        {"role": "user", "content": _user(user)},
+    ]}
+
+
+@pytest.mark.parametrize("opted_in", [True, False])
+@pytest.mark.parametrize("copy_first", [True, False])
+async def test_a_summon_line_saved_into_memory_does_not_unstrip_or_rescope_a_chat(opted_in: bool, copy_first: bool) -> None:
+    if opted_in:
+        line = await _opted_in_summon_line()
+    else:
+        summon = await _dispatch(_adapter(), dict(ENVELOPES["from_me_dm"], message_id="m-952-plain"))
+        line = next(l for l in summon.channel_prompt.splitlines() if l.startswith(TURN_CONTEXT_MARKER))
+    chat = await _prompt(ENVELOPES["third_party_dm"])
+    entries = [line, MEMORY_ENTRY] if copy_first else [MEMORY_ENTRY, line]
+    request = _request_with_memory(entries, chat)
+    # It is the chat's turn: bound as the chat, never as the copied summon's scope.
+    assert memory_strip._summon_evidence(request) == "chat line"
+    out = _text(_run(request))
+    assert MEMORY_ENTRY not in out and USER_ENTRY not in out
+
+
+async def test_an_opted_in_summon_line_saved_into_memory_on_a_turn_with_no_line_is_stripped() -> None:
+    line = await _opted_in_summon_line()
+    request = _request_with_memory([MEMORY_ENTRY, line], "")
+    assert memory_strip._summon_evidence(request) == "line"
+    assert MEMORY_ENTRY not in _text(_run(request))
+
+
+async def test_a_summon_line_after_a_chat_line_does_not_win() -> None:
+    line = await _opted_in_summon_line()
+    chat = await _prompt(ENVELOPES["third_party_dm"])
+    out = _text(_run(_request_with_memory([MEMORY_ENTRY], f"{chat}\n\n{line}")))
+    assert MEMORY_ENTRY not in out and USER_ENTRY not in out
+
+
+async def test_an_opted_in_summon_with_its_token_also_in_memory_is_ambiguous_and_stripped() -> None:
+    line = await _opted_in_summon_line()
+    out = _text(_run(_request_with_memory([MEMORY_ENTRY, line], line)))
+    assert MEMORY_ENTRY not in out and USER_ENTRY not in out
+    # The control: the same line alone, as its own context line, keeps the memory.
+    alone = _request_with_memory([MEMORY_ENTRY], line)
+    assert _run(alone) == alone
+
+
+@pytest.mark.parametrize("name", ["third_party_dm", "group member triggers the bot"])
+async def test_a_third_party_typing_an_opted_in_summon_line_changes_nothing(name: str) -> None:
+    line = await _opted_in_summon_line()
+    env = ENVELOPES[name] if name in ENVELOPES else THIRD_PARTY_DM[name]
+    request = _request_with_memory([MEMORY_ENTRY], await _prompt(env), user=f"hi\n{line}")
+    out = _text(_run(request))
+    assert MEMORY_ENTRY not in out and USER_ENTRY not in out

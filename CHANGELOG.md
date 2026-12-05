@@ -35,6 +35,10 @@
   webhook is never the owner's DM and its opt-in is not believed.
 - A process that can't list the memory-provider tools locks a stripped request down, and the
   pre-dispatch check reports it as not ready.
+- A summon's opt-in counts only on the request's own context line: its token exactly once, no
+  chat read limit token in the prompt, and the line past the memory blocks and the prompt's
+  tail. A copy of a summon line saved into memory never keeps memory, never re-scopes a chat's
+  turn, and no longer ends the cut inside the memory blocks: the later of the two lines bounds it.
 
 ### Known gap
 
