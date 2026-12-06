@@ -37,7 +37,8 @@ DO NOT widen a rule without measuring what the tool returns for that call.
 
 **The chat read scope** (:func:`open_chat_turn`). Every other turn from a Chatlytics envelope, except
 the owner's own DM with the bot, gets these read limits for its chat on the bot's own session, and
-nothing else of a summon: it keeps its session key, history, memory, account and sends. So its scope
+nothing else of a summon: it keeps its session key, history, account and sends. (Its memory goes unless
+the owner opted in: memory_strip.py, chatlytics#952.) So its scope
 has ``kind`` chat, lives in its own tables, its key is not in the summon format, and it never gets
 near ``source.thread_id``. A hook finds it by the ids bound from its own line
 (:func:`note_chat_request`), or by the profile and chat in the gateway's context variables, which is what
@@ -70,7 +71,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple
 
-from .owner import is_owner_dm, owner_ids_for_chat_type
+from .owner import is_owner, is_owner_dm, owner_ids_for_chat_type
 from .trigger_context import CHAT_LIMIT_MARKER, CHAT_SCOPE_TOKEN, NO_IDS_RULE, _safe_id, _safe_phone
 
 logger = logging.getLogger(__name__)
@@ -115,6 +116,10 @@ class SummonScope:
     route_closed: bool = False
     # KIND_CHAT limits reads only. Everything about sends and the hub's write tools is KIND_SUMMON's.
     kind: str = KIND_SUMMON
+    # chatlytics#952: the bot's owner opted in to share their memory with this turn. Set only by
+    # :func:`owner_memory_applies` (a chat) or :func:`summon_shares_owner_memory` (a summon), and for a chat
+    # part of the scope's key, so a line names one answer for its whole life. A summon's key is new each turn.
+    owner_memory: bool = False
 
 
 @dataclass(frozen=True)
@@ -408,11 +413,12 @@ def _chat_forms(chat_id: str, phone: Optional[str]) -> FrozenSet[str]:
     return frozenset(forms)
 
 
-def open_for_event(env: Mapping[str, Any], event: Any) -> Optional[SummonScope]:
+def open_for_event(env: Mapping[str, Any], event: Any, *, owner_memory: bool = False) -> Optional[SummonScope]:
     """Open the scope of a summoned turn and start its own session; None if it can't be done.
 
     Called after ``summon_refusal``, which has already refused malformed ids and a host that
-    can't enforce this. Only the envelope is read.
+    can't enforce this. Only the envelope is read. ``owner_memory`` is
+    :func:`summon_shares_owner_memory`'s answer for this envelope (chatlytics#952).
     """
     chat_id, session = _safe_id(env.get("entity_jid")), _safe_id(env.get("session_id"))
     source = getattr(event, "source", None)
@@ -422,7 +428,7 @@ def open_for_event(env: Mapping[str, Any], event: Any) -> Optional[SummonScope]:
     phone = None if is_group else _safe_phone(env.get("chat_phone"))
     scope = SummonScope(
         key=f"summon-{secrets.token_hex(8)}", session=session, chat_id=chat_id, is_group=is_group,
-        phone=phone, chat_forms=_chat_forms(chat_id, phone),
+        phone=phone, chat_forms=_chat_forms(chat_id, phone), owner_memory=owner_memory is True,
     )
     source.thread_id = scope.key
     with _lock:
@@ -430,8 +436,8 @@ def open_for_event(env: Mapping[str, Any], event: Any) -> Optional[SummonScope]:
         while len(_scopes) > _SCOPES_MAX:
             _scopes.popitem(last=False)
     logger.info(
-        "chatlytics#956: summon scope opened scope=%s session=%s chat=%s chat_type=%s has_phone=%s",
-        scope.key, session, chat_id, "group" if is_group else "dm", phone is not None,
+        "chatlytics#956: summon scope opened scope=%s session=%s chat=%s chat_type=%s has_phone=%s owner_memory=%s",
+        scope.key, session, chat_id, "group" if is_group else "dm", phone is not None, scope.owner_memory,
     )
     return scope
 
@@ -462,7 +468,9 @@ def _forget_chat_turn(profile: str, chat: Optional[str]) -> None:
         _chat_turns.pop((profile, chat or ""), None)
 
 
-def _chat_scope(key: str, session: Optional[str], chat_id: str, is_group: bool, phone: Optional[str]) -> SummonScope:
+def _chat_scope(
+    key: str, session: Optional[str], chat_id: str, is_group: bool, phone: Optional[str], owner_memory: bool = False,
+) -> SummonScope:
     """This key's scope. DO NOT make a new one when it has one.
 
     A running turn's ids are in it, and a message from someone else in the chat mid-turn would forget them,
@@ -476,6 +484,7 @@ def _chat_scope(key: str, session: Optional[str], chat_id: str, is_group: bool, 
         if scope is None:
             return SummonScope(
                 key=key, session=session, chat_id=chat_id, is_group=is_group, phone=phone, chat_forms=forms, kind=KIND_CHAT,
+                owner_memory=owner_memory,
             )
         scope.is_group, scope.phone, scope.chat_forms = is_group, phone, forms
         return scope
@@ -523,8 +532,9 @@ def open_chat_turn(
     session on the envelope means the bot's own isn't known for this turn, so it reads nothing.
     ``adapter`` is the one the envelope arrived on: see :func:`_turn_profile`.
 
-    The key is the same for every turn of a chat in this process, so the line doesn't change the system
-    prompt from turn to turn, which would cost the prompt cache of a session that keeps its history.
+    The key is the same for every turn of a chat in this process while the owner's opt-in stays as it is,
+    so the line doesn't change the system prompt from turn to turn, which would cost the prompt cache of a
+    session that keeps its history. Turning the opt-in on or off changes the key once (chatlytics#952).
     Never raises: a turn with no entry here is limited anyway.
     """
     chat_key: Optional[str] = None
@@ -545,8 +555,11 @@ def open_chat_turn(
             session = None
         is_group = env.get("chat_type") == "group" or chat_id.casefold().endswith("@g.us")
         phone = None if is_group else _safe_phone(env.get("chat_phone"))
-        digest = hashlib.sha256("\0".join((CHAT_SCOPE_TOKEN, chat_id, session or "")).encode("utf-8")).hexdigest()[:16]
-        scope = _chat_scope(f"chat-{digest}", session, chat_id, is_group, phone)
+        # chatlytics#952: the owner's opt-in is in the key, so a turn without it can never name a scope with it.
+        owner_memory = owner_memory_applies(env, extra, authenticated=authenticated)
+        parts = (CHAT_SCOPE_TOKEN, chat_id, session or "") + (("owner-memory",) if owner_memory else ())
+        digest = hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:16]
+        scope = _chat_scope(f"chat-{digest}", session, chat_id, is_group, phone, owner_memory)
         _remember_chat_turn(profile, chat_key or "", scope)
         owner_known = bool(authenticated) and bool(
             owner_ids_for_chat_type(extra, "dm") or owner_ids_for_chat_type(extra, "group")
@@ -594,6 +607,60 @@ def note_chat_request(named: str, session_id: Any, task_id: Any) -> None:
             _bound.move_to_end(i)
         while len(_bound) > _BOUND_MAX:
             _bound.popitem(last=False)
+
+
+def owner_memory_shared(env: Mapping[str, Any]) -> bool:
+    """Did the hub say the bot's owner shares their memory with this turn? (chatlytics#952, Omer 2026-12-05)
+
+    Only ``dispatch.owner_memory_sharing`` exactly ``True`` counts: missing, false, a string or a number all
+    mean no. The dispatch block is the hub's, never the message text or metadata a contact writes. The
+    caller must also hold the envelope as authenticated (the bot's bearer or a signed webhook): an unsigned
+    one can claim anything. DO NOT rename the field: chatlytics.ai sends it under this name.
+    """
+    dispatch = env.get("dispatch") if isinstance(env, Mapping) else None
+    return isinstance(dispatch, Mapping) and dispatch.get("owner_memory_sharing") is True
+
+
+def owner_memory_applies(env: Mapping[str, Any], extra: Any, *, authenticated: bool) -> bool:
+    """Does the owner's opt-in keep their memory on this chat turn? (chatlytics#952)
+
+    Only on an authenticated envelope, and only on a bot with an owner list (``allow_admin_from``). With no
+    owner list nothing names the owner, so every chat strips, the opt-in or not (Omer, 2026-12-05).
+    """
+    return bool(authenticated) and owner_memory_shared(env) and bool(owner_ids_for_chat_type(extra, "dm"))
+
+
+def summon_shares_owner_memory(env: Mapping[str, Any], extra: Any) -> bool:
+    """Does the owner's opt-in keep their memory on this summon? (chatlytics#952, Omer 2026-12-05)
+
+    Only when the summon came from a number on the owner list (``allow_admin_from``), the same identity
+    check as the owner tag. A summon from any other number, or on a bot with no owner list, is stripped
+    whatever the flag says. Call it for an authenticated envelope only: an unsigned one never summons.
+    """
+    return owner_memory_shared(env) and is_owner(env.get("sender_jid"), "dm", extra)
+
+
+def summon_line_shares_owner_memory(named: str) -> bool:
+    """Does the summon scope a context line names carry the owner's opt-in, as this process opened it?
+
+    A key this process has no entry for (a restart, an eviction) is not known to have it: False.
+    """
+    found = _SCOPE_KEY.findall(named)
+    with _lock:
+        scope = _scopes.get(found[-1]) if found else None
+    return scope is not None and scope.owner_memory is True
+
+
+def chat_line_shares_owner_memory(named: str) -> bool:
+    """Does the chat read scope a line names carry the owner's opt-in, as this process opened it?
+
+    memory_strip.py keeps memory only then. A key this process has no entry for (a restart, an eviction)
+    is not known to have it, so it answers False, and the turn loses its memory.
+    """
+    found = _CHAT_KEY.findall(named)
+    with _lock:
+        scope = _chat_scopes.get(found[-1]) if found else None
+    return scope is not None and scope.owner_memory is True
 
 
 def note_request(summoned: bool, system_text: str, session_id: Any, task_id: Any) -> None:
@@ -1344,6 +1411,43 @@ def _plugin_read_problem(args: Optional[Mapping[str, Any]], scope: SummonScope) 
     return None
 
 
+_MEMORY_CHANGE_REFUSED = "memory_change_not_on_this_turn"
+_PROVIDER_REFUSED = "memory_provider_not_on_this_turn"
+# hermes-agent tools/memory_tool.py; agent/anthropic_adapter.py renames it on OAuth requests.
+_MEMORY_TOOLS = frozenset({"memory", "context_notes"})
+
+
+def _memory_change_problem(tool_name: Any, base: str, is_mcp: bool, args: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """Refuse what lets a turn without the owner's memory probe or change it (chatlytics#952 review).
+
+    The memory is stripped from this turn, but ``memory`` patch and remove still match ``old_text`` against
+    every stored entry, and their results differ by whether it matched: an oracle for whoever the reply
+    reaches, and a way to delete the owner's entries. Only a call made of ``add`` operations runs; anything
+    else, or arguments that can't be read, is refused. A memory provider's tools are refused whole: their
+    results are withheld on this turn anyway (memory_strip.py), and their writes can't be told from their
+    reads by name. DO NOT relax this for a turn whose scope lacks the owner's opt-in.
+    """
+    if not is_mcp and base in _MEMORY_TOOLS:
+        if args is None:
+            return _MEMORY_CHANGE_REFUSED
+        ops = args.get("operations")
+        if ops is None:
+            actions: List[Any] = [args.get("action")]
+        elif isinstance(ops, list) and ops:
+            actions = [op.get("action") if isinstance(op, dict) else None for op in ops]
+            actions += [args["action"]] if args.get("action") is not None else []
+        else:
+            return _MEMORY_CHANGE_REFUSED
+        return None if all(action == "add" for action in actions) else _MEMORY_CHANGE_REFUSED
+    from . import memory_strip  # memory_strip imports this module
+
+    name = str(tool_name or "")
+    providers = memory_strip.provider_tool_names()
+    if name in providers or memory_strip._bare_tool_name(name) in providers:
+        return _PROVIDER_REFUSED
+    return None
+
+
 def _check_one(tool_name: Any, raw_args: Any, scope: SummonScope) -> Optional[Refusal]:
     label = _LOGGABLE_NAME.sub("?", str(tool_name or ""))[:64]
     base, is_mcp = _base_name(tool_name)
@@ -1392,6 +1496,10 @@ def _check_one(tool_name: Any, raw_args: Any, scope: SummonScope) -> Optional[Re
         return Refusal(reason, label) if reason else None
     if not is_mcp and base in _ALWAYS_REFUSED:
         return Refusal(_ALWAYS_REFUSED[base], label)
+    if not scope.owner_memory:
+        reason = _memory_change_problem(tool_name, base, is_mcp, args)
+        if reason:
+            return Refusal(reason, label)
     verb = _chatlytics_verb(base, is_mcp)
     if verb in _CHATLYTICS_READS:
         if scope.kind == KIND_CHAT and _is_plugin_read(tool_name):
@@ -1453,6 +1561,12 @@ def _refusal_text(reason: str, scope: SummonScope) -> str:
             f"Refused ({reason}): the message archive can't be read on this turn, because access to it isn't "
             "set up on this host. Nothing was read. Do not try another tool, session or chat to get it. "
             "Say that you cannot read this chat."
+        )
+    if reason in (_MEMORY_CHANGE_REFUSED, _PROVIDER_REFUSED):
+        return (
+            f"Refused ({reason}): on this turn the reply reaches people other than the bot's owner, so the "
+            "owner's memory can't be searched, changed or removed. Nothing was done. Only adding a new memory "
+            "entry is allowed. Do not try another tool to get at it."
         )
     if reason == _HUB_WRITE_REFUSED:
         return (

@@ -8,13 +8,15 @@ hermes-agent injects memory into every turn regardless of who reads the reply:
 - the built-in MEMORY and USER PROFILE blocks, followed by the memory provider's
   block, in the system prompt, which is built once per session and frozen.
 
-hermes-agent 0.22.5 has no per-turn switch. ``skip_memory`` is a constructor option,
-the gateway never passes it, and the frozen prompt outlives any single turn. The one
-supported point that covers all of it is ``llm_request`` middleware, which sees the
-final provider request and runs again for every attempt, including after a fallback
-to another model. So the rewrite happens here, and only when the request itself says
-the turn is summoned: the context line rides ``channel_prompt`` into the system prompt,
-after the frozen part, and carries a token random per process (``SUMMON_TOKEN``).
+hermes-agent (0.22.5 through 0.23.1) has no per-turn switch. ``skip_memory`` is a constructor
+option, the gateway never passes it, and the frozen prompt outlives any single turn. The one
+supported point that covers the turn is ``llm_request`` middleware, which sees the final provider
+request and runs again for every attempt, including after a fallback to another model. So the
+rewrite happens here, and only when the request itself says whose turn it is: a context line rides
+``channel_prompt`` into the system prompt, after the frozen part, and carries a token random per
+process (``SUMMON_TOKEN`` for a summon, ``CHAT_SCOPE_TOKEN`` for any other chat, below). Compaction's
+summary call and MoA's reference calls don't go through that middleware, so they are NOT covered:
+chatlytics-hermes#49.
 
 Detection is that token anywhere in the system strings, and no length is read to decide
 it, so a forged block length can only make the cut bigger. A line without the current
@@ -43,21 +45,47 @@ Fail closed, because a silent no-op after a hermes-agent upgrade is the main ris
 - on a prompt the host did not rewrite, a block whose length doesn't check out, or a
   header line that isn't a whole block header, raises :class:`MemoryShapeError`, which
   locks the request down;
-- a ``memory`` tool result that can't be parsed is replaced with a fixed error.
+- a ``memory`` tool result that can't be parsed is replaced with a fixed error, and the result of
+  every memory-provider tool (``MemoryManager.get_all_tool_names``) is replaced outright. A process
+  that can't list those tools locks the request down (:func:`provider_tool_names`).
+
+Every other chat on the bot's own number (Omer, 2026-11-03 for direct chats, 2026-12-05 for groups,
+chatlytics#952): every turn but the owner's own DM with the bot carries the chat read scope's line
+(read_scope.py), and the reply goes to someone else, so the request is stripped the same way, cut at
+that line. The owner check is ``owner.is_owner_dm``, the one that lifts the read scope, so a bot with
+no ``allow_admin_from`` strips every chat, the owner's DM included.
+
+The owner's per-bot opt-in (Omer, 2026-12-05) is the one way to keep memory on a turn that would lose
+it: ``dispatch.owner_memory_sharing`` exactly ``True`` on an authenticated envelope
+(``read_scope.owner_memory_shared``), on a bot with an owner list. For a chat it is
+``read_scope.owner_memory_applies``; for a summon the summoning number must also be on that list
+(``read_scope.summon_shares_owner_memory``). It is recorded on the line's scope when the turn is
+dispatched, and the middleware reads it from there, never from the prompt. A line, summon or chat,
+counts only when it is the request's own context line (:func:`_opt_in_line`): the LAST marker line,
+whatever its token, past the tail and the memory blocks, with its token nowhere else. A whole line can
+be copied into a memory entry, and after a restart the real line carries an old token, so the copy
+would be the only one with the current token. A line whose scope this process can't name (a restart, an eviction)
+has no opt-in. Fail closed here too: :func:`chat_refusal`
+drops such a turn before dispatch when the strip can't run or the turn carries no line to find.
 
 DO NOT widen this to other turns without an explicit decision (chatlytics#952).
 """
 
 from __future__ import annotations
 
+import functools
+import gc
 import json
 import logging
 import re
+import threading
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, FrozenSet, List, Mapping, Optional, Tuple
 
 from . import read_scope
+from .owner import is_owner_dm
 from .trigger_context import (
     CHAT_LIMIT_MARKER,
     CHAT_SCOPE_TOKEN,
@@ -130,6 +158,9 @@ _MEMORY_RESULT_KEYS = frozenset({
 _STORE_KEY_HINTS = ("_entries", "_entry", "matches")
 _MEMORY_ERROR_WITHHELD = "Memory tool result withheld on this turn."
 _MEMORY_RESULT_LOST = json.dumps({"success": False, "error": _MEMORY_ERROR_WITHHELD}, ensure_ascii=False)
+_PROVIDER_RESULT_WITHHELD = json.dumps(
+    {"success": False, "error": "Memory provider result withheld on this turn."}, ensure_ascii=False,
+)
 # The ``error`` texts of tools/memory_tool_store.py that are safe to show: their only free text is
 # what the model itself sent as old_text and content. ``_stale_entry_message`` holds a whole stored
 # entry, and any wording not listed here is treated the same way.
@@ -248,7 +279,8 @@ def _memory_extent(text: str, limit: int) -> Optional[Tuple[int, int, int]]:
 
     Taken from the headers' length field, so an entry's content can't move it. The content
     of each block is skipped, so nothing it quotes is read. A length that runs past the
-    context line can only be forged, and it ends at the line, which over-cuts. A length that
+    context line means the line is inside memory or the length is forged, and either way locks
+    down (:class:`MemoryShapeError`). A length that
     doesn't land on the blank line the host joins parts with means a transform changed the
     text, and the number can't be trusted. A title line outside any block means memory in a
     shape this can't bound. Text past the line is never memory: the prompt is frozen before it.
@@ -263,7 +295,10 @@ def _memory_extent(text: str, limit: int) -> Optional[Tuple[int, int, int]]:
         start = header.start() if start is None else start
         blocks += 1
         if has_line and stop >= limit:
-            return start, limit, blocks
+            # The bound sits inside a block: a forged length, or a context line copied into an entry. Ending
+            # the cut there kept every entry after it and the profile block (chatlytics#952 review), so DO NOT
+            # cut to the line here: nothing says where this memory ends.
+            raise MemoryShapeError("a memory block runs past the context line")
         if stop > len(text) or (stop < len(text) and not text.startswith("\n\n", stop)):
             raise MemoryShapeError("a memory block's length does not match its text")
         end, pos = stop, stop
@@ -404,50 +439,94 @@ def _strings(value: Any) -> List[str]:
     return found
 
 
-def _line_start(text: str, at: int) -> int:
-    return text.rfind("\n", 0, at) + 1
+def _ends_on_chat_line(text: str) -> bool:
+    """Is the last context line of ``text`` a chat read scope's line with this process's token?
+    The same rule the middleware finds the turn by (:func:`_own_line`)."""
+    line = _own_line(text)[1]
+    return line.startswith(CHAT_LIMIT_MARKER) and CHAT_SCOPE_TOKEN in line
 
 
-def _token_line_start(text: str) -> Optional[int]:
-    """Where the context line holding the token starts. A token outside such a line (the model
-    wrote it into an entry) is no boundary: the rest of that entry would count as past it."""
-    at = text.rfind(SUMMON_TOKEN)
-    if at < 0:
-        return None
-    start = _line_start(text, at)
-    return start if text.startswith(TURN_CONTEXT_MARKER, start) else None
-
-
-def _stale_line_at(text: str, rewritten: bool) -> Optional[int]:
-    """The last marker in ``text``, when it is past what memory can reach; else None.
-
-    Only reached with no current token. An entry quoting the marker comes before the host's
-    tail, and that holds whatever its length says, so an ordinary turn stays byte-identical.
-    The lengths are a second opinion for text past the line that imitates the tail. They mean
-    nothing on a rewritten prompt, and with no tail and no usable length the answer is yes.
-    """
-    at = text.rfind(TURN_CONTEXT_MARKER)
-    if at < 0:
-        return None
+def _past_memory(text: str, at: int, rewritten: bool) -> bool:
+    """Is ``at`` past what memory can reach? An entry comes before the host's tail, and that holds
+    whatever its length says. The lengths are a second opinion for text past the line that imitates
+    the tail. They mean nothing on a rewritten prompt, and with no tail and no usable length the
+    answer is yes."""
     found = [m.start() for p in (_PROFILE_LINE, _DATE_LINE, _RUNTIME_HEADING) if (m := _last(p, text, 0, len(text)))]
     if found and at > max(found):
-        return at
+        return True
     if rewritten:
-        return at if not found else None
+        return not found
     try:
         extent = _memory_extent(text, len(text))
     except MemoryShapeError:
-        return at if not found else None
-    return at if extent is None or at >= extent[1] else None
+        return not found
+    return extent is None or at >= extent[1]
+
+
+def _past_tail(text: str, at: int, rewritten: bool) -> bool:
+    """The strict form of :func:`_past_memory`, for the line that bounds the cut or keeps an opt-in.
+
+    No tail anchor may follow ``at``. The memory provider's block sits between the built-in blocks and the
+    tail, and no length covers it, so a line copied there passes the lengths (chatlytics#952 review). An
+    anchor after a real line can only be operator text after it imitating the tail; that costs the turn
+    (a lockdown), never memory to a third party."""
+    found = [m.start() for p in (_PROFILE_LINE, _DATE_LINE, _ZONE_LINE, _RUNTIME_HEADING)
+             if (m := _last(p, text, 0, len(text)))]
+    if found:
+        return at > max(found)
+    return _past_memory(text, at, rewritten)
+
+
+def _stale_line_at(text: str, rewritten: bool, marker: str = TURN_CONTEXT_MARKER) -> Optional[int]:
+    """The last marker in ``text``, when it is past what memory can reach; else None.
+
+    Only reached with no current token. An entry quoting the marker comes before the host's
+    tail, so an ordinary turn stays byte-identical.
+    """
+    at = text.rfind(marker)
+    return at if at >= 0 and _past_memory(text, at, rewritten) else None
+
+
+# A context line of either kind, at the start of a line, whatever token it holds.
+_MARKER_LINE = re.compile(rf"^(?:{re.escape(TURN_CONTEXT_MARKER)}|{re.escape(CHAT_LIMIT_MARKER)})", re.MULTILINE)
+
+
+def _last_marker_line(text: str) -> Optional[int]:
+    """Where the LAST line starting with either marker starts, whatever its token (chatlytics#952 review).
+
+    A turn's real line comes after the frozen prompt, so no copy in memory can be later than it. The token
+    can't pick the line: a synthetic turn after a restart gets its old pinned line back, and then a copy of
+    a line from this process, saved in memory, is the only one with the current token."""
+    found = _last(_MARKER_LINE, text, 0, len(text))
+    return None if found is None else found.start()
 
 
 def _context_line_start(text: str, rewritten: bool) -> int:
-    """Where the context line starts in ``text``, or its end when it holds no such line."""
-    start = _token_line_start(text)
-    if start is not None:
-        return start
-    at = _stale_line_at(text, rewritten)
-    return _line_start(text, at) if at is not None else len(text)
+    """Where the context line starts in ``text``, or its end when it holds no such line.
+
+    The last marker line, which must lie past the memory: one that doesn't is a copy in an entry with no
+    real line after it, and nothing says where that memory ends, so it locks down (chatlytics#952 review)."""
+    start = _last_marker_line(text)
+    if start is None:
+        return len(text)
+    if not _past_tail(text, start, rewritten):
+        raise MemoryShapeError("the last context line is not past the prompt's tail")
+    return start
+
+
+def _own_line(joined: str) -> Tuple[Optional[int], str]:
+    """``(start, text)`` of the prompt's last context line; ``(None, "")`` when it has none."""
+    start = _last_marker_line(joined)
+    return (None, "") if start is None else (start, joined[start:].split("\n", 1)[0])
+
+
+def _opt_in_line(joined: str, rewritten: bool, start: int, token: str, other: str) -> bool:
+    """May the last context line's scope keep the memory? (chatlytics#952 review)
+
+    Only when it is the request's own line and nothing else can be: its token appears exactly once, the
+    other kind's token not at all, and the line lies past the tail and the memory blocks. Anything
+    ambiguous is no opt-in, and the turn is stripped."""
+    return joined.count(token) == 1 and other not in joined and _past_tail(joined, start, rewritten)
 
 
 def _is_rewritten(request: Mapping[str, Any]) -> bool:
@@ -460,6 +539,13 @@ def _is_rewritten(request: Mapping[str, Any]) -> bool:
 
 
 _LINE, _STALE, _TOKEN_ONLY = "line", "stale", "token only"
+# A summon whose scope carries the owner's opt-in (chatlytics#952): still a summon for the read scope,
+# and its memory stays.
+_LINE_SHARED = "line, memory shared"
+# Any chat on the bot's own number but the owner's own DM (chatlytics#952). Not a summon:
+# read_scope.py binds these as the chat read scope, exactly as before this strip.
+_CHAT, _STALE_CHAT = "chat line", "stale chat line"
+_SUMMON_EVIDENCE = frozenset({_LINE, _LINE_SHARED, _STALE, _TOKEN_ONLY})
 
 
 def _system_strings(request: Mapping[str, Any]) -> Optional[List[str]]:
@@ -489,24 +575,29 @@ def _note_read_scope(request: Mapping[str, Any], evidence: Optional[str], sessio
     """
     try:
         named = ""
-        if evidence == _LINE:
+        if evidence in (_LINE, _LINE_SHARED):
+            # Only the last context line names the scope: a copy in memory names another chat's.
+            named = _own_line("\n\n".join(_system_strings(request) or ()))[1]
+        elif evidence not in _SUMMON_EVIDENCE:
+            # A chat read scope is not a summon, whether or not its memory goes (chatlytics#952):
+            # this only binds the ids. Only the last context line names the scope; a current token
+            # anywhere else is a copy, which is limited and never names the copy's scope (#952 review).
             joined = "\n\n".join(_system_strings(request) or ())
-            at = joined.rfind(SUMMON_TOKEN)
-            named = joined[at:].split("\n", 1)[0] if at >= 0 else ""
-        elif evidence is None:
-            # A chat read scope is not a summon: memory stays, and this only binds the ids.
-            joined = "\n\n".join(_system_strings(request) or ())
-            at = joined.rfind(CHAT_SCOPE_TOKEN)
-            if at >= 0 and joined.startswith(CHAT_LIMIT_MARKER, _line_start(joined, at)):
-                read_scope.note_chat_request(joined[at:].split("\n", 1)[0], session_id, task_id)
+            if CHAT_SCOPE_TOKEN in joined:
+                line = _own_line(joined)[1]
+                own = line.startswith(CHAT_LIMIT_MARKER) and CHAT_SCOPE_TOKEN in line
+                read_scope.note_chat_request(line if own else "", session_id, task_id)
                 return
-        read_scope.note_request(evidence is not None, named, session_id, task_id)
+        read_scope.note_request(evidence in _SUMMON_EVIDENCE, named, session_id, task_id)
     except Exception:  # noqa: BLE001
         logger.exception("chatlytics#956: could not note the read scope of a provider request")
 
 
 def _summon_evidence(request: Mapping[str, Any]) -> Optional[str]:
     """What says this request is summoned, or None for every other turn.
+
+    ``_LINE_SHARED`` is a summon whose scope, as this process opened it, carries the owner's opt-in:
+    the read scope binds it as a summon, and the middleware leaves it alone (chatlytics#952).
 
     Only the system strings count: history and tool results can hold any token, including
     this process's if the model repeated it. When no system prompt can be located the shape
@@ -515,12 +606,39 @@ def _summon_evidence(request: Mapping[str, Any]) -> Optional[str]:
     system = _system_strings(request)
     if system is None:
         rest = _strings({k: v for k, v in request.items() if k not in _TOOL_KEYS})
-        return _LINE if any(TURN_CONTEXT_MARKER in text or SUMMON_TOKEN in text for text in rest) else None
+        if any(TURN_CONTEXT_MARKER in text or SUMMON_TOKEN in text for text in rest):
+            return _LINE
+        # No opt-in can be told from here, so a chat read scope's line is stripped.
+        return _STALE_CHAT if any(CHAT_LIMIT_MARKER in text or CHAT_SCOPE_TOKEN in text for text in rest) else None
     # Joined: a provider may split the prompt into cache tiers.
     joined = "\n\n".join(system)
-    if SUMMON_TOKEN in joined:
-        return _LINE if _token_line_start(joined) is not None else _TOKEN_ONLY
-    return _STALE if _stale_line_at(joined, _is_rewritten(request)) is not None else None
+    rewritten = _is_rewritten(request)
+    if SUMMON_TOKEN in joined or CHAT_SCOPE_TOKEN in joined:
+        # The last context line is the turn's own (_last_marker_line): it says whose turn it is and
+        # whether an opt-in may keep the memory. A current token anywhere else is a copy (chatlytics#952
+        # review), and costs the memory.
+        start, line = _own_line(joined)
+        if start is not None and line.startswith(CHAT_LIMIT_MARKER) and CHAT_SCOPE_TOKEN in line:
+            shared = read_scope.chat_line_shares_owner_memory(line)
+            return None if shared and _opt_in_line(joined, rewritten, start, CHAT_SCOPE_TOKEN, SUMMON_TOKEN) else _CHAT
+        if start is not None and line.startswith(TURN_CONTEXT_MARKER) and SUMMON_TOKEN in line:
+            shared = read_scope.summon_line_shares_owner_memory(line)
+            return _LINE_SHARED if shared and _opt_in_line(joined, rewritten, start, SUMMON_TOKEN, CHAT_SCOPE_TOKEN) else _LINE
+        if start is not None and line.startswith(CHAT_LIMIT_MARKER):
+            return _STALE_CHAT
+        if start is not None:
+            return _STALE
+        return _TOKEN_ONLY if SUMMON_TOKEN in joined else _STALE_CHAT
+    if _stale_line_at(joined, rewritten) is not None:
+        return _STALE
+    return _chat_evidence(joined, rewritten)
+
+
+def _chat_evidence(joined: str, rewritten: bool) -> Optional[str]:
+    """Does a chat read scope's line without this process's token say this reply reaches someone other
+    than the owner? Only past the prompt's tail (a channel prompt pinned before a restart). An entry
+    quoting the marker sits before the tail and changes nothing, as for a summon."""
+    return _STALE_CHAT if _stale_line_at(joined, rewritten, CHAT_LIMIT_MARKER) is not None else None
 
 
 def is_summoned_request(request: Mapping[str, Any]) -> bool:
@@ -558,14 +676,91 @@ def _tool_names(request: Mapping[str, Any]) -> dict:
     return names
 
 
-def _result_scrubber(name: Any, report: StripReport) -> Optional[Callable[[str], str]]:
-    """What to do to a tool result's text. None for any tool that isn't ``memory``.
+# --- memory-provider tools ---------------------------------------------------------
+# A provider's tools (retaindb_profile, retaindb_search, brv_query, ...) are not in the tool registry: the
+# agent routes them to its MemoryManager (agent/tool_executor.py, "Memory-provider tools ... are not in the
+# registry"), and only that manager can list them (``get_all_tool_names``). The middleware is given no agent,
+# so the managers are noted as they get a provider: :func:`track_memory_managers`.
+_managers: "weakref.WeakSet[Any]" = weakref.WeakSet()
+_tracking = False
+_tracking_lock = threading.Lock()
+
+
+def track_memory_managers() -> Optional[str]:
+    """Note every hermes-agent MemoryManager of this process. None once it works, else why not.
+
+    Wraps ``MemoryManager.add_provider`` to remember the manager, then calls the host's own method
+    unchanged: nothing about the manager is altered. Managers made before this ran are found once by
+    their class. DO NOT remove: without it a provider tool's result reaches a stripped turn whole.
+    """
+    global _tracking
+    with _tracking_lock:
+        if _tracking:
+            return None
+        try:
+            from agent.memory_manager import MemoryManager
+        except Exception as exc:  # noqa: BLE001 -- any drift means the names can't be listed
+            return f"agent.memory_manager can't be imported: {type(exc).__name__}"
+        original = getattr(MemoryManager, "add_provider", None)
+        if not callable(original) or not callable(getattr(MemoryManager, "get_all_tool_names", None)):
+            return "MemoryManager has no add_provider or get_all_tool_names"
+        if not getattr(original, "_chatlytics_952", False):
+            @functools.wraps(original)
+            def add_provider(self: Any, provider: Any) -> Any:
+                _managers.add(self)
+                return original(self, provider)
+
+            add_provider._chatlytics_952 = True  # type: ignore[attr-defined]
+            MemoryManager.add_provider = add_provider
+        for found in gc.get_referrers(MemoryManager):
+            if isinstance(found, MemoryManager):
+                _managers.add(found)
+        _tracking = True
+        return None
+
+
+def provider_tool_names() -> FrozenSet[str]:
+    """Every memory-provider tool of every MemoryManager in this process.
+
+    Raises :class:`MemoryShapeError` when they can't be listed, which locks the request down: a
+    union over profiles strips only provider tools, and a missing name would let one through whole.
+    """
+    reason = track_memory_managers()
+    if reason:
+        raise MemoryShapeError(f"memory-provider tools can't be listed: {reason}")
+    names: set = set()
+    for manager in list(_managers):
+        listed = manager.get_all_tool_names()
+        names.update(n for n in listed if isinstance(n, str))
+    return frozenset(names)
+
+
+def _withhold_provider_result(text: str, report: StripReport) -> str:
+    """A memory-provider tool's result, replaced. Its rows are stored memory in the provider's own shape,
+    so nothing of it is kept but the host's guardrail tail, read the same way as for ``memory``."""
+    report.store_echoes += 1
+    tail = _GUARDRAIL_TAIL.search(text)
+    if tail is not None and "\n" not in text[: tail.start()] and text.startswith("{"):
+        return _PROVIDER_RESULT_WITHHELD + tail.group()
+    return _PROVIDER_RESULT_WITHHELD
+
+
+def _bare_tool_name(name: str) -> str:
+    return name.removeprefix("mcp__").removeprefix("mcp_")
+
+
+def _result_scrubber(
+    name: Any, report: StripReport, provider_tools: FrozenSet[str] = frozenset(),
+) -> Optional[Callable[[str], str]]:
+    """What to do to a tool result's text. None for any tool that isn't ``memory`` or a memory provider's.
 
     A result whose call can't be found is treated as one only if it mentions a store key.
     """
     if isinstance(name, str):
-        if name.removeprefix("mcp__").removeprefix("mcp_") in _MEMORY_TOOL_NAMES:
+        if _bare_tool_name(name) in _MEMORY_TOOL_NAMES:
             return lambda text: _scrub_memory_result(text, report)
+        if name in provider_tools or _bare_tool_name(name) in provider_tools:
+            return lambda text: _withhold_provider_result(text, report)
         return None
 
     def if_store_shaped(text: str) -> str:
@@ -602,7 +797,9 @@ def _scrub_result_content(content: Any, scrub: Callable[[str], str]) -> Any:
     return kept
 
 
-def _scrub_tool_row(row: Mapping[str, Any], names: Mapping[str, str], report: StripReport) -> Any:
+def _scrub_tool_row(
+    row: Mapping[str, Any], names: Mapping[str, str], report: StripReport, provider_tools: FrozenSet[str] = frozenset(),
+) -> Any:
     """A tool result in any request shape. The call id stays, so the pairing holds."""
     if row.get("type") == "function_call_output":
         call_id, key, holder = row.get("call_id"), "output", row
@@ -612,7 +809,7 @@ def _scrub_tool_row(row: Mapping[str, Any], names: Mapping[str, str], report: St
         call_id, key, holder = row["toolResult"].get("toolUseId"), "content", row["toolResult"]
     else:
         call_id, key, holder = row.get("tool_call_id"), "content", row
-    scrub = _result_scrubber(names.get(call_id) or row.get("name"), report)
+    scrub = _result_scrubber(names.get(call_id) or row.get("name"), report, provider_tools)
     if scrub is None or key not in holder:
         return row
     cleaned = {**holder, key: _scrub_result_content(holder[key], scrub)}
@@ -643,9 +840,10 @@ def strip_summoned_request(request: Mapping[str, Any]) -> Tuple[dict, StripRepor
         return _strip_system(text, report, rewritten)
 
     names = _tool_names(request)
+    providers = provider_tool_names()
 
     def tool_part(part: Mapping[str, Any]) -> Any:
-        return _scrub_tool_row(part, names, report)
+        return _scrub_tool_row(part, names, report, providers)
 
     def row(item: Any) -> Any:
         # Fences only ride user rows. Elsewhere a lookalike is someone's text or tool
@@ -657,7 +855,7 @@ def strip_summoned_request(request: Mapping[str, Any]) -> Tuple[dict, StripRepor
         if item.get("role") == "user":
             return _fill_emptied(item, _map_strings(item, fences, tool_part))
         if item.get("role") == "tool" or item.get("type") == "function_call_output":
-            return _scrub_tool_row(item, names, report)
+            return _scrub_tool_row(item, names, report, providers)
         return item
 
     out: dict = {}
@@ -690,34 +888,39 @@ def _lockdown(request: Mapping[str, Any]) -> dict:
 _logged_turn: Optional[str] = None
 
 
-def _log_pass(report: StripReport, turn_id: Any) -> None:
+def _log_pass(report: StripReport, turn_id: Any, kind: str = "summoned turn") -> None:
     global _logged_turn
     if report.stray_tags or report.unanchored:
         logger.error(
-            "chatlytics#952: memory shape on a summoned turn differs from what this plugin "
+            "chatlytics#952: memory shape on a %s differs from what this plugin "
             "pins (stray fence tags=%d, blocks without a tail anchor=%d); removed by "
             "over-cutting. Check the hermes-agent version. turn=%s",
-            report.stray_tags, report.unanchored, turn_id,
+            kind, report.stray_tags, report.unanchored, turn_id,
         )
     if turn_id == _logged_turn:
         return
     _logged_turn = turn_id
     if report.changed:
         logger.info(
-            "chatlytics#952: summoned turn: removed %d memory fence(s) and %d memory prompt "
+            "chatlytics#952: %s: removed %d memory fence(s) and %d memory prompt "
             "block(s), and rewrote %d memory tool result(s). turn=%s",
-            report.fences, report.blocks, report.store_echoes, turn_id,
+            kind, report.fences, report.blocks, report.store_echoes, turn_id,
         )
     else:
-        logger.warning(
-            "chatlytics#952: summoned turn: no memory found to remove. Expected only when "
+        # Every turn of a third-party chat comes here, so an agent with no memory would
+        # warn on each of them. The probe in strip_ready is what catches a host that changed.
+        logger.log(
+            logging.WARNING if kind == "summoned turn" else logging.INFO,
+            "chatlytics#952: %s: no memory found to remove. Expected only when "
             "this agent has no memory; otherwise check the hermes-agent version. turn=%s",
-            turn_id,
+            kind, turn_id,
         )
 
 
 def llm_request_middleware(**kwargs: Any) -> Optional[dict]:
-    """hermes-agent ``llm_request`` middleware: acts only on a summoned request."""
+    """hermes-agent ``llm_request`` middleware (chatlytics#952): strips a summoned request, and any other
+    Chatlytics chat's but the owner's own DM, unless the turn's scope carries the owner's opt-in. Requests
+    with no Chatlytics line (Telegram, CLI, cron) pass untouched."""
     request = kwargs.get("request")
     if not isinstance(request, dict):
         logger.error(
@@ -725,25 +928,34 @@ def llm_request_middleware(**kwargs: Any) -> Optional[dict]:
             "contract changed; a summoned turn cannot be stripped.", type(request).__name__,
         )
         return None
+    kind = "summoned turn"
     try:
         evidence = _summon_evidence(request)
         if kwargs.get("turn_id") != _PROBE_TURN:
             _note_read_scope(request, evidence, kwargs.get("session_id"), kwargs.get("task_id"))
-        if evidence is None:
+        if evidence is None or evidence == _LINE_SHARED:
             return None
-        if evidence != _LINE:
+        if evidence in (_CHAT, _STALE_CHAT):
+            kind = "third-party chat"
+        if evidence in (_STALE, _TOKEN_ONLY):
             logger.error(
                 "chatlytics#952: treating a turn as summoned (%s): the system prompt has the "
                 "context line without this process's token, or the token without the line. Usually "
                 "a channel prompt pinned before a restart or upgrade, otherwise text quoting them. "
                 "Memory is removed from it. turn=%s", evidence, kwargs.get("turn_id"),
             )
+        elif evidence == _STALE_CHAT:
+            logger.warning(
+                "chatlytics#952: treating a turn as a third-party chat: its read limit line "
+                "has no scope this process can name. Usually a channel prompt pinned before a "
+                "restart. Memory is removed from it. turn=%s", kwargs.get("turn_id"),
+            )
         stripped, report = strip_summoned_request(request)
     except Exception:  # noqa: BLE001 -- the host would swallow it and send memory on
-        logger.exception("chatlytics#952: strip failed on a summoned turn; request locked down")
+        logger.exception("chatlytics#952: strip failed on a %s; request locked down", kind)
         return {"request": _lockdown(request), "source": "chatlytics", "reason": "#952 lockdown"}
     if kwargs.get("turn_id") != _PROBE_TURN:
-        _log_pass(report, kwargs.get("turn_id"))
+        _log_pass(report, kwargs.get("turn_id"), kind)
     if not report.changed:
         return None
     return {"request": stripped, "source": "chatlytics", "reason": "#952 memory stripped"}
@@ -821,6 +1033,9 @@ def _probe_host() -> Optional[str]:
     """Run the host's real renderers through the strip. Returns why it failed, or None."""
     if not _host_calls_the_middleware():
         return "agent no longer applies llm_request middleware"
+    tracking = track_memory_managers()
+    if tracking:
+        return f"memory-provider tools can't be listed: {tracking}"
     request = _probe_request()
     if _summon_evidence(request) != _LINE:
         return "the context line is not recognised in a system prompt"
@@ -906,4 +1121,42 @@ def log_summon_refused(chat_id: Any, reason: str) -> None:
         "chatlytics#952: refused a turn the owner summoned in chat %s, because owner memory "
         "or its read scope could not be enforced: %s. The bot stays silent in that chat. Fix the "
         "hermes-agent/plugin pairing to restore summons.", chat_id, reason,
+    )
+
+
+def chat_refusal(env: Mapping[str, Any], event: Any, extra: Any, *, authenticated: bool) -> Optional[str]:
+    """Why a turn in a chat with someone other than the owner must not be dispatched; None for every
+    other turn (chatlytics#952).
+
+    Call it after ``event.channel_prompt`` is final. The turn runs with memory only when it is the
+    owner's own DM with the bot (``authenticated`` and ``owner.is_owner_dm``, as for the read scope), or
+    when the owner opted in (``read_scope.owner_memory_applies``: authenticated, and a bot with an owner
+    list, so an empty ``allow_admin_from`` strips whatever the flag says). Any other turn,
+    a group's too, is answered without memory, or not at all: the strip must be ready, and the chat
+    read scope's line must be on the prompt, since the middleware finds the turn by that line.
+    Call it for every turn that is not a summon; a summon is :func:`summon_refusal`'s. An unsigned
+    webhook's ``trigger_source`` is not believed, so it is checked here, by its envelope alone. Never
+    raises: a check that can't run refuses.
+    """
+    try:
+        if authenticated and is_owner_dm(getattr(event, "source", None), extra):
+            return None
+        if read_scope.owner_memory_applies(env, extra, authenticated=authenticated):
+            return None
+        reason = strip_ready()
+        if reason:
+            return reason
+        prompt = getattr(event, "channel_prompt", None)
+        if not isinstance(prompt, str) or not _ends_on_chat_line(prompt):
+            return "the turn carries no chat read limit line, so its memory could not be found to remove"
+        return None
+    except Exception as exc:  # noqa: BLE001 -- the turn would run with the owner's memory
+        return f"the check failed: {type(exc).__name__}"
+
+
+def log_chat_refused(chat_id: Any, reason: str) -> None:
+    logger.error(
+        "chatlytics#952: refused a turn in chat %s, a chat with someone other than the owner, "
+        "because the owner's memory could not be kept out of it: %s. The bot stays silent in that chat. "
+        "Fix the hermes-agent/plugin pairing to restore these chats.", chat_id, reason,
     )

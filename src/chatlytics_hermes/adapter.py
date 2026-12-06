@@ -71,7 +71,7 @@ import uuid
 import dataclasses
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 import httpx
 from aiohttp import web
@@ -763,6 +763,23 @@ _SUMMONS_PER_CHAT_MAX = 16
 _ROUTE_EXPIRED = read_scope.ROUTE_EXPIRED
 _ROUTE_CLOSED_ERROR = read_scope.SummonRouteClosed.error
 _SUMMON_REFUSALS = {cls.error: cls.code for cls in (read_scope.SummonScopeLost, read_scope.SummonTargetUnclear)}
+
+
+def _with_retry_opt_in(memo: Mapping[str, Any], retry: Mapping[str, Any]) -> Dict[str, Any]:
+    """The memoized envelope to replay, with the owner's memory opt-in taken from the retry.
+
+    chatlytics#952. DO NOT replay the memo's own flag: the owner may have turned sharing off since that
+    message, and a /retry would bring it back. Only the retry's own ``dispatch.owner_memory_sharing``,
+    exactly True, turns it on for the replay; anything else replays with it off.
+    """
+    replay = dict(memo)
+    dispatch = dict(memo["dispatch"]) if isinstance(memo.get("dispatch"), Mapping) else {}
+    dispatch.pop("owner_memory_sharing", None)
+    if read_scope.owner_memory_shared(retry):
+        dispatch["owner_memory_sharing"] = True
+    if dispatch or "dispatch" in memo:
+        replay["dispatch"] = dispatch
+    return replay
 
 
 def _summon_refusal_raw(error: Optional[str]) -> Optional[Dict[str, str]]:
@@ -1733,7 +1750,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             conn = self._conn_of_earlier_summon(env)
             if conn is None and len(self._conns) > 1:
                 return None, "a retried summon on a gateway with several bots has no known bearer"
-        scope = read_scope.open_for_event(env, event)
+        # chatlytics#952: the owner's opt-in counts only for a summon from a number on the owner list.
+        scope = read_scope.open_for_event(env, event, owner_memory=read_scope.summon_shares_owner_memory(
+            env, getattr(self.config, "extra", None) or {},
+        ))
         if scope is None:
             return None, "the read scope could not be opened"
         await self._learn_own_session(conn)
@@ -2961,6 +2981,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         cp = with_trigger_context(
             cp, env, summon_scope.key if summon_scope else None,
             read_scope.summon_read_prefix() if summon_scope else None,
+            memory_shared=bool(summon_scope and summon_scope.owner_memory),
         )
         # chatlytics#956: any other turn reads only its own chat on this bot's session, except the
         # owner's own DM with the bot. Reads only: see read_scope.open_chat_turn. Keep in sync with
@@ -2986,6 +3007,16 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     "configured channel prompt was dropped for chat %s",
                     body["chatId"],
                 )
+        # chatlytics#952: any chat but the owner's own DM runs without the owner's memory, or not
+        # at all, unless the owner opted in. Checked on the final prompt. See memory_strip.chat_refusal. Keep in sync
+        # with inbound.py. DO NOT REMOVE.
+        if not is_summon:
+            refusal = memory_strip.chat_refusal(
+                env, event, getattr(self.config, "extra", None) or {}, authenticated=True,
+            )
+            if refusal:
+                memory_strip.log_chat_refused(body["chatId"], refusal)
+                return
 
         # #5: a refusal must never be silent — WARN with the reason before the
         # gateway (which logs only "Unauthorized user") drops it.
@@ -3470,7 +3501,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         )
         # dict() copy so the re-dispatch (which re-records the memo) never
         # aliases the stored entry.
-        await self._dispatch_envelope(dict(memo), replay=True)
+        await self._dispatch_envelope(_with_retry_opt_in(memo, env), replay=True)
 
     # --- Owner-DM questions (v4.5.0 — chatlytics v5.4 P8) -------------------
     #
