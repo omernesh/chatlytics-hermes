@@ -37,8 +37,15 @@
   pre-dispatch check reports it as not ready.
 - A summon's opt-in counts only on the request's own context line: its token exactly once, no
   chat read limit token in the prompt, and the line past the memory blocks and the prompt's
-  tail. A copy of a summon line saved into memory never keeps memory, never re-scopes a chat's
-  turn, and no longer ends the cut inside the memory blocks: the later of the two lines bounds it.
+  tail. A chat's opt-in follows the same rule. The cut is bounded by the prompt's LAST context
+  line of either kind, whatever its token, so after a restart (a synthetic turn with its old
+  pinned line) a current-token line copied into memory neither keeps the memory nor ends the
+  cut early. A copy never names the turn's read scope.
+- A memory block whose length runs past the context line, or a last context line that sits
+  inside memory, locks the request down instead of cutting part of the memory.
+- On a stripped turn the `memory` tool runs only `add`: patch, remove, and anything that can't
+  be read are refused, since their results showed whether text matched an owner entry. Every
+  memory-provider tool is refused on those turns too.
 
 ### Known gap
 

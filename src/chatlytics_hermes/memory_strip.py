@@ -60,9 +60,11 @@ it: ``dispatch.owner_memory_sharing`` exactly ``True`` on an authenticated envel
 (``read_scope.owner_memory_shared``), on a bot with an owner list. For a chat it is
 ``read_scope.owner_memory_applies``; for a summon the summoning number must also be on that list
 (``read_scope.summon_shares_owner_memory``). It is recorded on the line's scope when the turn is
-dispatched, and the middleware reads it from there, never from the prompt. A summon's line counts
-only when it is the request's own context line (:func:`_is_own_summon_line`), since a whole line can
-be copied into a memory entry. A line whose scope this process can't name (a restart, an eviction)
+dispatched, and the middleware reads it from there, never from the prompt. A line, summon or chat,
+counts only when it is the request's own context line (:func:`_opt_in_line`): the LAST marker line,
+whatever its token, past the tail and the memory blocks, with its token nowhere else. A whole line can
+be copied into a memory entry, and after a restart the real line carries an old token, so the copy
+would be the only one with the current token. A line whose scope this process can't name (a restart, an eviction)
 has no opt-in. Fail closed here too: :func:`chat_refusal`
 drops such a turn before dispatch when the strip can't run or the turn carries no line to find.
 
@@ -277,7 +279,8 @@ def _memory_extent(text: str, limit: int) -> Optional[Tuple[int, int, int]]:
 
     Taken from the headers' length field, so an entry's content can't move it. The content
     of each block is skipped, so nothing it quotes is read. A length that runs past the
-    context line can only be forged, and it ends at the line, which over-cuts. A length that
+    context line means the line is inside memory or the length is forged, and either way locks
+    down (:class:`MemoryShapeError`). A length that
     doesn't land on the blank line the host joins parts with means a transform changed the
     text, and the number can't be trusted. A title line outside any block means memory in a
     shape this can't bound. Text past the line is never memory: the prompt is frozen before it.
@@ -292,7 +295,10 @@ def _memory_extent(text: str, limit: int) -> Optional[Tuple[int, int, int]]:
         start = header.start() if start is None else start
         blocks += 1
         if has_line and stop >= limit:
-            return start, limit, blocks
+            # The bound sits inside a block: a forged length, or a context line copied into an entry. Ending
+            # the cut there kept every entry after it and the profile block (chatlytics#952 review), so DO NOT
+            # cut to the line here: nothing says where this memory ends.
+            raise MemoryShapeError("a memory block runs past the context line")
         if stop > len(text) or (stop < len(text) and not text.startswith("\n\n", stop)):
             raise MemoryShapeError("a memory block's length does not match its text")
         end, pos = stop, stop
@@ -433,67 +439,94 @@ def _strings(value: Any) -> List[str]:
     return found
 
 
-def _line_start(text: str, at: int) -> int:
-    return text.rfind("\n", 0, at) + 1
+def _ends_on_chat_line(text: str) -> bool:
+    """Is the last context line of ``text`` a chat read scope's line with this process's token?
+    The same rule the middleware finds the turn by (:func:`_own_line`)."""
+    line = _own_line(text)[1]
+    return line.startswith(CHAT_LIMIT_MARKER) and CHAT_SCOPE_TOKEN in line
 
 
-def _marked_line_start(text: str, token: str, marker: str) -> Optional[int]:
-    """Where the line holding ``token`` starts, when that line starts with ``marker``."""
-    at = text.rfind(token)
-    if at < 0:
-        return None
-    start = _line_start(text, at)
-    return start if text.startswith(marker, start) else None
+def _past_memory(text: str, at: int, rewritten: bool) -> bool:
+    """Is ``at`` past what memory can reach? An entry comes before the host's tail, and that holds
+    whatever its length says. The lengths are a second opinion for text past the line that imitates
+    the tail. They mean nothing on a rewritten prompt, and with no tail and no usable length the
+    answer is yes."""
+    found = [m.start() for p in (_PROFILE_LINE, _DATE_LINE, _RUNTIME_HEADING) if (m := _last(p, text, 0, len(text)))]
+    if found and at > max(found):
+        return True
+    if rewritten:
+        return not found
+    try:
+        extent = _memory_extent(text, len(text))
+    except MemoryShapeError:
+        return not found
+    return extent is None or at >= extent[1]
 
 
-def _summon_line_start(text: str) -> Optional[int]:
-    return _marked_line_start(text, SUMMON_TOKEN, TURN_CONTEXT_MARKER)
+def _past_tail(text: str, at: int, rewritten: bool) -> bool:
+    """The strict form of :func:`_past_memory`, for the line that bounds the cut or keeps an opt-in.
 
-
-def _chat_line_start(text: str) -> Optional[int]:
-    return _marked_line_start(text, CHAT_SCOPE_TOKEN, CHAT_LIMIT_MARKER)
-
-
-def _token_line_start(text: str) -> Optional[int]:
-    """Where the context line holding a token starts: the summon's line, or the chat read scope's.
-    A token outside such a line (the model wrote it into an entry) is no boundary: the rest of that
-    entry would count as past it. A turn has one real line, after the frozen prompt, but a whole line
-    can be copied into a memory entry, so the LATER of the two is the bound (chatlytics#952 review:
-    the earlier one let a copied summon line end the cut inside memory). Later only cuts more."""
-    found = [at for at in (_summon_line_start(text), _chat_line_start(text)) if at is not None]
-    return max(found) if found else None
+    No tail anchor may follow ``at``. The memory provider's block sits between the built-in blocks and the
+    tail, and no length covers it, so a line copied there passes the lengths (chatlytics#952 review). An
+    anchor after a real line can only be operator text after it imitating the tail; that costs the turn
+    (a lockdown), never memory to a third party."""
+    found = [m.start() for p in (_PROFILE_LINE, _DATE_LINE, _ZONE_LINE, _RUNTIME_HEADING)
+             if (m := _last(p, text, 0, len(text)))]
+    if found:
+        return at > max(found)
+    return _past_memory(text, at, rewritten)
 
 
 def _stale_line_at(text: str, rewritten: bool, marker: str = TURN_CONTEXT_MARKER) -> Optional[int]:
     """The last marker in ``text``, when it is past what memory can reach; else None.
 
     Only reached with no current token. An entry quoting the marker comes before the host's
-    tail, and that holds whatever its length says, so an ordinary turn stays byte-identical.
-    The lengths are a second opinion for text past the line that imitates the tail. They mean
-    nothing on a rewritten prompt, and with no tail and no usable length the answer is yes.
+    tail, so an ordinary turn stays byte-identical.
     """
     at = text.rfind(marker)
-    if at < 0:
-        return None
-    found = [m.start() for p in (_PROFILE_LINE, _DATE_LINE, _RUNTIME_HEADING) if (m := _last(p, text, 0, len(text)))]
-    if found and at > max(found):
-        return at
-    if rewritten:
-        return at if not found else None
-    try:
-        extent = _memory_extent(text, len(text))
-    except MemoryShapeError:
-        return at if not found else None
-    return at if extent is None or at >= extent[1] else None
+    return at if at >= 0 and _past_memory(text, at, rewritten) else None
+
+
+# A context line of either kind, at the start of a line, whatever token it holds.
+_MARKER_LINE = re.compile(rf"^(?:{re.escape(TURN_CONTEXT_MARKER)}|{re.escape(CHAT_LIMIT_MARKER)})", re.MULTILINE)
+
+
+def _last_marker_line(text: str) -> Optional[int]:
+    """Where the LAST line starting with either marker starts, whatever its token (chatlytics#952 review).
+
+    A turn's real line comes after the frozen prompt, so no copy in memory can be later than it. The token
+    can't pick the line: a synthetic turn after a restart gets its old pinned line back, and then a copy of
+    a line from this process, saved in memory, is the only one with the current token."""
+    found = _last(_MARKER_LINE, text, 0, len(text))
+    return None if found is None else found.start()
 
 
 def _context_line_start(text: str, rewritten: bool) -> int:
-    """Where the context line starts in ``text``, or its end when it holds no such line."""
-    start = _token_line_start(text)
-    if start is not None:
-        return start
-    stale = [at for m in (TURN_CONTEXT_MARKER, CHAT_LIMIT_MARKER) if (at := _stale_line_at(text, rewritten, m)) is not None]
-    return _line_start(text, min(stale)) if stale else len(text)
+    """Where the context line starts in ``text``, or its end when it holds no such line.
+
+    The last marker line, which must lie past the memory: one that doesn't is a copy in an entry with no
+    real line after it, and nothing says where that memory ends, so it locks down (chatlytics#952 review)."""
+    start = _last_marker_line(text)
+    if start is None:
+        return len(text)
+    if not _past_tail(text, start, rewritten):
+        raise MemoryShapeError("the last context line is not past the prompt's tail")
+    return start
+
+
+def _own_line(joined: str) -> Tuple[Optional[int], str]:
+    """``(start, text)`` of the prompt's last context line; ``(None, "")`` when it has none."""
+    start = _last_marker_line(joined)
+    return (None, "") if start is None else (start, joined[start:].split("\n", 1)[0])
+
+
+def _opt_in_line(joined: str, rewritten: bool, start: int, token: str, other: str) -> bool:
+    """May the last context line's scope keep the memory? (chatlytics#952 review)
+
+    Only when it is the request's own line and nothing else can be: its token appears exactly once, the
+    other kind's token not at all, and the line lies past the tail and the memory blocks. Anything
+    ambiguous is no opt-in, and the turn is stripped."""
+    return joined.count(token) == 1 and other not in joined and _past_tail(joined, start, rewritten)
 
 
 def _is_rewritten(request: Mapping[str, Any]) -> bool:
@@ -543,16 +576,17 @@ def _note_read_scope(request: Mapping[str, Any], evidence: Optional[str], sessio
     try:
         named = ""
         if evidence in (_LINE, _LINE_SHARED):
-            joined = "\n\n".join(_system_strings(request) or ())
-            at = joined.rfind(SUMMON_TOKEN)
-            named = joined[at:].split("\n", 1)[0] if at >= 0 else ""
+            # Only the last context line names the scope: a copy in memory names another chat's.
+            named = _own_line("\n\n".join(_system_strings(request) or ()))[1]
         elif evidence not in _SUMMON_EVIDENCE:
             # A chat read scope is not a summon, whether or not its memory goes (chatlytics#952):
-            # this only binds the ids.
+            # this only binds the ids. Only the last context line names the scope; a current token
+            # anywhere else is a copy, which is limited and never names the copy's scope (#952 review).
             joined = "\n\n".join(_system_strings(request) or ())
-            at = joined.rfind(CHAT_SCOPE_TOKEN)
-            if at >= 0 and joined.startswith(CHAT_LIMIT_MARKER, _line_start(joined, at)):
-                read_scope.note_chat_request(joined[at:].split("\n", 1)[0], session_id, task_id)
+            if CHAT_SCOPE_TOKEN in joined:
+                line = _own_line(joined)[1]
+                own = line.startswith(CHAT_LIMIT_MARKER) and CHAT_SCOPE_TOKEN in line
+                read_scope.note_chat_request(line if own else "", session_id, task_id)
                 return
         read_scope.note_request(evidence in _SUMMON_EVIDENCE, named, session_id, task_id)
     except Exception:  # noqa: BLE001
@@ -579,54 +613,31 @@ def _summon_evidence(request: Mapping[str, Any]) -> Optional[str]:
     # Joined: a provider may split the prompt into cache tiers.
     joined = "\n\n".join(system)
     rewritten = _is_rewritten(request)
-    if SUMMON_TOKEN in joined:
-        summon_at = _summon_line_start(joined)
-        if summon_at is None:
-            return _TOKEN_ONLY
-        chat_at = _chat_line_start(joined)
-        if chat_at is not None and chat_at > summon_at:
-            # A chat's own line comes after the frozen prompt, so a summon line before it is a copy (a memory
-            # entry): this is that chat's turn, and a summon's opt-in or scope never speaks for it.
-            return _chat_evidence(joined, rewritten)
-        named = joined[joined.rfind(SUMMON_TOKEN):].split("\n", 1)[0]
-        if read_scope.summon_line_shares_owner_memory(named) and _is_own_summon_line(joined, rewritten):
-            return _LINE_SHARED
-        return _LINE
+    if SUMMON_TOKEN in joined or CHAT_SCOPE_TOKEN in joined:
+        # The last context line is the turn's own (_last_marker_line): it says whose turn it is and
+        # whether an opt-in may keep the memory. A current token anywhere else is a copy (chatlytics#952
+        # review), and costs the memory.
+        start, line = _own_line(joined)
+        if start is not None and line.startswith(CHAT_LIMIT_MARKER) and CHAT_SCOPE_TOKEN in line:
+            shared = read_scope.chat_line_shares_owner_memory(line)
+            return None if shared and _opt_in_line(joined, rewritten, start, CHAT_SCOPE_TOKEN, SUMMON_TOKEN) else _CHAT
+        if start is not None and line.startswith(TURN_CONTEXT_MARKER) and SUMMON_TOKEN in line:
+            shared = read_scope.summon_line_shares_owner_memory(line)
+            return _LINE_SHARED if shared and _opt_in_line(joined, rewritten, start, SUMMON_TOKEN, CHAT_SCOPE_TOKEN) else _LINE
+        if start is not None and line.startswith(CHAT_LIMIT_MARKER):
+            return _STALE_CHAT
+        if start is not None:
+            return _STALE
+        return _TOKEN_ONLY if SUMMON_TOKEN in joined else _STALE_CHAT
     if _stale_line_at(joined, rewritten) is not None:
         return _STALE
     return _chat_evidence(joined, rewritten)
 
 
-def _is_own_summon_line(joined: str, rewritten: bool) -> bool:
-    """Is the summon line holding the token this request's own context line, and the only one? (chatlytics#952)
-
-    Only then may its scope's opt-in keep the memory. The token can also sit in text the model saved
-    (a memory entry, the provider block) or in a channel prompt pinned after a chat's line, and a copy
-    of an opted-in summon's line there would name that summon's scope on a turn of another chat. So:
-    the token exactly once, no chat read scope's token at all (a chat line wins: it never keeps memory
-    by a summon's opt-in), and the line is the prompt's last marker, past the tail and the memory blocks
-    (:func:`_stale_line_at`). Anything ambiguous is no opt-in: the turn is stripped as a summon.
-    """
-    if joined.count(SUMMON_TOKEN) != 1 or CHAT_SCOPE_TOKEN in joined:
-        return False
-    start = _summon_line_start(joined)
-    return start is not None and _stale_line_at(joined, rewritten) == start
-
-
 def _chat_evidence(joined: str, rewritten: bool) -> Optional[str]:
-    """Does a chat read scope's line say this reply reaches someone other than the owner?
-
-    The owner's own DM has no such line (read_scope.open_chat_turn). A line whose scope, opened by this
-    process, carries the owner's opt-in keeps the memory. Anything else with the line goes, a group's
-    too: a key this process can't name, the token without its line, or a line without this process's
-    token past the prompt's tail (a channel prompt pinned before a restart). An entry quoting the
-    marker sits before the tail and changes nothing, as for a summon.
-    """
-    if CHAT_SCOPE_TOKEN in joined:
-        if _chat_line_start(joined) is None:
-            return _STALE_CHAT
-        named = joined[joined.rfind(CHAT_SCOPE_TOKEN):].split("\n", 1)[0]
-        return None if read_scope.chat_line_shares_owner_memory(named) else _CHAT
+    """Does a chat read scope's line without this process's token say this reply reaches someone other
+    than the owner? Only past the prompt's tail (a channel prompt pinned before a restart). An entry
+    quoting the marker sits before the tail and changes nothing, as for a summon."""
     return _STALE_CHAT if _stale_line_at(joined, rewritten, CHAT_LIMIT_MARKER) is not None else None
 
 
@@ -1136,7 +1147,7 @@ def chat_refusal(env: Mapping[str, Any], event: Any, extra: Any, *, authenticate
         if reason:
             return reason
         prompt = getattr(event, "channel_prompt", None)
-        if not isinstance(prompt, str) or _chat_line_start(prompt) is None:
+        if not isinstance(prompt, str) or not _ends_on_chat_line(prompt):
             return "the turn carries no chat read limit line, so its memory could not be found to remove"
         return None
     except Exception as exc:  # noqa: BLE001 -- the turn would run with the owner's memory

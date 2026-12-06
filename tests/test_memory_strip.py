@@ -549,8 +549,15 @@ def test_text_after_the_context_line_cannot_defeat_a_summon(after: str) -> None:
     # gateway/run_turn_runner.py: a channel override and the skills prompt come after the line.
     request = _summoned("q", _full_prompt([MEMORY_ENTRY], PROFILE, DATE, RUNTIME, LINE, after))
     assert is_summoned_request(request)
-    out = _run(request)["messages"][0]["content"]
-    assert MEMORY_ENTRY not in out and USER_ENTRY not in out and LINE in out and after in out
+    ret = llm_request_middleware(request=request, turn_id="t")
+    assert ret is not None and MEMORY_ENTRY not in _text(ret["request"]) and USER_ENTRY not in _text(ret["request"])
+    if after.startswith(("Conversation started:", "# Hermes runtime")):
+        # A tail anchor after the line can't be told from a line copied into the provider block, which
+        # no length covers: the turn locks down (chatlytics#952 fix pass 2).
+        assert "lockdown" in ret["reason"]
+    else:
+        out = ret["request"]["messages"][0]["content"]
+        assert LINE in out and after in out
 
 
 async def test_a_chat_name_quoting_the_delimiter_does_not_hide_a_real_summon() -> None:
@@ -1542,16 +1549,24 @@ FORGED_TAILS = {
 }
 
 
+OVERRUNS_THE_LINE = frozenset({"spans the line to the end", "lands on a blank line past the line", "runs far past the end"})
+
+
 @pytest.mark.parametrize("name", list(FORGED_TAILS))
 def test_a_forged_length_cannot_hide_a_summon_and_keeps_the_line(name: str) -> None:
     system = "\n\n".join((_full_prompt([MEMORY_ENTRY, LATER], PROFILE, DATE, RUNTIME), FORGED_TAILS[name]))
     request = _summoned("q", system)
     assert is_summoned_request(request)
     ret = llm_request_middleware(request=request, turn_id="t")
-    assert ret is not None and "lockdown" not in ret["reason"]
-    out = ret["request"]["messages"][0]["content"]
+    assert ret is not None
     for secret in (MEMORY_ENTRY, LATER, USER_ENTRY):
-        assert secret not in out
+        assert secret not in _text(ret["request"])
+    if name in OVERRUNS_THE_LINE:
+        # chatlytics#952 fix pass 2: a length running past the line locks down instead of cutting to it.
+        assert "lockdown" in ret["reason"]
+        return
+    assert "lockdown" not in ret["reason"]
+    out = ret["request"]["messages"][0]["content"]
     assert "persona-text" in out and LINE in out
 
 
@@ -1562,8 +1577,9 @@ def test_only_the_token_catches_a_forged_length_with_a_fake_tail_after_the_line(
     assert memory_strip._stale_line_at(system, False) is None  # the control
     request = _summoned("q", system)
     assert memory_strip._summon_evidence(request) == "line"
-    out = _run(request)["messages"][0]["content"]
-    assert MEMORY_ENTRY not in out and LINE in out
+    ret = llm_request_middleware(request=request, turn_id="t")
+    # The forged length runs past the line: locked down (chatlytics#952 fix pass 2).
+    assert ret is not None and "lockdown" in ret["reason"] and MEMORY_ENTRY not in _text(ret["request"])
 
 
 def test_a_block_quoted_after_the_line_keeps_the_real_tail_and_the_quote() -> None:
@@ -1618,8 +1634,10 @@ def test_a_stale_line_past_a_block_whose_length_is_off_locks_down() -> None:
 def test_text_quoting_the_marker_after_the_line_does_not_move_the_boundary() -> None:
     forged = FORGED_TAILS["spans the line to the end"]
     system = "\n\n".join((_full_prompt([MEMORY_ENTRY], PROFILE, DATE), forged, f"Quoted: {TURN_CONTEXT_MARKER}"))
-    out = _run(_summoned("q", system))["messages"][0]["content"]
-    assert MEMORY_ENTRY not in out and LINE in out
+    assert memory_strip._context_line_start(system, False) == system.index(LINE)
+    ret = llm_request_middleware(request=_summoned("q", system), turn_id="t")
+    # The forged length runs past the line: locked down (chatlytics#952 fix pass 2).
+    assert ret is not None and "lockdown" in ret["reason"] and MEMORY_ENTRY not in _text(ret["request"])
 
 
 def test_a_stale_token_alone_is_nothing() -> None:
@@ -2192,3 +2210,199 @@ async def test_a_third_party_typing_an_opted_in_summon_line_changes_nothing(name
     request = _request_with_memory([MEMORY_ENTRY], await _prompt(env), user=f"hi\n{line}")
     out = _text(_run(request))
     assert MEMORY_ENTRY not in out and USER_ENTRY not in out
+
+
+# Fix pass 2 (#47 re-review): the last context line decides, whatever its token, and the cut never ends inside memory.
+
+OLD_TOKEN = "f" * 32  # a pre-restart token: the pinned prompt a synthetic turn gets back
+AFTER = "after-entry"
+GROUP_MEMBER = THIRD_PARTY_DM["group member triggers the bot"]
+
+
+def _chat_line(prompt: Optional[str]) -> str:
+    return next(l for l in (prompt or "").splitlines() if l.startswith(CHAT_LIMIT_MARKER))
+
+
+async def _opted_in_chat_line() -> str:
+    line = _chat_line(await _prompt(_sharing(GROUP_MEMBER)))
+    assert CHAT_SCOPE_TOKEN in line and memory_strip.read_scope.chat_line_shares_owner_memory(line)  # the control
+    return line
+
+
+def _leaked(request: Dict[str, Any]) -> List[str]:
+    out = _text(_run(request))
+    return [s for s in (MEMORY_ENTRY, USER_ENTRY, AFTER) if s in out]
+
+
+@pytest.mark.parametrize("copy_first", [True, False])
+async def test_an_opted_in_chat_line_saved_into_memory_does_not_unstrip_another_chat(copy_first: bool) -> None:
+    line = await _opted_in_chat_line()
+    chat = await _prompt(ENVELOPES["third_party_dm"])
+    request = _request_with_memory([line, MEMORY_ENTRY] if copy_first else [MEMORY_ENTRY, line], chat or "")
+    assert memory_strip._summon_evidence(request) == "chat line"
+    assert _leaked(request) == []
+    # The same copy, read as this chat's scope, is never bound: the chat's own line is.
+    assert memory_strip._own_line(request["messages"][0]["content"])[1] == _chat_line(chat)
+
+
+async def test_an_opted_in_chat_line_after_the_real_line_is_ambiguous_and_stripped() -> None:
+    line = await _opted_in_chat_line()
+    chat = await _prompt(ENVELOPES["third_party_dm"])
+    assert _leaked(_request_with_memory([MEMORY_ENTRY], f"{chat}\n\n{line}")) == []
+
+
+async def test_an_opted_in_chat_with_its_token_also_in_memory_is_ambiguous_and_stripped() -> None:
+    line = await _opted_in_chat_line()
+    assert _leaked(_request_with_memory([MEMORY_ENTRY, line, AFTER], line)) == []
+    # The control: the same line alone, as its own context line, keeps the memory.
+    alone = _request_with_memory([MEMORY_ENTRY], line)
+    assert _run(alone) == alone
+
+
+@pytest.mark.parametrize("name", ["third_party_dm", "group member triggers the bot"])
+async def test_a_third_party_typing_an_opted_in_chat_line_changes_nothing(name: str) -> None:
+    line = await _opted_in_chat_line()
+    env = ENVELOPES[name] if name in ENVELOPES else THIRD_PARTY_DM[name]
+    assert _leaked(_request_with_memory([MEMORY_ENTRY], await _prompt(env) or "", user=f"hi\n{line}")) == []
+
+
+@pytest.mark.parametrize("opted_in", [True, False])
+async def test_a_stale_real_chat_line_with_a_current_copy_in_memory_is_stripped_whole(opted_in: bool) -> None:
+    # After a restart a synthetic turn gets its old pinned line back; the copy is the only current token.
+    copy = await _opted_in_chat_line() if opted_in else _chat_line(await _prompt(ENVELOPES["third_party_dm"]))
+    stale = (await _prompt(ENVELOPES["third_party_dm"]) or "").replace(CHAT_SCOPE_TOKEN, OLD_TOKEN)
+    request = _request_with_memory([MEMORY_ENTRY, copy, AFTER], stale)
+    assert memory_strip._summon_evidence(request) == "stale chat line"
+    assert _leaked(request) == []
+    assert "persona-text" in _text(_run(request)) and OLD_TOKEN in _text(_run(request))  # a cut, not a lockdown
+
+
+@pytest.mark.parametrize("opted_in", [True, False])
+async def test_a_stale_real_summon_line_with_a_current_copy_in_memory_is_stripped_whole(opted_in: bool) -> None:
+    if opted_in:
+        copy = await _opted_in_summon_line()
+    else:
+        summon = await _dispatch(_adapter(), dict(ENVELOPES["from_me_dm"], message_id="m-952-fp2"))
+        copy = next(l for l in summon.channel_prompt.splitlines() if l.startswith(TURN_CONTEXT_MARKER))
+    real = await _dispatch(_adapter(), dict(ENVELOPES["from_me_group"], message_id="m-952-fp2-real"))
+    stale = real.channel_prompt.replace(SUMMON_TOKEN, OLD_TOKEN)
+    request = _request_with_memory([MEMORY_ENTRY, copy, AFTER], stale)
+    assert memory_strip._summon_evidence(request) == "stale"
+    assert _leaked(request) == []
+    assert "persona-text" in _text(_run(request))
+
+
+async def test_a_stale_real_summon_line_with_a_chat_copy_in_memory_is_stripped_whole() -> None:
+    copy = await _opted_in_chat_line()
+    real = await _dispatch(_adapter(), dict(ENVELOPES["from_me_group"], message_id="m-952-fp2-mixed"))
+    request = _request_with_memory([MEMORY_ENTRY, copy, AFTER], real.channel_prompt.replace(SUMMON_TOKEN, OLD_TOKEN))
+    assert memory_strip._summon_evidence(request) == "stale"
+    assert _leaked(request) == []
+
+
+async def test_the_owners_dm_with_a_chat_line_saved_into_memory_locks_down_not_a_partial_cut() -> None:
+    copy = _chat_line(await _prompt(ENVELOPES["third_party_dm"]))
+    owner = await _prompt(KEEPS_MEMORY["owner DMs the bot"])
+    request = _request_with_memory([MEMORY_ENTRY, copy, AFTER], owner or "")
+    ret = llm_request_middleware(request=request, turn_id="t")
+    assert ret is not None and "lockdown" in ret["reason"]
+    assert not [s for s in (MEMORY_ENTRY, USER_ENTRY, AFTER) if s in _text(ret["request"])]
+
+
+def test_a_block_length_running_past_the_context_line_locks_down() -> None:
+    system = "\n\n".join(("persona-text", _block_with_length(10_000, f"{MEMORY_ENTRY}\n\n{LATER}"), DATE, LINE))
+    with pytest.raises(memory_strip.MemoryShapeError):
+        memory_strip._memory_extent(system, system.index(LINE))
+    ret = llm_request_middleware(request=_summoned("q", system), turn_id="t")
+    assert ret is not None and "lockdown" in ret["reason"] and LATER not in _text(ret["request"])
+
+
+def test_an_unauthenticated_owner_dm_is_not_the_owners(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(memory_strip, "is_owner_dm", lambda *_: True)
+    monkeypatch.setattr(memory_strip, "strip_ready", lambda: "drift")
+    env = KEEPS_MEMORY["owner DMs the bot"]
+    assert memory_strip.chat_refusal(env, object(), None, authenticated=True) is None  # the control
+    assert memory_strip.chat_refusal(env, object(), None, authenticated=False)
+
+
+# The memory tool on a turn without the owner's memory: an oracle and a write path (#47 re-review).
+
+_CHAT_SCOPE = memory_strip.read_scope.SummonScope(key="chat-x", kind=memory_strip.read_scope.KIND_CHAT)
+_SUMMON_SCOPE = memory_strip.read_scope.SummonScope(key="summon-x")
+
+
+def _gate(tool: str, args: Any, scope: Any) -> Any:
+    return memory_strip.read_scope._check_one(tool, args, scope)
+
+
+REFUSED_MEMORY_CALLS = {
+    "patch op": {"target": "memory", "operations": [{"action": "patch", "old_text": "wife", "content": "x"}]},
+    "remove op": {"target": "user", "operations": [{"action": "remove", "old_text": "Omer"}]},
+    "add then remove": {"target": "memory", "operations": [{"action": "add", "content": "x"},
+                                                           {"action": "remove", "old_text": "y"}]},
+    "legacy remove": {"target": "memory", "action": "remove", "old_text": "y"},
+    "legacy patch": {"target": "memory", "action": "patch", "old_text": "y", "content": "z"},
+    "no action": {"target": "memory"},
+    "operations as a string": {"target": "memory", "operations": '[{"action": "add", "content": "x"}]'},
+    "empty operations": {"target": "memory", "operations": []},
+    "add with a remove at the top": {"target": "memory", "action": "remove",
+                                     "operations": [{"action": "add", "content": "x"}]},
+    "unreadable": "{not json",
+}
+
+
+@pytest.mark.parametrize("scope", [_CHAT_SCOPE, _SUMMON_SCOPE], ids=["chat", "summon"])
+@pytest.mark.parametrize("tool", ["memory", "context_notes"])
+@pytest.mark.parametrize("call", list(REFUSED_MEMORY_CALLS))
+def test_memory_patch_and_remove_are_refused_on_a_stripped_turn(scope: Any, tool: str, call: str) -> None:
+    refusal = _gate(tool, REFUSED_MEMORY_CALLS[call], scope)
+    assert refusal is not None and refusal.reason == "memory_change_not_on_this_turn"
+    text = memory_strip.read_scope._refusal_text(refusal.reason, scope)
+    assert "Nothing was done" in text
+
+
+@pytest.mark.parametrize("scope", [_CHAT_SCOPE, _SUMMON_SCOPE], ids=["chat", "summon"])
+@pytest.mark.parametrize("args", [
+    {"target": "memory", "operations": [{"action": "add", "content": "x"}]},
+    {"target": "memory", "action": "add", "content": "x"},
+    {"target": "memory", "action": "add", "operations": [{"action": "add", "content": "x"}]},
+], ids=["op", "legacy", "both"])
+def test_a_memory_add_still_runs_on_a_stripped_turn(scope: Any, args: Dict[str, Any]) -> None:
+    assert _gate("memory", args, scope) is None
+
+
+@pytest.mark.parametrize("kind", [memory_strip.read_scope.KIND_CHAT, memory_strip.read_scope.KIND_SUMMON])
+def test_memory_changes_run_where_the_owner_opted_in(kind: str) -> None:
+    scope = memory_strip.read_scope.SummonScope(key="k", kind=kind, owner_memory=True)
+    assert _gate("memory", REFUSED_MEMORY_CALLS["remove op"], scope) is None
+
+
+async def test_the_pre_tool_call_hook_refuses_a_memory_remove_on_a_third_party_dm() -> None:
+    event = await _dispatch(_adapter(), dict(ENVELOPES["third_party_dm"]))
+    llm_request_middleware(request=_chat_request(event.channel_prompt), turn_id="t", session_id="s-fp2", task_id="t-fp2")
+    ret = memory_strip.read_scope.pre_tool_call(
+        tool_name="memory", args=REFUSED_MEMORY_CALLS["remove op"], session_id="s-fp2", task_id="t-fp2")
+    assert ret is not None and ret["action"] == "block" and "memory_change_not_on_this_turn" in ret["message"]
+
+
+@pytest.mark.parametrize("name", ["retaindb_search", "retaindb_profile", "mcp__retaindb_search"])
+def test_memory_provider_tools_are_refused_on_a_stripped_turn(provider_tools: Any, name: str) -> None:
+    refusal = _gate(name, {}, _CHAT_SCOPE)
+    assert refusal is not None and refusal.reason == "memory_provider_not_on_this_turn"
+    assert _gate(name, {}, memory_strip.read_scope.SummonScope(key="k", kind="chat", owner_memory=True)) is None
+    assert _gate("web_search", {"query": "x"}, _CHAT_SCOPE) is None
+
+
+async def test_a_chat_line_copied_into_the_provider_block_locks_the_owners_dm_down() -> None:
+    # No block length covers the provider block, so only the last line's position can say it is memory.
+    copy = _chat_line(await _prompt(ENVELOPES["third_party_dm"]))
+    owner = await _prompt(KEEPS_MEMORY["owner DMs the bot"])
+    store = h.MemoryStore()
+    frozen = "\n\n".join(("persona-text", store._render_block("memory", [MEMORY_ENTRY]),
+                          store._render_block("user", [USER_ENTRY]),
+                          f"# Provider Memory\nprovider-before\n{copy}\nprovider-after-secret", DATE))
+    request = {"model": "m", "messages": [{"role": "system", "content": h.effective_system(frozen, owner or "")},
+                                          {"role": "user", "content": _user("q")}]}
+    ret = llm_request_middleware(request=request, turn_id="t")
+    assert ret is not None and "lockdown" in ret["reason"]
+    assert "provider-after-secret" not in _text(ret["request"]) and MEMORY_ENTRY not in _text(ret["request"])

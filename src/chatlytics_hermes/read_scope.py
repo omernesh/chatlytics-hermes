@@ -1411,6 +1411,43 @@ def _plugin_read_problem(args: Optional[Mapping[str, Any]], scope: SummonScope) 
     return None
 
 
+_MEMORY_CHANGE_REFUSED = "memory_change_not_on_this_turn"
+_PROVIDER_REFUSED = "memory_provider_not_on_this_turn"
+# hermes-agent tools/memory_tool.py; agent/anthropic_adapter.py renames it on OAuth requests.
+_MEMORY_TOOLS = frozenset({"memory", "context_notes"})
+
+
+def _memory_change_problem(tool_name: Any, base: str, is_mcp: bool, args: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """Refuse what lets a turn without the owner's memory probe or change it (chatlytics#952 review).
+
+    The memory is stripped from this turn, but ``memory`` patch and remove still match ``old_text`` against
+    every stored entry, and their results differ by whether it matched: an oracle for whoever the reply
+    reaches, and a way to delete the owner's entries. Only a call made of ``add`` operations runs; anything
+    else, or arguments that can't be read, is refused. A memory provider's tools are refused whole: their
+    results are withheld on this turn anyway (memory_strip.py), and their writes can't be told from their
+    reads by name. DO NOT relax this for a turn whose scope lacks the owner's opt-in.
+    """
+    if not is_mcp and base in _MEMORY_TOOLS:
+        if args is None:
+            return _MEMORY_CHANGE_REFUSED
+        ops = args.get("operations")
+        if ops is None:
+            actions: List[Any] = [args.get("action")]
+        elif isinstance(ops, list) and ops:
+            actions = [op.get("action") if isinstance(op, dict) else None for op in ops]
+            actions += [args["action"]] if args.get("action") is not None else []
+        else:
+            return _MEMORY_CHANGE_REFUSED
+        return None if all(action == "add" for action in actions) else _MEMORY_CHANGE_REFUSED
+    from . import memory_strip  # memory_strip imports this module
+
+    name = str(tool_name or "")
+    providers = memory_strip.provider_tool_names()
+    if name in providers or memory_strip._bare_tool_name(name) in providers:
+        return _PROVIDER_REFUSED
+    return None
+
+
 def _check_one(tool_name: Any, raw_args: Any, scope: SummonScope) -> Optional[Refusal]:
     label = _LOGGABLE_NAME.sub("?", str(tool_name or ""))[:64]
     base, is_mcp = _base_name(tool_name)
@@ -1459,6 +1496,10 @@ def _check_one(tool_name: Any, raw_args: Any, scope: SummonScope) -> Optional[Re
         return Refusal(reason, label) if reason else None
     if not is_mcp and base in _ALWAYS_REFUSED:
         return Refusal(_ALWAYS_REFUSED[base], label)
+    if not scope.owner_memory:
+        reason = _memory_change_problem(tool_name, base, is_mcp, args)
+        if reason:
+            return Refusal(reason, label)
     verb = _chatlytics_verb(base, is_mcp)
     if verb in _CHATLYTICS_READS:
         if scope.kind == KIND_CHAT and _is_plugin_read(tool_name):
@@ -1520,6 +1561,12 @@ def _refusal_text(reason: str, scope: SummonScope) -> str:
             f"Refused ({reason}): the message archive can't be read on this turn, because access to it isn't "
             "set up on this host. Nothing was read. Do not try another tool, session or chat to get it. "
             "Say that you cannot read this chat."
+        )
+    if reason in (_MEMORY_CHANGE_REFUSED, _PROVIDER_REFUSED):
+        return (
+            f"Refused ({reason}): on this turn the reply reaches people other than the bot's owner, so the "
+            "owner's memory can't be searched, changed or removed. Nothing was done. Only adding a new memory "
+            "entry is allowed. Do not try another tool to get at it."
         )
     if reason == _HUB_WRITE_REFUSED:
         return (
