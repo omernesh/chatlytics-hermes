@@ -72,7 +72,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple
 
 from .owner import is_owner, is_owner_dm, owner_ids_for_chat_type
-from .trigger_context import CHAT_LIMIT_MARKER, CHAT_SCOPE_TOKEN, NO_IDS_RULE, _safe_id, _safe_phone
+from .trigger_context import (
+    CHAT_LIMIT_MARKER, CHAT_SCOPE_TOKEN, NO_IDS_RULE, SUMMON_TOKEN, TURN_CONTEXT_MARKER, _safe_id, _safe_phone,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1448,6 +1450,49 @@ def _memory_change_problem(tool_name: Any, base: str, is_mcp: bool, args: Option
     return None
 
 
+_CONTEXT_LINE_REFUSED = "memory_entry_holds_a_context_line"
+# The fields of a ``memory`` call whose text is written into the store (tools/memory_tool.py and
+# tools/memory_tool_store.py): ``old_text`` only finds an entry, so removing a planted one stays possible.
+_WRITTEN_FIELDS = ("content", "new_text", "new_content")
+
+
+def _written_texts(args: Mapping[str, Any]) -> List[Any]:
+    found: List[Any] = [args.get(key) for key in _WRITTEN_FIELDS]
+    ops = args.get("operations")
+    if isinstance(ops, str):
+        found.append(ops)  # unreadable here; the host may still parse it, so all of it counts
+    elif isinstance(ops, list):
+        for op in ops:
+            found += [op.get(key) for key in _WRITTEN_FIELDS] if isinstance(op, Mapping) else [op]
+    return found
+
+
+def _context_line_texts() -> Tuple[str, ...]:
+    return (CHAT_LIMIT_MARKER, TURN_CONTEXT_MARKER, CHAT_SCOPE_TOKEN, SUMMON_TOKEN)
+
+
+def _plants_a_context_line(tool_name: Any, raw_args: Any) -> bool:
+    """Would this call write a context line's marker or token into the built-in memory? (#47 fix pass 3)
+
+    The memory blocks are part of every later system prompt of the profile. An entry that starts with a
+    marker becomes the last context line of the owner's own DM, which then locks down, and an entry holding
+    a current token makes every opted-in line ambiguous, so every opt-in strips. The model sees both in its
+    own prompt, and on a stripped turn ``add`` still runs, so anyone in a group could ask for it. Refused on
+    every turn, the owner's DM included: no owner need for these strings is known. A ``tool_call`` wrapper's
+    entries are checked too. DO NOT relax this to stripped turns only.
+    """
+    base, is_mcp = _base_name(tool_name)
+    if base == _WRAPPER and not is_mcp:
+        entries = _wrapped_calls(raw_args if isinstance(raw_args, dict) else (_as_args(raw_args) or {}))
+        return any(_plants_a_context_line(name, arguments) for name, arguments in entries or ())
+    if is_mcp or base not in _MEMORY_TOOLS:
+        return False
+    args = _as_args(raw_args)
+    texts = [raw_args] if args is None else _written_texts(args)
+    blob = "\n".join(t if isinstance(t, str) else json.dumps(t, ensure_ascii=False, default=str) for t in texts if t is not None)
+    return any(mark in blob for mark in _context_line_texts())
+
+
 def _check_one(tool_name: Any, raw_args: Any, scope: SummonScope) -> Optional[Refusal]:
     label = _LOGGABLE_NAME.sub("?", str(tool_name or ""))[:64]
     base, is_mcp = _base_name(tool_name)
@@ -1562,6 +1607,11 @@ def _refusal_text(reason: str, scope: SummonScope) -> str:
             "set up on this host. Nothing was read. Do not try another tool, session or chat to get it. "
             "Say that you cannot read this chat."
         )
+    if reason == _CONTEXT_LINE_REFUSED:
+        return (
+            f"Refused ({reason}): a memory entry can't hold the text of a Chatlytics context line, its marker "
+            "or its reference. Nothing was saved. Save the fact without that text, or not at all."
+        )
     if reason in (_MEMORY_CHANGE_REFUSED, _PROVIDER_REFUSED):
         return (
             f"Refused ({reason}): on this turn the reply reaches people other than the bot's owner, so the "
@@ -1609,6 +1659,18 @@ def pre_tool_call(
     treat a hook failure as "proceed", so an error here must become a refusal. Verified on
     hermes-agent 0.22.5 against the failed live turn's exact call shape (chatlytics#956).
     """
+    # Every turn, scoped or not: see _plants_a_context_line. DO NOT move this below the scope lookup.
+    try:
+        planted = _plants_a_context_line(tool_name, args)
+    except Exception:  # noqa: BLE001 -- a memory write that can't be checked is refused
+        logger.exception("chatlytics#952: could not check a tool call for a context line")
+        planted = _base_name(tool_name)[0] in _MEMORY_TOOLS
+    if planted:
+        logger.warning(
+            "chatlytics#952: memory write refused tool=%s reason=%s turn=%s",
+            _LOGGABLE_NAME.sub("?", str(tool_name or ""))[:64], _CONTEXT_LINE_REFUSED, turn_id,
+        )
+        return {"action": "block", "message": _refusal_text(_CONTEXT_LINE_REFUSED, _NO_SCOPE)}
     try:
         scope = _scope_for(session_id, task_id)
     except Exception:  # noqa: BLE001 -- this turn may be a summon, and nothing says it isn't

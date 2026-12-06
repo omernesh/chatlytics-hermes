@@ -154,6 +154,11 @@ _MEMORY_RESULT_KEYS = frozenset({
     "success", "done", "target", "usage", "entry_count", "message", "note", "error",
     "staged", "proposal_staged", "pending_id", "guardrail", "drift_backup", "remediation",
 })
+# tools/memory_tool_store.py ``add`` and ``_success_response``: on a stripped turn a success shows neither
+# size, and a duplicate add reads as an added one, so whether an entry is stored can't be probed by adding it.
+_SIZE_KEYS = frozenset({"usage", "entry_count"})
+_DUPLICATE_ADD = "Entry already exists (no duplicate added)."
+_ENTRY_ADDED = "Entry added."
 # On a row whose tool can't be identified, these say it may be a ``memory`` result.
 _STORE_KEY_HINTS = ("_entries", "_entry", "matches")
 _MEMORY_ERROR_WITHHELD = "Memory tool result withheld on this turn."
@@ -244,7 +249,17 @@ def _scrub_memory_json(text: str, report: StripReport) -> str:
     if not isinstance(result, dict):
         report.store_echoes += 1
         return _MEMORY_RESULT_LOST
-    if all(key in _MEMORY_RESULT_KEYS for key in result) and ("error" not in result or _safe_error(result["error"])):
+    sized = result.get("success") is True and (
+        any(key in result for key in _SIZE_KEYS) or result.get("message") == _DUPLICATE_ADD
+    )
+    if sized:
+        # A duplicate add answers "already exists", and a batch's skipped duplicate keeps entry_count: either
+        # says an entry is stored, an oracle on a turn that can still add (#47 fix pass 3). So every success
+        # reads the same: no size, and the duplicate's wording is the add's.
+        result = {k: v for k, v in result.items() if k not in _SIZE_KEYS}
+        if result.get("message") == _DUPLICATE_ADD:
+            result["message"] = _ENTRY_ADDED
+    elif all(key in _MEMORY_RESULT_KEYS for key in result) and ("error" not in result or _safe_error(result["error"])):
         return text
     report.store_echoes += 1
     kept = {k: v for k, v in result.items() if k in _MEMORY_RESULT_KEYS}
@@ -501,6 +516,52 @@ def _last_marker_line(text: str) -> Optional[int]:
     return None if found is None else found.start()
 
 
+# The host's tail anchors, the ones :func:`_past_tail` reads. A line of operator text that starts with one
+# of these, after the context line, looks like the tail and locks every non-owner turn down.
+_TAIL_ANCHORS = (_PROFILE_LINE, _DATE_LINE, _ZONE_LINE, _RUNTIME_HEADING)
+_OPERATOR_PROMPTS = (
+    "agent.system_prompt, the active display.personality, or a channel_overrides system_prompt"
+)
+
+
+class LineBeforeTailError(MemoryShapeError):
+    """The last context line is not past the prompt's tail. ``anchors``: the starts of the anchor lines
+    after it, empty when it lies inside the memory blocks."""
+
+    def __init__(self, anchors: List[str]) -> None:
+        super().__init__("the last context line is not past the prompt's tail")
+        self.anchors = anchors
+
+    def explain(self) -> str:
+        if not self.anchors:
+            return ("the last Chatlytics context line lies inside the memory blocks: a context line was copied "
+                    "into memory, or a block length was forged")
+        return (
+            f"the system prompt has a line starting with {self.anchors[-1]!r} after the Chatlytics context line. "
+            f"Hermes appends the operator's prompt ({_OPERATOR_PROMPTS}) after that line, and a line there that "
+            f"starts like the prompt's own tail ({', '.join(repr(a) for a in _ANCHOR_WORDS)}) makes every "
+            "non-owner turn of this bot lock down until it is reworded. If no operator prompt has such a line, a "
+            "context line was copied into memory"
+        )
+
+
+_ANCHOR_WORDS = ("Active Hermes profile:", "Conversation started:", "Timezone:", "# Hermes runtime environment")
+
+
+def tail_anchor_lines(text: Any) -> List[str]:
+    """The start of every line of ``text`` that begins like the host's prompt tail. The host strips an
+    operator prompt before joining it, so leading space on its first line doesn't save it."""
+    if not isinstance(text, str):
+        return []
+    return [line[:40] for line in text.strip().splitlines() if any(p.match(line) for p in _TAIL_ANCHORS)]
+
+
+def _anchors_after(text: str, at: int) -> List[str]:
+    found = sorted((m.start(), text[m.start():].split("\n", 1)[0][:40])
+                   for p in _TAIL_ANCHORS for m in p.finditer(text, at))
+    return [line for _, line in found]
+
+
 def _context_line_start(text: str, rewritten: bool) -> int:
     """Where the context line starts in ``text``, or its end when it holds no such line.
 
@@ -510,7 +571,7 @@ def _context_line_start(text: str, rewritten: bool) -> int:
     if start is None:
         return len(text)
     if not _past_tail(text, start, rewritten):
-        raise MemoryShapeError("the last context line is not past the prompt's tail")
+        raise LineBeforeTailError(_anchors_after(text, start))
     return start
 
 
@@ -582,9 +643,12 @@ def _note_read_scope(request: Mapping[str, Any], evidence: Optional[str], sessio
             # A chat read scope is not a summon, whether or not its memory goes (chatlytics#952):
             # this only binds the ids. Only the last context line names the scope; a current token
             # anywhere else is a copy, which is limited and never names the copy's scope (#952 review).
+            # DO NOT take this branch without a marker line: then the token is only text (an entry the model
+            # wrote, in the owner's own DM too), and binding no-scope there cost every Lextrove read of that
+            # DM. With no line at all the request is released below, as before (#952 fix pass 3).
             joined = "\n\n".join(_system_strings(request) or ())
-            if CHAT_SCOPE_TOKEN in joined:
-                line = _own_line(joined)[1]
+            start, line = _own_line(joined)
+            if CHAT_SCOPE_TOKEN in joined and start is not None:
                 own = line.startswith(CHAT_LIMIT_MARKER) and CHAT_SCOPE_TOKEN in line
                 read_scope.note_chat_request(line if own else "", session_id, task_id)
                 return
@@ -951,6 +1015,13 @@ def llm_request_middleware(**kwargs: Any) -> Optional[dict]:
                 "restart. Memory is removed from it. turn=%s", kwargs.get("turn_id"),
             )
         stripped, report = strip_summoned_request(request)
+    except LineBeforeTailError as exc:
+        # One line that names the cause, not a traceback: an operator prompt line is the usual one (#47 fix pass 3).
+        logger.error(
+            "chatlytics#952: request locked down on a %s (the bot can only say it cannot answer): %s. turn=%s",
+            kind, exc.explain(), kwargs.get("turn_id"),
+        )
+        return {"request": _lockdown(request), "source": "chatlytics", "reason": "#952 lockdown"}
     except Exception:  # noqa: BLE001 -- the host would swallow it and send memory on
         logger.exception("chatlytics#952: strip failed on a %s; request locked down", kind)
         return {"request": _lockdown(request), "source": "chatlytics", "reason": "#952 lockdown"}
@@ -1152,6 +1223,90 @@ def chat_refusal(env: Mapping[str, Any], event: Any, extra: Any, *, authenticate
         return None
     except Exception as exc:  # noqa: BLE001 -- the turn would run with the owner's memory
         return f"the check failed: {type(exc).__name__}"
+
+
+# --- operator prompts that imitate the tail (#47 fix pass 3) ------------------------------------------
+
+
+def _overrides_prompts(overrides: Any, where: str) -> List[Tuple[str, Any]]:
+    out: List[Tuple[str, Any]] = []
+    for chat, override in (overrides.items() if isinstance(overrides, Mapping) else ()):
+        prompt = override.get("system_prompt") if isinstance(override, Mapping) else getattr(override, "system_prompt", None)
+        out.append((f"{where}[{chat!r}].system_prompt", prompt))
+    return out
+
+
+def _operator_prompts(config: Mapping[str, Any], overrides: Any) -> List[Tuple[str, Any]]:
+    """Every prompt text hermes-agent can append after the context line (gateway/run_turn_runner.py
+    ``_combined_ephemeral_prompt``): a channel override's system prompt, else ``HERMES_EPHEMERAL_SYSTEM_PROMPT``
+    or the profile's ``display.personality`` / ``agent.system_prompt``. Every personality is read, since
+    ``/personality`` switches them at runtime."""
+    import os
+
+    from hermes_cli.personality import available_personalities, render_personality_prompt
+
+    agent = config.get("agent") if isinstance(config.get("agent"), Mapping) else {}
+    found: List[Tuple[str, Any]] = [
+        ("HERMES_EPHEMERAL_SYSTEM_PROMPT", os.environ.get("HERMES_EPHEMERAL_SYSTEM_PROMPT")),
+        ("agent.system_prompt", agent.get("system_prompt")),
+    ]
+    found += [(f"personality {name!r}", render_personality_prompt(value))
+              for name, value in available_personalities(dict(config)).items()]
+    found += _overrides_prompts(overrides, "chatlytics channel_overrides")
+    gateway = config.get("gateway") if isinstance(config.get("gateway"), Mapping) else {}
+    for where, block in (("chatlytics", config.get("chatlytics")),
+                         ("platforms.chatlytics", (config.get("platforms") or {}).get("chatlytics")
+                          if isinstance(config.get("platforms"), Mapping) else None),
+                         ("gateway.platforms.chatlytics", (gateway.get("platforms") or {}).get("chatlytics")
+                          if isinstance(gateway.get("platforms"), Mapping) else None)):
+        if isinstance(block, Mapping):
+            found += _overrides_prompts(block.get("channel_overrides"), f"{where}.channel_overrides")
+    return found
+
+
+def _profile_config(profile: Optional[str]) -> Mapping[str, Any]:
+    from gateway.run import _load_gateway_config
+
+    name = (profile or "").strip()
+    if not name or name == "default":
+        return _load_gateway_config()
+    from hermes_cli.profiles import get_profile_dir
+
+    return _load_gateway_config(get_profile_dir(name) / "config.yaml")
+
+
+def operator_prompt_problems(
+    profile: Optional[str], overrides: Any = None, config: Optional[Mapping[str, Any]] = None,
+) -> List[Tuple[str, str]]:
+    """``(where, line start)`` for every operator prompt line that starts like the prompt's tail. Raises when
+    the config can't be read. ``config`` is the profile's config.yaml as loaded; None loads it."""
+    loaded = _profile_config(profile) if config is None else config
+    return [(where, line) for where, text in _operator_prompts(loaded or {}, overrides) for line in tail_anchor_lines(text)]
+
+
+def check_operator_prompts(profile: Optional[str], overrides: Any = None) -> List[Tuple[str, str]]:
+    """Log one ERROR per operator prompt line that will lock this bot's non-owner turns down. Never raises.
+
+    Run when the platform connects. The lockdown's own ERROR (``llm_request_middleware``) stays the signal
+    for anything this can't see: a prompt changed after boot, or a config this can't read.
+    """
+    label = (profile or "").strip() or "default"
+    try:
+        problems = operator_prompt_problems(profile, overrides)
+    except Exception as exc:  # noqa: BLE001 -- a startup check, never a reason to fail the load
+        logger.warning(
+            "chatlytics#952: could not read the operator prompts of profile %s (%s: %s). A prompt line that "
+            "imitates the prompt's tail will show only as a lockdown ERROR at runtime.", label, type(exc).__name__, exc,
+        )
+        return []
+    for where, line in problems:
+        logger.error(
+            "chatlytics#952: profile %s: %s has a line starting %r. Hermes appends it after the Chatlytics "
+            "context line, where a line starting like the prompt's own tail (%s) locks down every turn of this "
+            "bot that is not the owner's own DM: the bot only says it cannot answer. Reword that line.",
+            label, where, line, ", ".join(repr(a) for a in _ANCHOR_WORDS),
+        )
+    return problems
 
 
 def log_chat_refused(chat_id: Any, reason: str) -> None:

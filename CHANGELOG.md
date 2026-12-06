@@ -46,6 +46,18 @@
 - On a stripped turn the `memory` tool runs only `add`: patch, remove, and anything that can't
   be read are refused, since their results showed whether text matched an owner entry. Every
   memory-provider tool is refused on those turns too.
+- A memory write that would store a Chatlytics context line's marker or token is refused on every
+  turn, the owner's DM included. Such an entry locked down the owner's DM and cancelled every
+  opt-in, and a third party in a group could ask for it. Removing one still works.
+- An owner DM whose memory merely holds the chat token keeps its Lextrove reads again; only a
+  request with a context line binds the no-scope verdict.
+- An operator prompt line that starts like the prompt's tail (`Timezone:`, `Conversation
+  started:`, `Active Hermes profile:`, `# Hermes runtime environment`) in `agent.system_prompt`,
+  a personality or a `channel_overrides` system prompt locks down every non-owner turn. The
+  platform now logs one ERROR per such line when it connects, and the lockdown itself logs one
+  ERROR line naming the cause instead of a traceback.
+- On a stripped turn a successful `memory` result shows no `usage` or `entry_count`, and a
+  duplicate add reads "Entry added.", so adding text can't probe whether it is stored.
 
 ### Known gap
 

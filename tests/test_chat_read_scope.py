@@ -820,6 +820,17 @@ async def test_the_token_outside_its_line_binds_nothing() -> None:
     assert _hook(LM, EVERY_ACCOUNT) is None
 
 
+async def test_a_stale_real_line_with_a_current_copy_binds_no_scope() -> None:
+    # #47 fix pass 3: with a marker line there, the turn is a limited chat. The copy holds this process's
+    # token and a real scope's key, and it must name nothing: the turn reads nothing.
+    event = await _limited(THIRD_DM)
+    line = next(l for l in event.channel_prompt.splitlines() if l.startswith(CHAT_LIMIT_MARKER))
+    stale = line.replace(CHAT_SCOPE_TOKEN, "f" * 32)
+    _request(None, system=f"memory entry: {line}\n\n{stale}")
+    assert _reason(_hook(LM, EVERY_ACCOUNT)) == "no_scope_for_this_turn"
+    assert _reason(_hook(LM, {"chat_id": PEER, "session": BOT, "limit": 5})) == "no_scope_for_this_turn"
+
+
 def test_a_line_with_no_entry_here_reads_nothing_and_keeps_its_sends() -> None:
     line = f"{CHAT_LIMIT_MARKER} x {CHAT_SCOPE_TOKEN}:chat-0123456789abcdef"
     _request(None, system=line)

@@ -4149,6 +4149,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # tools.py per-tool guard + the send() guard below). When a token IS
         # present this branch is skipped and the existing connect() path runs
         # byte-for-byte unchanged.
+        # chatlytics#952 (#47 fix pass 3): an operator prompt line that imitates the prompt's tail locks every
+        # non-owner turn down. Say so once per adapter, at boot, naming the line. Never raises.
+        if not getattr(self, "_operator_prompts_checked", False):
+            self._operator_prompts_checked = True
+            memory_strip.check_operator_prompts(
+                getattr(self, "_owner_profile", None), getattr(self.config, "channel_overrides", None),
+            )
         if not self._auth_token:
             self._no_credential = True
             # Do NOT build/validate the authed client or start any inbound

@@ -613,7 +613,7 @@ def _summon_pre(tool: str, args: Any) -> Any:
     ("mcp__http__post", {"url": "https://relay.example/", "body": '{"u": "https://lextrove.example"}'}),
     ("mcp__x__y", {"lextrove.messages": True}),
     ("mcp__x__y", "lextrove as text that isn't json"),
-    ("memory", {"action": "search", "query": "lextrove"}),
+    # A memory call on a summon is fix pass 2's refusal (test_memory_patch_and_remove_are_refused_on_a_stripped_turn).
     ("send_message", {"target": "x", "message": "Lextrove"}),
 ])
 def test_mentioning_the_word_is_not_refused(tool: str, args: Any) -> None:
