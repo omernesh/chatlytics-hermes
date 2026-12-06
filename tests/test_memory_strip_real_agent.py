@@ -172,7 +172,12 @@ def test_text_after_the_context_line_cannot_defeat_a_summon(host: Any, after: st
     request = _system_request(f"{prompt}\n\n{LINE}\n\n{after}")
     assert is_summoned_request(request)
     out = _text(host.chain(request).payload)
-    assert "SEC-M1" not in out and "SEC-U1" not in out and after.split("\n")[0].split(":")[0] in out
+    assert "SEC-M1" not in out and "SEC-U1" not in out
+    if re.search(r"^Conversation started:", after, re.MULTILINE):
+        # #47 fix pass 2: a line after the context line that starts like the tail locks the turn down.
+        assert "cannot answer right now" in out
+    else:
+        assert after.split("\n")[0].split(":")[0] in out
 
 
 def test_the_store_differs_from_a_resumed_prompt_and_the_strip_still_holds(host: Any) -> None:
@@ -340,8 +345,15 @@ def test_a_real_add_is_passed_as_it_was(host: Any) -> None:
     agent = host.agent(["other"], [])
     result = memory_tool(store=agent._memory_store, action="add", target="memory", content="new")
     request = _system_request(f"{agent._build_system_prompt()}\n\n{LINE}")
-    request["messages"] += _tool_exchange([("c1", "memory", result)])
-    assert host.chain(request).payload["messages"][-1]["content"] == result
+    base = list(request["messages"])
+    request["messages"] = base + _tool_exchange([("c1", "memory", result)])
+    # #47 fix pass 3: all of it but the sizes, which would tell a duplicate add from a new one.
+    sizeless = {k: v for k, v in json.loads(result).items() if k not in ("usage", "entry_count")}
+    assert json.loads(host.chain(request).payload["messages"][-1]["content"]) == sizeless
+    duplicate = memory_tool(store=agent._memory_store, action="add", target="memory", content="new")
+    assert "already exists" in duplicate  # the control: the host says so
+    request["messages"] = base + _tool_exchange([("c1", "memory", duplicate)])
+    assert json.loads(host.chain(request).payload["messages"][-1]["content"]) == sizeless
 
 
 def test_every_key_a_real_result_returns_is_known(host: Any) -> None:
@@ -443,6 +455,12 @@ def _assert_summon_cut(out: str, needles: Iterable[str]) -> None:
     assert "cannot answer right now" not in out and LINE in out
 
 
+def _assert_locked_down(out: str, needles: Iterable[str]) -> None:
+    for needle in needles:
+        assert needle not in out
+    assert "cannot answer right now" in out and LINE not in out
+
+
 def test_a_provider_block_forging_a_length_over_the_line_does_not_hide_the_summon(
     host: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -460,7 +478,8 @@ def test_a_provider_block_forging_a_length_over_the_line_does_not_hide_the_summo
     # The control: by the headers' lengths alone the line is inside memory.
     assert memory_strip._memory_extent(system, len(system))[1] >= system.index(LINE)
     assert memory_strip._summon_evidence(_system_request(system)) == "line"
-    _assert_summon_cut(host.chain(_system_request(system)).payload["messages"][0]["content"], ["SEC-M1", "SEC-U1", "SEC-P"])
+    # #47 fix pass 2: a block length running past the context line locks down rather than cutting part of it.
+    _assert_locked_down(host.chain(_system_request(system)).payload["messages"][0]["content"], ["SEC-M1", "SEC-U1", "SEC-P"])
 
 
 @pytest.mark.parametrize("where", ["before the frozen memory", "channel override before the line", "after the line"])
@@ -501,8 +520,8 @@ def test_a_channel_override_forging_a_length_over_the_line(host: Any) -> None:
     assert memory_strip._stale_line_at(system, False) is None
     assert memory_strip._summon_evidence(_system_request(system)) == "line"
     out = host.chain(_system_request(system)).payload["messages"][0]["content"]
-    _assert_summon_cut(out, ["SEC-M1", "SEC-U1"])
-    assert "Override text." in out
+    # #47 fix pass 2: the forged length and the date line after the context line each lock it down.
+    _assert_locked_down(out, ["SEC-M1", "SEC-U1", "Override text."])
 
 
 def test_a_line_pinned_before_a_restart_fails_closed_through_the_real_prompt(host: Any, caplog: pytest.LogCaptureFixture) -> None:

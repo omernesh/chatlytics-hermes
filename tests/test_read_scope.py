@@ -818,7 +818,7 @@ async def test_a_retry_of_a_summon_starts_clean_again() -> None:
 async def test_a_summon_the_scope_cannot_open_for_is_not_dispatched(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     adapter = _adapter()
     events, _ = _install_recorders(adapter)
-    monkeypatch.setattr(read_scope, "open_for_event", lambda *_a: None)
+    monkeypatch.setattr(read_scope, "open_for_event", lambda *_a, **_k: None)
     await adapter._dispatch_envelope(dict(ENVELOPES["from_me_dm"]))
     assert not events
     assert "read scope could not be opened" in caplog.text
@@ -849,7 +849,7 @@ async def test_a_signed_webhook_summon_gets_a_scope_and_an_unsigned_one_does_not
 
 async def test_a_webhook_summon_the_scope_cannot_open_for_is_not_dispatched(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = {**_wh_payload("!sammie hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
-    monkeypatch.setattr(read_scope, "open_for_event", lambda *_a: None)
+    monkeypatch.setattr(read_scope, "open_for_event", lambda *_a, **_k: None)
     assert await _webhook(_wh_adapter(secret=True, allow_admin_from=[OWNER]), payload, sign=True) == []
 
 

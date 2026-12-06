@@ -778,12 +778,32 @@ async def test_the_line_is_the_same_on_every_turn_of_a_chat() -> None:
     assert (await _dispatch(adapter, _env(PEER, PEER, session="another"))).channel_prompt != first
 
 
-async def test_a_limited_request_is_not_a_summoned_one_so_memory_stays() -> None:
-    event = await _dispatch(_bot(), dict(THIRD_DM))
+@pytest.mark.parametrize("env", [MEMBER_GROUP, OWNER_GROUP], ids=["group member", "owner in a group"])
+async def test_a_groups_memory_goes_but_it_reads_as_a_limited_chat_not_a_summon(env: Dict[str, Any]) -> None:
+    # chatlytics#952 (Omer, 2026-12-05): groups lose the owner's memory too.
+    event = await _dispatch(_bot(), dict(env))
+    assert is_summoned_request({"messages": [{"role": "system", "content": event.channel_prompt}]})
+    _request(event)
+    assert _reason(_hook(LM, EVERY_ACCOUNT)) == "session_not_summon"  # Bound as a chat scope.
+    assert _hook(LM, {"chat_id": GROUP, "session": BOT, "limit": 5}) is None
+
+
+async def test_an_opted_in_groups_request_is_left_alone_and_still_limited() -> None:
+    env = dict(MEMBER_GROUP, dispatch={"reason": "group-paired-always-on", "owner_memory_sharing": True})
+    event = await _dispatch(_bot(), env)
     system = f"<memory-context>a note</memory-context>\n\n{event.channel_prompt}"
     assert not is_summoned_request({"messages": [{"role": "system", "content": system}]})
     assert _request(event, system=system) is None  # The middleware changes nothing.
     assert _reason(_hook(LM, EVERY_ACCOUNT)) == "session_not_summon"  # And the ids were bound.
+
+
+async def test_a_third_party_dm_loses_its_memory_but_reads_as_a_limited_chat_not_a_summon() -> None:
+    # chatlytics#952 (2026-11-03): the memory goes, and the read scope is the chat's, exactly as before.
+    event = await _dispatch(_bot(), dict(THIRD_DM))
+    assert is_summoned_request({"messages": [{"role": "system", "content": event.channel_prompt}]})
+    _request(event)
+    assert _reason(_hook(LM, EVERY_ACCOUNT)) == "session_not_summon"
+    assert _hook(LM, {"chat_id": PEER, "session": BOT, "limit": 5}) is None
 
 
 async def test_a_request_with_no_line_releases_the_ids() -> None:
@@ -798,6 +818,17 @@ async def test_the_token_outside_its_line_binds_nothing() -> None:
     event = await _dispatch(_bot(), dict(OWNER_DM))
     _request(event, system=f"memory entry: {CHAT_SCOPE_TOKEN}:chat-0123456789abcdef")
     assert _hook(LM, EVERY_ACCOUNT) is None
+
+
+async def test_a_stale_real_line_with_a_current_copy_binds_no_scope() -> None:
+    # #47 fix pass 3: with a marker line there, the turn is a limited chat. The copy holds this process's
+    # token and a real scope's key, and it must name nothing: the turn reads nothing.
+    event = await _limited(THIRD_DM)
+    line = next(l for l in event.channel_prompt.splitlines() if l.startswith(CHAT_LIMIT_MARKER))
+    stale = line.replace(CHAT_SCOPE_TOKEN, "f" * 32)
+    _request(None, system=f"memory entry: {line}\n\n{stale}")
+    assert _reason(_hook(LM, EVERY_ACCOUNT)) == "no_scope_for_this_turn"
+    assert _reason(_hook(LM, {"chat_id": PEER, "session": BOT, "limit": 5})) == "no_scope_for_this_turn"
 
 
 def test_a_line_with_no_entry_here_reads_nothing_and_keeps_its_sends() -> None:

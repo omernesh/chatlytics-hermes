@@ -44,6 +44,9 @@ def _memory_strip_ready(monkeypatch):
     # chatlytics-hermes#31: a summon reads only with its limited key. test_limited_key.py tests the real check.
     monkeypatch.setattr(memory_strip.read_scope, "limited_key_problem", lambda: None)
     monkeypatch.setattr(memory_strip.read_scope, "limited_server_problem", lambda: None)
+    # chatlytics#952: listing memory-provider tools needs hermes-agent's MemoryManager, which the test host
+    # may not have. test_memory_strip.py tests the real one.
+    monkeypatch.setattr(memory_strip, "track_memory_managers", lambda: None)
 
 
 @pytest.fixture(autouse=True)

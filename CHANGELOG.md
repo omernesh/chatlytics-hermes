@@ -1,3 +1,70 @@
+## [Unreleased]
+
+### Changed
+
+- **The owner's memory stays only in the owner's own DM with the bot (omernesh/chatlytics.ai#952).**
+  Every other chat on the bot's own number, groups included, is answered to someone else, and
+  the agent host adds the owner's memory to every turn. Those turns' requests are now stripped
+  the way a summoned turn's are: memory fences, the MEMORY / USER PROFILE blocks and the
+  provider block, and stored text in `memory` tool results. The turn is found by its chat read
+  limit line; the owner's own DM with the bot (`allow_admin_from`, the read scope's check) has
+  none and keeps its memory. A bot with no `allow_admin_from` strips every chat.
+- **Memory-provider tool results are withheld too.** On a stripped turn (a summon, or any chat
+  but the owner's own DM) the result of every tool a memory provider adds (for example
+  `retaindb_search`, `retaindb_profile`, `brv_query`) is replaced with a fixed "withheld"
+  error. The host's own list of those tools is used (`MemoryManager.get_all_tool_names`).
+
+### Added
+
+- **Per-bot opt-in: `dispatch.owner_memory_sharing`.** When an authenticated envelope (bot
+  bearer, or a signed webhook) carries `dispatch.owner_memory_sharing` exactly `true`, that
+  chat's turns keep the owner's memory. Missing, `false` and any non-boolean value strip. The
+  field counts only in the hub's `dispatch` block, never in message text or metadata. The
+  opt-in is part of the chat scope's key, so a turn without it never names a scope with it.
+  It covers summons as well: a summon from a number on `allow_admin_from` keeps the memory when
+  its envelope carries the flag, and its context line says so. A summon from any other number
+  stays stripped. A bot with no `allow_admin_from` ignores the flag everywhere, the owner's DM
+  included. `/retry` takes the flag from the retry's own envelope, never from the remembered
+  message, so sharing turned off since then stays off.
+
+### Fail closed
+
+- A turn that must be stripped is refused before dispatch, with an ERROR naming
+  chatlytics#952, when the strip can't run on this host or the final prompt has no read limit
+  line. A line whose scope the process can't name (a restart) has no opt-in. An unsigned
+  webhook is never the owner's DM and its opt-in is not believed.
+- A process that can't list the memory-provider tools locks a stripped request down, and the
+  pre-dispatch check reports it as not ready.
+- A summon's opt-in counts only on the request's own context line: its token exactly once, no
+  chat read limit token in the prompt, and the line past the memory blocks and the prompt's
+  tail. A chat's opt-in follows the same rule. The cut is bounded by the prompt's LAST context
+  line of either kind, whatever its token, so after a restart (a synthetic turn with its old
+  pinned line) a current-token line copied into memory neither keeps the memory nor ends the
+  cut early. A copy never names the turn's read scope.
+- A memory block whose length runs past the context line, or a last context line that sits
+  inside memory, locks the request down instead of cutting part of the memory.
+- On a stripped turn the `memory` tool runs only `add`: patch, remove, and anything that can't
+  be read are refused, since their results showed whether text matched an owner entry. Every
+  memory-provider tool is refused on those turns too.
+- A memory write that would store a Chatlytics context line's marker or token is refused on every
+  turn, the owner's DM included. Such an entry locked down the owner's DM and cancelled every
+  opt-in, and a third party in a group could ask for it. Removing one still works.
+- An owner DM whose memory merely holds the chat token keeps its Lextrove reads again; only a
+  request with a context line binds the no-scope verdict.
+- An operator prompt line that starts like the prompt's tail (`Timezone:`, `Conversation
+  started:`, `Active Hermes profile:`, `# Hermes runtime environment`) in `agent.system_prompt`,
+  a personality or a `channel_overrides` system prompt locks down every non-owner turn. The
+  platform now logs one ERROR per such line when it connects, and the lockdown itself logs one
+  ERROR line naming the cause instead of a traceback.
+- On a stripped turn a successful `memory` result shows no `usage` or `entry_count`, and a
+  duplicate add reads "Entry added.", so adding text can't probe whether it is stored.
+
+### Known gap
+
+- Compaction's summary call and MoA's reference calls don't go through `llm_request`
+  middleware, so they still see the owner's memory on a stripped turn, and a compaction
+  summary can carry it into later turns. No plugin hook can close it: omernesh/chatlytics-hermes#49.
+
 ## [5.7.0] - 2026-12-03
 
 ### Fixed
