@@ -5741,29 +5741,33 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 # --- Cron support (HERMES-04) ----------------------------------------------
 
 
+def _is_unscoped(exc: BaseException) -> bool:
+    """The host's "no secret scope bound" error (default profile under multiplexing), matched by name so
+    a host that renamed the module does not turn it into a crash."""
+    return type(exc).__name__ == "UnscopedSecretError"
+
+
 def _host_secret(name: str) -> Optional[str]:
-    """A secret by name, resolved ``gateway.platforms._shared.get_scoped_secret`` (the host guide's
-    call for platform adapters, profile-scoped under multiplexing) -> ``agent.secret_scope.get_secret``
-    -> ``os.getenv``. Each step is tried on its own: a host that raises (the default profile under
-    multiplexing is built with no secret scope) or lacks a module never makes the secret vanish, so a
-    configured webhook secret cannot silently turn signature verification off. First non-empty wins;
-    nothing configured anywhere returns the (empty) environment value, as before."""
-    failed: List[str] = []
+    """A secret by name, the host's answer when it gives one.
+
+    ``gateway.platforms._shared.get_scoped_secret`` returns a value OR None; None is deliberate for a
+    secondary profile's missing key (it must never read another profile's env, which under
+    multiplexing is the default profile's), so that answer is FINAL: falling through to ``os.getenv``
+    would hand the default profile's bot token and webhook secret to a secondary profile. The host
+    already falls back to the environment for the unscoped default profile. Only an ImportError (host
+    too old) or ``UnscopedSecretError`` moves on to ``agent.secret_scope.get_secret`` and then
+    ``os.getenv``. Any other error propagates rather than quietly dropping a configured secret."""
     for module, attr in (("gateway.platforms._shared", "get_scoped_secret"), ("agent.secret_scope", "get_secret")):
         try:
             lookup = getattr(importlib.import_module(module), attr)
-            value = lookup(name)
-        except ImportError:
+        except (ImportError, AttributeError):
             continue
-        except Exception as exc:  # noqa: BLE001 - e.g. no profile bound
-            failed.append(f"{module}.{attr}: {type(exc).__name__}")
-            continue
-        if value:
-            return value
-    value = os.getenv(name)
-    if failed and not value:
-        logger.warning("chatlytics: no value for %s; host lookups failed (%s)", name, "; ".join(failed))
-    return value
+        try:
+            return lookup(name)
+        except Exception as exc:  # noqa: BLE001 - only the unscoped error is expected here
+            if not _is_unscoped(exc):
+                raise
+    return os.getenv(name)
 
 
 def _env_enablement() -> Optional[Dict[str, Any]]:

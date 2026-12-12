@@ -32,7 +32,7 @@ What the installer does, per the Hermes plugin docs:
   (`--force` skips the question), `dangerous` is blocked.
 - Consent: this plugin declares tools, hooks and Python dependencies in
   `plugin.yaml` (manifest v2: `provides_tools`, `provides_hooks`,
-  `python_dependencies`). Dependency consent still applies with `--enable`;
+  `provides_middleware`, `python_dependencies`). Dependency consent still applies with `--enable`;
   a declined or non-interactive dependency install can leave the plugin
   installed but disabled. Capability grants are never made non-interactively.
   `hermes plugins capabilities chatlytics` shows declared vs. granted.
