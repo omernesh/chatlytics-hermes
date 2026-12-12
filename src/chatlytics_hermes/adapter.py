@@ -84,7 +84,15 @@ from .diagnostics import (
     map_connect_error,
 )
 from . import inbound as _inbound_module
-from .inbound import make_health_handler, make_webhook_handler, normalize_payload
+from .inbound import (
+    ChatOrder,
+    delivery_key,
+    is_duplicate_delivery,
+    make_deduplicator,
+    make_health_handler,
+    make_webhook_handler,
+    normalize_payload,
+)
 from .stream import (
     CLOSE_SLOW_CONSUMER,
     CLOSE_SUPERSEDED,
@@ -1263,6 +1271,11 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             )
             _coalesce_ms = _DEFAULT_MEDIA_COALESCE_MS
         self.media_coalesce_s: float = max(0, min(_coalesce_ms, 10_000)) / 1000.0
+        # chatlytics-hermes#51: ONE message-id dedup for the webhook, stream and long-poll
+        # paths (a host MessageDeduplicator where available; any hand-over on reconnect is the host's).
+        self._dedup: Any = make_deduplicator()
+        # chatlytics-hermes#52: per-chat arrival order of concurrent webhook POSTs.
+        self._webhook_order: ChatOrder = ChatOrder()
         # (bot conn id, chat, sender) -> (held media event, release timer)
         self._held_media: Dict[tuple, Tuple[Any, "asyncio.Task[None]"]] = {}
 
@@ -2859,7 +2872,26 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # what the chat's other turns send on the legacy path. DO NOT REMOVE.
         if not is_summon or body["chatId"] not in self._chat_session_map:
             self.register_chat_session(body["chatId"], body["session"])
-        event = normalize_payload(body, self.platform)
+        event = normalize_payload(body, self.platform, build_source=self.build_source)
+        # chatlytics-hermes#51: the same message from the webhook, the stream and the long-poll
+        # is one turn. A /retry replay re-runs a message on purpose, so it is never a duplicate.
+        if not replay and is_duplicate_delivery(
+            self,
+            delivery_key(
+                env.get("entity_jid"),
+                env.get("message_id"),
+                env.get("trigger_source"),
+                0 if conn is None or conn.index == 0 else conn.index,
+                edited=env.get("edited"),
+                session=env.get("session_id"),
+            ),
+        ):
+            logger.info(
+                "envelope: duplicate message id %r in chat %s -- not dispatched",
+                env.get("message_id"),
+                env.get("entity_jid"),
+            )
+            return
         # #3 OWNER TAGGING step 1 — cut typed lookalike markers from the RAW
         # text NOW, before the "[<sender id>] " prefix below is added (after
         # it, a typed marker is no longer at the start of line 1 and the
@@ -3187,14 +3219,19 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         produce. ``text`` is cosmetic (the event is never dispatched to the
         agent; it only feeds harness APIs that take an event/source).
         """
-        return normalize_payload(_envelope_to_body(env, text=text), self.platform)
+        return normalize_payload(
+            _envelope_to_body(env, text=text), self.platform, build_source=self.build_source
+        )
 
     def _control_session_key(self, source: Any) -> str:
         """Hermes session key for ``source`` — same derivation as inbound.
 
-        Mirrors ``BasePlatformAdapter.handle_message`` exactly (same
-        ``build_session_key`` call, same config extras) so control actions
-        target the SAME per-chat conversation that normal messages use.
+        The key itself always comes from the host's ``build_session_key`` (never composed
+        here). The host exposes no helper that reads this adapter's two config flags for us
+        (``BasePlatformAdapter.handle_message`` and the bundled adapters all pass them
+        inline), so they are passed the same way, and
+        ``test_the_control_key_is_the_key_base_handle_message_computes`` fails CI if the
+        host's keying and this one ever differ (chatlytics-hermes#55).
         """
         extra = getattr(self.config, "extra", None) or {}
         return build_session_key(

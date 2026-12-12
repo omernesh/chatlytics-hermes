@@ -20,14 +20,18 @@ webhook is reachable).
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
 import hmac
 import logging
-from typing import Any, Callable, Dict, Optional
+import time
+from typing import Any, Callable, Dict, List, Optional
 
 from aiohttp import web
 
 from . import read_scope
+from .owner import canonical_identity as _canonical_identity
 from .memory_strip import chat_refusal, log_chat_refused, log_summon_refused, summon_refusal
 from .trigger_context import FROM_ME, with_trigger_context
 from .owner import (
@@ -124,6 +128,8 @@ def derive_chat_type(chat_id: Any, declared: Any, is_group: Any = None) -> str:
 def normalize_payload(
     body: Dict[str, Any],
     platform: Any,
+    *,
+    build_source: Optional[Callable[..., Any]] = None,
 ) -> "MessageEvent":
     """Translate a Chatlytics webhook JSON body into a ``MessageEvent``.
 
@@ -143,6 +149,9 @@ def normalize_payload(
 
     Anything else in the body is preserved on ``event.raw_message`` for
     downstream consumers.
+
+    ``build_source`` is the adapter's ``BasePlatformAdapter.build_source``
+    (chatlytics-hermes#55); without it the ``SessionSource`` is constructed directly.
     """
     if not _HERMES_AVAILABLE:
         raise RuntimeError(
@@ -167,13 +176,27 @@ def normalize_payload(
         media_urls.append(str(media_url))
         media_types.append((body.get("mediaType") or "").lower() or "unknown")
 
-    source = SessionSource(
-        platform=platform,
-        chat_id=chat_id,
-        user_id=str(sender_id) if sender_id is not None else None,
-        chat_type=derive_chat_type(chat_id, body.get("chatType"), body.get("isGroup")),
-        message_id=str(message_id) if message_id is not None else None,
-    )
+    chat_type = derive_chat_type(chat_id, body.get("chatType"), body.get("isGroup"))
+    if build_source is not None:
+        # chatlytics-hermes#55: the adapter's own helper, so a SessionSource field the
+        # host adds or renames is filled by the host, not by a hand-kept copy here.
+        # chat_name / user_name are deliberately NOT passed: the host puts them verbatim into
+        # the system prompt and the "[<user_name>] " prefix, ahead of our owner markers, and a
+        # webhook sender controls them. They stay None, as before this helper was used.
+        source = build_source(
+            chat_id=chat_id,
+            chat_type=chat_type,
+            user_id=str(sender_id) if sender_id is not None else None,
+            message_id=str(message_id) if message_id is not None else None,
+        )
+    else:  # no adapter at hand (standalone callers, tests)
+        source = SessionSource(
+            platform=platform,
+            chat_id=chat_id,
+            user_id=str(sender_id) if sender_id is not None else None,
+            chat_type=chat_type,
+            message_id=str(message_id) if message_id is not None else None,
+        )
 
     return MessageEvent(
         text=text,
@@ -216,6 +239,144 @@ def verify_hmac(
         return False
 
 
+class _FallbackDeduplicator:
+    """``MessageDeduplicator`` stand-in for a host that predates ``gateway.platforms.helpers``."""
+
+    def __init__(self, max_size: int = 2000, ttl_seconds: float = 600) -> None:
+        self._seen: Dict[str, float] = {}
+        self._max = max_size
+        self._ttl = ttl_seconds
+
+    def is_duplicate(self, msg_id: str) -> bool:
+        if not msg_id:
+            return False
+        now = time.monotonic()
+        at = self._seen.get(msg_id)
+        if at is not None:
+            if now - at < self._ttl:
+                return True
+            del self._seen[msg_id]  # expired: re-added at the end, like the host class
+        self._seen[msg_id] = now
+        if len(self._seen) > self._max:
+            cutoff = now - self._ttl
+            self._seen = {k: v for k, v in self._seen.items() if v > cutoff}
+            while len(self._seen) > self._max:
+                self._seen.pop(next(iter(self._seen)))
+        return False
+
+    def clear(self) -> None:
+        self._seen.clear()
+
+
+def make_deduplicator() -> Any:
+    """The host's ``MessageDeduplicator`` (chatlytics-hermes#51), else a local equivalent.
+
+    The official adapter guide names this class and says a host version that hands
+    ``MessageDeduplicator`` attributes over on reconnect does so for this attribute; nothing
+    here does that itself, and an older host starts empty. 10 minutes outlasts the
+    forwarder's retry schedule.
+    """
+    try:
+        from gateway.platforms.helpers import MessageDeduplicator
+
+        return MessageDeduplicator(ttl_seconds=600)
+    except Exception:  # noqa: BLE001 -- older host: same contract, no id hand-over
+        return _FallbackDeduplicator()
+
+
+def delivery_key(
+    chat_id: Any,
+    message_id: Any,
+    trigger_source: Any = None,
+    conn_index: int = 0,
+    edited: Any = False,
+    session: Any = None,
+) -> Optional[str]:
+    """Dedup key of one inbound message, or None when it must not be deduped here.
+
+    None for a message with no platform id, and for a summon (``trigger_source`` is
+    ``FROM_ME``): a summon has its own persisted ledger (``read_scope.first_delivery``,
+    which also survives a restart) and must keep exactly that behaviour. One WhatsApp
+    message can reach two bots of the same adapter, or two WhatsApp sessions in one group,
+    and each is its own turn, so the connection index and the WAHA session are part of the
+    key (a webhook is the primary bot, index 0). A retry repeats both.
+    """
+    if trigger_source == FROM_ME:
+        return None
+    if edited:
+        # An edit carries the id of the message it edits; it is a new turn, never a retry.
+        return None
+    if not (isinstance(message_id, str) and message_id and isinstance(chat_id, str) and chat_id):
+        return None
+    return f"{conn_index}|{session if isinstance(session, str) else ''}|{chat_id}|{message_id}"
+
+
+def is_duplicate_delivery(adapter: Any, key: Optional[str]) -> bool:
+    """True when ``key`` was already delivered to ``adapter`` (and records it if not)."""
+    if key is None:
+        return False
+    dedup = getattr(adapter, "_dedup", None)
+    if dedup is None:
+        return False
+    try:
+        return bool(dedup.is_duplicate(key))
+    except Exception:  # noqa: BLE001 -- dedup must never drop or break a turn
+        logger.debug("message dedup raised; treating as first delivery", exc_info=True)
+        return False
+
+
+def forget_delivery(adapter: Any, key: str) -> None:
+    """Take ``key`` back out of the dedup cache (best effort: both classes keep ``_seen``)."""
+    seen = getattr(getattr(adapter, "_dedup", None), "_seen", None)
+    if isinstance(seen, dict):
+        seen.pop(key, None)
+
+
+def _gate_key(chat_id: Any) -> Optional[str]:
+    """The ordering-gate key of a chat: one key for every spelling of the same phone chat.
+
+    ``canonical_identity`` folds ``@c.us`` / ``@s.whatsapp.net`` / ``:N`` device suffixes.
+    ``@lid`` is a different namespace and cannot be mapped to a phone here, and a group
+    JID is its own key.
+    """
+    raw = str(chat_id or "")
+    if not raw:
+        return None
+    ident = _canonical_identity(raw)
+    return f"{ident[0]}:{ident[1]}" if ident else raw
+
+
+class ChatOrder:
+    """Per-chat FIFO gate (chatlytics-hermes#52).
+
+    ``BasePlatformAdapter.handle_message`` already runs ONE turn per session key and folds
+    a message that arrives mid-turn into the pending one, so what is left to guarantee is
+    the ORDER it is called in. aiohttp serves concurrent POSTs concurrently, and the work
+    before ``handle_message`` (the summon call, read-scope) takes a different time per
+    request, so a later message could overtake an earlier one. ``asyncio.Lock`` wakes its
+    waiters first-in-first-out, and an uncontended acquire does not yield, so the order
+    in which requests reach the gate is the order they reach core. A gate is dropped when
+    nobody holds or waits for it.
+    """
+
+    def __init__(self) -> None:
+        self._gates: Dict[str, List[Any]] = {}  # chat -> [lock, holders + waiters]
+
+    @contextlib.asynccontextmanager
+    async def turn(self, chat_id: str) -> Any:
+        gate = self._gates.get(chat_id)
+        if gate is None:
+            gate = self._gates[chat_id] = [asyncio.Lock(), 0]
+        gate[1] += 1
+        try:
+            async with gate[0]:
+                yield
+        finally:
+            gate[1] -= 1
+            if gate[1] == 0 and self._gates.get(chat_id) is gate:
+                del self._gates[chat_id]
+
+
 def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
     """Return an aiohttp request handler bound to ``adapter``.
 
@@ -224,7 +385,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
     (e.g. multi-tenant runtimes).
     """
 
-    async def _handle(request: web.Request) -> web.Response:
+    async def _process(request: web.Request, state: Dict[str, Any]) -> web.Response:
         body_bytes = await request.read()
 
         # Optional HMAC verification.
@@ -252,10 +413,35 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
             )
 
         try:
-            event = normalize_payload(payload, adapter.platform)
+            event = normalize_payload(
+                payload, adapter.platform, build_source=getattr(adapter, "build_source", None)
+            )
         except ValueError as exc:
             logger.warning("Rejecting webhook: %s", exc)
             return web.json_response({"error": str(exc)}, status=400)
+
+        # chatlytics-hermes#51: a message id already delivered (a forwarder retry after a
+        # 5xx/timeout, or the same message from the stream) is acked, never a second turn.
+        # After the signature and parse checks so an unsigned post cannot poison the cache;
+        # before the summon call and the other work a duplicate must not repeat.
+        _dkey = delivery_key(
+            event.source.chat_id,
+            payload.get("messageId"),
+            payload.get("trigger_source"),
+            edited=payload.get("edited"),
+            session=payload.get("session") or payload.get("sessionName") or payload.get("waha_session"),
+        )
+        if is_duplicate_delivery(adapter, _dkey):
+            logger.info(
+                "webhook: duplicate message id %r in chat %s -- acked without a turn",
+                payload.get("messageId"),
+                event.source.chat_id,
+            )
+            return web.json_response({"status": "accepted"}, status=200)
+        # The id is now recorded. If this request dies before handle_message is called (an
+        # exception, or the client hanging up), _handle forgets it, so the forwarder's retry
+        # of a message that never became a turn is not swallowed.
+        state["key"] = _dkey
 
         # P-19 fix (carried forward): thread the WAHA `session` from the
         # inbound webhook to the outbound /api/v1/send. The Chatlytics
@@ -419,6 +605,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
             sender_authenticated=bool(secret),
             pinned=_owner_pinned,
         )
+        state["dispatched"] = True
         try:
             await adapter.handle_message(event)
         except Exception:  # noqa: BLE001 -- never let dispatch errors crash the server
@@ -436,6 +623,40 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
             logger.exception("handle_message raised; webhook still acked")
 
         return web.json_response({"status": "accepted"}, status=200)
+
+    async def _handle(request: web.Request) -> web.Response:
+        """Serve one POST, in arrival order within its chat (chatlytics-hermes#52).
+
+        Peeks the chat id of a request that passes the signature check (a forged one
+        never queues behind a real chat), then runs the whole of ``_process`` inside that
+        chat's gate. ``request.read()`` is cached by aiohttp, so ``_process`` re-reads
+        the same body.
+        """
+        chat_id = None
+        try:
+            body_bytes = await request.read()
+            secret = getattr(adapter, "webhook_secret", None)
+            if not secret or verify_hmac(
+                secret, body_bytes, request.headers.get("X-Chatlytics-Signature")
+            ):
+                peeked = await request.json()
+                if isinstance(peeked, dict):
+                    chat_id = _gate_key(peeked.get("chatId"))
+        except Exception:  # noqa: BLE001 -- _process owns every error response
+            chat_id = None
+        state: Dict[str, Any] = {}
+        try:
+            if chat_id is None:
+                return await _process(request, state)
+            order = getattr(adapter, "_webhook_order", None)
+            if order is None:
+                order = adapter._webhook_order = ChatOrder()
+            async with order.turn(chat_id):
+                return await _process(request, state)
+        except BaseException:
+            if state.get("key") and not state.get("dispatched"):
+                forget_delivery(adapter, state["key"])
+            raise
 
     return _handle
 

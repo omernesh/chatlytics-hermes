@@ -9,6 +9,7 @@ folds in a text-only envelope from the same sender, chat and bot connection.
 from __future__ import annotations
 
 import asyncio
+import itertools
 from typing import Any, Dict, List
 
 from chatlytics_hermes.adapter import ChatlyticsAdapter, _BotConn
@@ -44,6 +45,9 @@ def _record(adapter: ChatlyticsAdapter) -> List[Any]:
     return events
 
 
+_media_ids = itertools.count(1)
+
+
 def _env(text: str, sender: str = OWNER, chat: str = GROUP, media: bool = False) -> Dict[str, Any]:
     env: Dict[str, Any] = {
         "bot_token": BOT_TOKEN,
@@ -56,7 +60,7 @@ def _env(text: str, sender: str = OWNER, chat: str = GROUP, media: bool = False)
         "ts": 1791283983000,
     }
     if media:
-        env.update(has_media=True, media_type="video", message_id="AC61")
+        env.update(has_media=True, media_type="video", message_id=f"AC{next(_media_ids)}")
     return env
 
 
