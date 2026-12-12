@@ -2883,6 +2883,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 env.get("trigger_source"),
                 0 if conn is None or conn.index == 0 else conn.index,
                 edited=env.get("edited"),
+                session=env.get("session_id"),
             ),
         ):
             logger.info(

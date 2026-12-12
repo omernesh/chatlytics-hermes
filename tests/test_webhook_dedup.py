@@ -111,7 +111,7 @@ async def test_a_webhook_message_and_its_stream_redelivery_are_one_turn(mock_hea
     events = _record(adapter)
     await adapter.connect()
     try:
-        assert (await _post(adapter, _msg("hi there", "WAMID-9"))).status_code == 200
+        assert (await _post(adapter, {**_msg("hi there", "WAMID-9"), "session": BOT_SESSION})).status_code == 200
         await adapter._dispatch_envelope(
             {
                 "session_id": BOT_SESSION,
@@ -186,5 +186,21 @@ async def test_an_edited_envelope_is_still_a_turn(mock_health) -> None:
         await adapter._dispatch_envelope(_env("meet at 5", "WAMID-F"))
         await adapter._dispatch_envelope(_env("meet at 6", "WAMID-F", edited=True))
         assert len(events) == 2
+    finally:
+        await adapter.disconnect()
+
+
+async def test_one_group_message_seen_by_two_sessions_is_two_turns_a_retry_is_one(mock_health) -> None:
+    adapter = _adapter()
+    events = _record(adapter)
+    await adapter.connect()
+    try:
+        for session in ("sess-a", "sess-b", "sess-a"):
+            assert (await _post(adapter, {**_msg("hello", "WAMID-S"), "session": session})).status_code == 200
+        assert len(events) == 2
+        await adapter._dispatch_envelope(_env("hello", "WAMID-T", session="sess-a"))
+        await adapter._dispatch_envelope(_env("hello", "WAMID-T", session="sess-b"))
+        await adapter._dispatch_envelope(_env("hello", "WAMID-T", session="sess-a"))
+        assert len(events) == 4
     finally:
         await adapter.disconnect()

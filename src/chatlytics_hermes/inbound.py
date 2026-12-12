@@ -286,14 +286,16 @@ def delivery_key(
     trigger_source: Any = None,
     conn_index: int = 0,
     edited: Any = False,
+    session: Any = None,
 ) -> Optional[str]:
     """Dedup key of one inbound message, or None when it must not be deduped here.
 
     None for a message with no platform id, and for a summon (``trigger_source`` is
     ``FROM_ME``): a summon has its own persisted ledger (``read_scope.first_delivery``,
     which also survives a restart) and must keep exactly that behaviour. One WhatsApp
-    message can reach two bots of the same adapter, and each is its own turn, so the
-    connection index is part of the key (a webhook is the primary bot, index 0).
+    message can reach two bots of the same adapter, or two WhatsApp sessions in one group,
+    and each is its own turn, so the connection index and the WAHA session are part of the
+    key (a webhook is the primary bot, index 0). A retry repeats both.
     """
     if trigger_source == FROM_ME:
         return None
@@ -302,7 +304,7 @@ def delivery_key(
         return None
     if not (isinstance(message_id, str) and message_id and isinstance(chat_id, str) and chat_id):
         return None
-    return f"{conn_index}|{chat_id}|{message_id}"
+    return f"{conn_index}|{session if isinstance(session, str) else ''}|{chat_id}|{message_id}"
 
 
 def is_duplicate_delivery(adapter: Any, key: Optional[str]) -> bool:
@@ -404,6 +406,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
                 payload.get("messageId"),
                 payload.get("trigger_source"),
                 edited=payload.get("edited"),
+                session=payload.get("session") or payload.get("sessionName") or payload.get("waha_session"),
             ),
         ):
             logger.info(
