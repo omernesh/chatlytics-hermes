@@ -1,6 +1,6 @@
 # Installing chatlytics-hermes
 
-> Applies to plugin **v4.5.8**. Requires `hermes-agent>=0.14,<1.0`
+> Applies to plugin **v5.7.0**. Requires `hermes-agent>=0.14,<1.0`
 > (verified through 0.16.x) and Python 3.10+.
 
 There are two install channels. **Use the directory plugin** unless you have
@@ -14,16 +14,40 @@ a specific reason not to:
 ## 1. Directory-plugin install (recommended)
 
 ```bash
-hermes plugins install omernesh/chatlytics-hermes   # clones the repo root → $HERMES_HOME/plugins/chatlytics/
+hermes plugins install omernesh/chatlytics-hermes   # clones the repo → $HERMES_HOME/plugins/chatlytics/
 hermes plugins enable chatlytics
 ```
 
-Equivalent manual install:
+General plugins are **disabled by default**: install finds and fetches the
+plugin, but nothing loads until its name is in `plugins.enabled` (`hermes
+plugins enable` adds it; `hermes plugins install ... --enable` requests it in
+one step, `--no-enable` installs and leaves it off without asking).
+
+What the installer does, per the Hermes plugin docs:
+
+- An explicit `owner/repo` install bypasses the Hermes plugin catalog, so it
+  is flagged **unreviewed**. A catalog entry is not a code audit either.
+- A static security scan runs on every install and update, before the plugin
+  is activated: `safe` installs, `caution` asks `Install anyway? [y/N]`
+  (`--force` skips the question), `dangerous` is blocked.
+- Consent: this plugin declares tools, hooks and Python dependencies in
+  `plugin.yaml` (manifest v2: `provides_tools`, `provides_hooks`,
+  `python_dependencies`). Dependency consent still applies with `--enable`;
+  a declined or non-interactive dependency install can leave the plugin
+  installed but disabled. Capability grants are never made non-interactively.
+  `hermes plugins capabilities chatlytics` shows declared vs. granted.
+- `requires_hermes: ">=0.14"` is checked at install time.
+
+### Pinning a commit (`--ref`)
 
 ```bash
-git clone https://github.com/omernesh/chatlytics-hermes ~/.hermes/plugins/chatlytics
-hermes plugins enable chatlytics
+hermes plugins install omernesh/chatlytics-hermes --ref <40-char-commit-sha>
 ```
+
+The ref must be a full 40-character commit SHA (tags, branches and short SHAs
+are rejected). A pinned plugin is **not moved by `hermes plugins update`**; to
+re-pin: `hermes plugins install omernesh/chatlytics-hermes --force --ref
+<new-sha>`.
 
 How it works: the repo root carries an `__init__.py` shim that Hermes imports
 as `hermes_plugins.chatlytics`. The shim prepends the bundled `src/` to
@@ -95,15 +119,28 @@ plugin-dir, config (token present), hermes-agent floor, `GET /health`,
 ## 4. Updating the plugin
 
 ```bash
-cd ~/.hermes/plugins/chatlytics
-git pull --ff-only
-find . -name __pycache__ -type d -exec rm -rf {} +   # clear stale bytecode
-# restart the gateway for the profile(s) using this plugins dir
+hermes plugins check-updates              # read-only: reports what is behind, changes nothing
+hermes plugins update chatlytics          # pull latest; local edits are autostashed and re-applied
+hermes plugins update                     # list every updatable plugin, then "Update all N? [Y/n]"
+hermes plugins update --yes               # skip the question (scripts, cron; required without a TTY)
 ```
 
-Always clear `__pycache__` after a pull — Python may otherwise serve stale
-bytecode for moved/renamed modules. Then restart the gateway and re-run the
-doctor.
+- The same security scan runs again on update. A caution verdict on a Git
+  update asks `Update anyway? [y/N]`; `hermes plugins update chatlytics
+  --force` accepts it without asking. A dangerous verdict disables the plugin
+  until you review the findings and re-enable it.
+- If an update adds capabilities, they stay off until you consent. With
+  `--yes` (no terminal) consent prompts fail closed: new capabilities stay
+  ungranted.
+- A plugin installed with `--ref` is pinned and `update` will not move it.
+- The gateway also checks on a schedule (`plugins.auto_update_check_hours`,
+  default 24; `0` disables) and, only if you set `plugins.auto_apply: true`,
+  applies Git pulls itself; unattended updates never accept new capabilities.
+- Restart the gateway for the profile(s) using this plugins dir, then re-run
+  the doctor.
+
+The Hermes docs do not describe pulling inside the plugin directory by hand or
+clearing bytecode as an update path, so this guide does not either. Use the commands above.
 
 ## 5. pip install (fallback — does NOT survive hermes updates)
 

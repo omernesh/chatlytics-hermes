@@ -6231,7 +6231,8 @@ def _register_impl(ctx: Any) -> None:
         # token check is enforced at connect() time (see _auth_token guard).
         required_env=[],
         install_hint=(
-            "pip install -e git+https://github.com/omernesh/chatlytics-hermes.git"
+            "hermes plugins install omernesh/chatlytics-hermes, then "
+            "hermes plugins enable chatlytics"
         ),
         emoji="\U0001f4ac",  # speech bubble -- escape form keeps source ASCII-safe
         platform_hint=(

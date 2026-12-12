@@ -48,8 +48,8 @@ Plugin **< 4.5.2** on hermes-agent 0.16+. The real
 `hermes_cli.plugins.PluginContext` exposes neither `get_platform` nor a
 `platforms` mapping — the only accessors older tool wrappers probed — so
 every `chatlytics_*` tool failed even while the longpoll loop was alive.
-**Fix:** update to >= 4.5.2 (`git pull --ff-only` in the plugin dir, clear
-`__pycache__`, restart the gateway). v4.5.2 adds a module-level
+**Fix:** update to >= 4.5.2 (`hermes plugins update chatlytics`, then restart the
+gateway). v4.5.2 adds a module-level
 `_LIVE_ADAPTERS` registry that `connect()` populates and the tool wrapper
 falls back to.
 
@@ -93,8 +93,8 @@ dragged a production 0.15.1 down to 0.14.0. Since v4.8.1 the package no longer d
 
 Two known causes:
 
-1. **`__pycache__`** — clear it after every `git pull` in the plugin dir,
-   then restart the gateway.
+1. **The gateway was not restarted** after `hermes plugins update`: restart it
+   for every profile using this plugins dir.
 2. **A backup copy inside `plugins/`** — hermes shadow-loads ANY importable
    directory under `~/.hermes/plugins/` (and per-profile `plugins/` dirs).
    A `chatlytics.bak/` next to the real plugin gets loaded alongside it and

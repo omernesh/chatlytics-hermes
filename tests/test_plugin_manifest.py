@@ -65,3 +65,12 @@ def test_requires_env_lists_names_only():
     for entry in MANIFEST["requires_env"] + MANIFEST["optional_env"]:
         assert "value" not in entry and "default" not in entry
 
+
+
+def test_install_docs_banner_and_hint_match_the_real_version_and_flow():
+    banner = re.search(r"Applies to plugin \*\*v([\d.]+)\*\*", (ROOT / "docs" / "install.md").read_text("utf-8"))
+    assert banner and banner.group(1) == __version__
+    for doc in ("docs/install.md", "README.md"):
+        text = (ROOT / doc).read_text("utf-8")
+        assert "hermes plugins update" in text and "check-updates" in text and "--ref" in text
+    assert "git pull" not in (ROOT / "docs" / "install.md").read_text("utf-8").split("## 5.")[0]
