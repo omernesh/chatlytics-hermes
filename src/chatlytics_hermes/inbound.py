@@ -20,6 +20,8 @@ webhook is reachable).
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
 import hmac
 import logging
@@ -313,6 +315,37 @@ def is_duplicate_delivery(adapter: Any, key: Optional[str]) -> bool:
         return False
 
 
+class ChatOrder:
+    """Per-chat FIFO gate (chatlytics-hermes#52).
+
+    ``BasePlatformAdapter.handle_message`` already runs ONE turn per session key and folds
+    a message that arrives mid-turn into the pending one, so what is left to guarantee is
+    the ORDER it is called in. aiohttp serves concurrent POSTs concurrently, and the work
+    before ``handle_message`` (the summon call, read-scope) takes a different time per
+    request, so a later message could overtake an earlier one. ``asyncio.Lock`` wakes its
+    waiters first-in-first-out, and an uncontended acquire does not yield, so the order
+    in which requests reach the gate is the order they reach core. A gate is dropped when
+    nobody holds or waits for it.
+    """
+
+    def __init__(self) -> None:
+        self._gates: Dict[str, List[Any]] = {}  # chat -> [lock, holders + waiters]
+
+    @contextlib.asynccontextmanager
+    async def turn(self, chat_id: str) -> Any:
+        gate = self._gates.get(chat_id)
+        if gate is None:
+            gate = self._gates[chat_id] = [asyncio.Lock(), 0]
+        gate[1] += 1
+        try:
+            async with gate[0]:
+                yield
+        finally:
+            gate[1] -= 1
+            if gate[1] == 0 and self._gates.get(chat_id) is gate:
+                del self._gates[chat_id]
+
+
 def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
     """Return an aiohttp request handler bound to ``adapter``.
 
@@ -321,7 +354,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
     (e.g. multi-tenant runtimes).
     """
 
-    async def _handle(request: web.Request) -> web.Response:
+    async def _process(request: web.Request) -> web.Response:
         body_bytes = await request.read()
 
         # Optional HMAC verification.
@@ -550,6 +583,34 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
             logger.exception("handle_message raised; webhook still acked")
 
         return web.json_response({"status": "accepted"}, status=200)
+
+    async def _handle(request: web.Request) -> web.Response:
+        """Serve one POST, in arrival order within its chat (chatlytics-hermes#52).
+
+        Peeks the chat id of a request that passes the signature check (a forged one
+        never queues behind a real chat), then runs the whole of ``_process`` inside that
+        chat's gate. ``request.read()`` is cached by aiohttp, so ``_process`` re-reads
+        the same body.
+        """
+        chat_id = None
+        try:
+            body_bytes = await request.read()
+            secret = getattr(adapter, "webhook_secret", None)
+            if not secret or verify_hmac(
+                secret, body_bytes, request.headers.get("X-Chatlytics-Signature")
+            ):
+                peeked = await request.json()
+                if isinstance(peeked, dict):
+                    chat_id = str(peeked.get("chatId") or "") or None
+        except Exception:  # noqa: BLE001 -- _process owns every error response
+            chat_id = None
+        if chat_id is None:
+            return await _process(request)
+        order = getattr(adapter, "_webhook_order", None)
+        if order is None:
+            order = adapter._webhook_order = ChatOrder()
+        async with order.turn(chat_id):
+            return await _process(request)
 
     return _handle
 

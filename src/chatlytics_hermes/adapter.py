@@ -85,6 +85,7 @@ from .diagnostics import (
 )
 from . import inbound as _inbound_module
 from .inbound import (
+    ChatOrder,
     delivery_key,
     is_duplicate_delivery,
     make_deduplicator,
@@ -1273,6 +1274,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # chatlytics-hermes#51: ONE message-id dedup for the webhook, stream and long-poll
         # paths (a MessageDeduplicator, so the gateway carries it over a reconnect).
         self._dedup: Any = make_deduplicator()
+        # chatlytics-hermes#52: per-chat arrival order of concurrent webhook POSTs.
+        self._webhook_order: ChatOrder = ChatOrder()
         # (bot conn id, chat, sender) -> (held media event, release timer)
         self._held_media: Dict[tuple, Tuple[Any, "asyncio.Task[None]"]] = {}
 
