@@ -233,3 +233,18 @@ async def test_a_crash_before_dispatch_does_not_swallow_the_forwarders_retry(
         assert len(events) == 1  # and now it IS a duplicate
     finally:
         await adapter.disconnect()
+
+
+async def test_the_fallback_deduplicator_matches_the_host_class() -> None:
+    from gateway.platforms.helpers import MessageDeduplicator
+    from chatlytics_hermes.inbound import _FallbackDeduplicator
+
+    for make in (lambda: MessageDeduplicator(max_size=3, ttl_seconds=0.05), lambda: _FallbackDeduplicator(max_size=3, ttl_seconds=0.05)):
+        d = make()
+        assert [d.is_duplicate("a"), d.is_duplicate("a"), d.is_duplicate("")] == [False, True, False]
+        await asyncio.sleep(0.08)
+        assert d.is_duplicate("a") is False  # expired, counted as new again
+        assert d.is_duplicate("a") is True
+        for k in "bcde":
+            d.is_duplicate(k)
+        assert len(d._seen) <= 3

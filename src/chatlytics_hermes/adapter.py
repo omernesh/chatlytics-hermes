@@ -1272,7 +1272,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             _coalesce_ms = _DEFAULT_MEDIA_COALESCE_MS
         self.media_coalesce_s: float = max(0, min(_coalesce_ms, 10_000)) / 1000.0
         # chatlytics-hermes#51: ONE message-id dedup for the webhook, stream and long-poll
-        # paths (a MessageDeduplicator, so the gateway carries it over a reconnect).
+        # paths (a host MessageDeduplicator where available; any hand-over on reconnect is the host's).
         self._dedup: Any = make_deduplicator()
         # chatlytics-hermes#52: per-chat arrival order of concurrent webhook POSTs.
         self._webhook_order: ChatOrder = ChatOrder()

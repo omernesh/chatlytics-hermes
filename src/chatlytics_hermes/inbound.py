@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Optional
 from aiohttp import web
 
 from . import read_scope
+from .owner import canonical_identity as _canonical_identity
 from .memory_strip import chat_refusal, log_chat_refused, log_summon_refused, summon_refusal
 from .trigger_context import FROM_ME, with_trigger_context
 from .owner import (
@@ -251,8 +252,10 @@ class _FallbackDeduplicator:
             return False
         now = time.monotonic()
         at = self._seen.get(msg_id)
-        if at is not None and now - at < self._ttl:
-            return True
+        if at is not None:
+            if now - at < self._ttl:
+                return True
+            del self._seen[msg_id]  # expired: re-added at the end, like the host class
         self._seen[msg_id] = now
         if len(self._seen) > self._max:
             cutoff = now - self._ttl
@@ -268,9 +271,10 @@ class _FallbackDeduplicator:
 def make_deduplicator() -> Any:
     """The host's ``MessageDeduplicator`` (chatlytics-hermes#51), else a local equivalent.
 
-    The gateway copies the live ids of every ``MessageDeduplicator`` attribute of an
-    adapter to the one that replaces it on reconnect, so the host class is preferred.
-    10 minutes outlasts the forwarder's retry schedule.
+    The official adapter guide names this class and says a host version that hands
+    ``MessageDeduplicator`` attributes over on reconnect does so for this attribute; nothing
+    here does that itself, and an older host starts empty. 10 minutes outlasts the
+    forwarder's retry schedule.
     """
     try:
         from gateway.platforms.helpers import MessageDeduplicator
@@ -326,6 +330,20 @@ def forget_delivery(adapter: Any, key: str) -> None:
     seen = getattr(getattr(adapter, "_dedup", None), "_seen", None)
     if isinstance(seen, dict):
         seen.pop(key, None)
+
+
+def _gate_key(chat_id: Any) -> Optional[str]:
+    """The ordering-gate key of a chat: one key for every spelling of the same phone chat.
+
+    ``canonical_identity`` folds ``@c.us`` / ``@s.whatsapp.net`` / ``:N`` device suffixes.
+    ``@lid`` is a different namespace and cannot be mapped to a phone here, and a group
+    JID is its own key.
+    """
+    raw = str(chat_id or "")
+    if not raw:
+        return None
+    ident = _canonical_identity(raw)
+    return f"{ident[0]}:{ident[1]}" if ident else raw
 
 
 class ChatOrder:
@@ -623,7 +641,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
             ):
                 peeked = await request.json()
                 if isinstance(peeked, dict):
-                    chat_id = str(peeked.get("chatId") or "") or None
+                    chat_id = _gate_key(peeked.get("chatId"))
         except Exception:  # noqa: BLE001 -- _process owns every error response
             chat_id = None
         state: Dict[str, Any] = {}

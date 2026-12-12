@@ -140,3 +140,22 @@ async def test_the_per_chat_ordering_state_is_released(mock_health) -> None:
         await adapter.disconnect()
 
 
+async def test_the_gate_key_ignores_the_phone_jid_spelling(mock_health) -> None:
+    adapter = _adapter()
+    entered: List[str] = []
+
+    async def _rec(event: Any) -> None:
+        if event.text == "one":
+            await asyncio.sleep(0.3)
+        entered.append(event.text)
+
+    adapter.handle_message = _rec  # type: ignore[assignment]
+    await adapter.connect()
+    try:
+        first = asyncio.create_task(_post(adapter, _msg("one", "a1", "972544329000@c.us")))
+        await asyncio.sleep(0.08)
+        second = asyncio.create_task(_post(adapter, _msg("two", "a2", "972544329000:7@s.whatsapp.net")))
+        await asyncio.gather(first, second)
+        assert entered == ["one", "two"]
+    finally:
+        await adapter.disconnect()
