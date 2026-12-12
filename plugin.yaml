@@ -44,12 +44,15 @@ provides_tools:
   - chatlytics_access
   - chatlytics_gates
 
-# Hooks register() registers through ctx.register_hook (read_scope.py). The llm_request
-# MIDDLEWARE (memory_strip.py, ctx.register_middleware) is not listed: the Hermes docs name no
-# manifest key for middleware.
+# Hooks register() registers through ctx.register_hook (read_scope.py).
 provides_hooks:
   - pre_tool_call
   - transform_tool_result
+
+# Middleware register() registers through ctx.register_middleware (memory_strip.py). The validator
+# (`hermes plugins validate`) fails on an undeclared one.
+provides_middleware:
+  - llm_request
 
 # Mirrors pyproject.toml. Lower bounds only on purpose (#4): an upper cap can make the resolver
 # downgrade a package the host already has.

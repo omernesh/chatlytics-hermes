@@ -5742,19 +5742,28 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
 
 def _host_secret(name: str) -> Optional[str]:
-    """A secret by name through the host's ``agent.secret_scope.get_secret`` (the documented way for a
-    plugin to read ``requires_env`` secrets: profile-scoped under multiplexing). A host without that
-    module (older than the docs' API) falls back to ``os.getenv``. A host that has it but cannot resolve
-    the name for this profile yields None, with a warning, rather than another profile's value."""
-    try:
-        from agent.secret_scope import get_secret
-    except ImportError:
-        return os.getenv(name)
-    try:
-        return get_secret(name)
-    except Exception as exc:  # noqa: BLE001 - e.g. no profile bound under a multiplexer
-        logger.warning("chatlytics: host get_secret(%s) failed (%s: %s); treating it as unset", name, type(exc).__name__, exc)
-        return None
+    """A secret by name, resolved ``gateway.platforms._shared.get_scoped_secret`` (the host guide's
+    call for platform adapters, profile-scoped under multiplexing) -> ``agent.secret_scope.get_secret``
+    -> ``os.getenv``. Each step is tried on its own: a host that raises (the default profile under
+    multiplexing is built with no secret scope) or lacks a module never makes the secret vanish, so a
+    configured webhook secret cannot silently turn signature verification off. First non-empty wins;
+    nothing configured anywhere returns the (empty) environment value, as before."""
+    failed: List[str] = []
+    for module, attr in (("gateway.platforms._shared", "get_scoped_secret"), ("agent.secret_scope", "get_secret")):
+        try:
+            lookup = getattr(importlib.import_module(module), attr)
+            value = lookup(name)
+        except ImportError:
+            continue
+        except Exception as exc:  # noqa: BLE001 - e.g. no profile bound
+            failed.append(f"{module}.{attr}: {type(exc).__name__}")
+            continue
+        if value:
+            return value
+    value = os.getenv(name)
+    if failed and not value:
+        logger.warning("chatlytics: no value for %s; host lookups failed (%s)", name, "; ".join(failed))
+    return value
 
 
 def _env_enablement() -> Optional[Dict[str, Any]]:

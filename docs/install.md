@@ -36,6 +36,10 @@ What the installer does, per the Hermes plugin docs:
   a declined or non-interactive dependency install can leave the plugin
   installed but disabled. Capability grants are never made non-interactively.
   `hermes plugins capabilities chatlytics` shows declared vs. granted.
+- Non-interactive installs (provisioning scripts): pass `--yes-deps` to consent to the Python
+  dependencies up front, otherwise they are declined and the plugin stays disabled. (The Hermes
+  plugin user-guide pages do not describe `--yes-deps`; check `hermes plugins install --help` on
+  your host.)
 - `requires_hermes: ">=0.14"` is checked at install time.
 
 ### Pinning a commit (`--ref`)

@@ -47,6 +47,21 @@ def test_provides_hooks_is_exactly_the_registered_hooks():
     assert sorted(MANIFEST["provides_hooks"]) == sorted(ctx.hooks)
 
 
+def test_provides_middleware_is_exactly_the_registered_middleware():
+    from chatlytics_hermes import memory_strip
+
+    class Ctx:
+        def __init__(self):
+            self.middleware = []
+
+        def register_middleware(self, name, _callback):
+            self.middleware.append(name)
+
+    ctx = Ctx()
+    memory_strip.register_strip(ctx)
+    assert sorted(MANIFEST["provides_middleware"]) == sorted(ctx.middleware)
+
+
 def test_version_matches_the_package():
     assert str(MANIFEST["version"]) == __version__
 
@@ -67,10 +82,21 @@ def test_requires_env_lists_names_only():
 
 
 
-def test_install_docs_banner_and_hint_match_the_real_version_and_flow():
-    banner = re.search(r"Applies to plugin \*\*v([\d.]+)\*\*", (ROOT / "docs" / "install.md").read_text("utf-8"))
-    assert banner and banner.group(1) == __version__
+def test_doc_banners_match_the_real_version():
+    for path in sorted((ROOT / "docs").glob("*.md")):
+        banner = re.search(r"Applies to plugin \*\*v([\d.]+)\*\*", path.read_text("utf-8"))
+        if path.name == "install.md":
+            assert banner, path.name
+        if banner:
+            assert banner.group(1) == __version__, path.name
+
+
+def test_install_docs_follow_the_official_flow():
     for doc in ("docs/install.md", "README.md"):
         text = (ROOT / doc).read_text("utf-8")
         assert "hermes plugins update" in text and "check-updates" in text and "--ref" in text
-    assert "git pull" not in (ROOT / "docs" / "install.md").read_text("utf-8").split("## 5.")[0]
+    install = (ROOT / "docs" / "install.md").read_text("utf-8")
+    assert "git pull" not in install.split("## 5.")[0]
+    assert "--yes-deps" in install
+    # --yes only applies to a nameless `update` (host plugins_cmd.py), so no "update <name> --yes"
+    assert not re.search(r"update chatlytics\s+--yes|update chatlytics.*add --yes", (ROOT / "README.md").read_text("utf-8"))

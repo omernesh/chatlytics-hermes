@@ -84,7 +84,8 @@ Update:
 
 ```bash
 hermes plugins check-updates          # read-only
-hermes plugins update chatlytics      # add --yes when there is no terminal
+hermes plugins update chatlytics
+hermes plugins update --yes          # no terminal (scripts, cron): --yes applies to the nameless update
 ```
 
 Then set your bot token and restart the gateway:

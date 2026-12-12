@@ -1,6 +1,6 @@
 # Owner-DM approvals & clarify questions (v4.5.0)
 
-> Applies to plugin **v4.5.3**. Server counterpart: chatlytics v5.4 P8
+> Applies to plugin **v5.7.0**. Server counterpart: chatlytics v5.4 P8
 > (`POST /api/v1/bot/questions` + `question_resolved` control envelopes).
 
 Dangerous-command approvals and agent clarify questions are routed to the

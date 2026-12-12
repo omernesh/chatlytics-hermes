@@ -1,6 +1,6 @@
 # Troubleshooting
 
-> Applies to plugin **v4.5.8**.
+> Applies to plugin **v5.7.0**.
 
 ## First move: run the doctor
 
