@@ -281,7 +281,11 @@ def make_deduplicator() -> Any:
 
 
 def delivery_key(
-    chat_id: Any, message_id: Any, trigger_source: Any = None, conn_index: int = 0
+    chat_id: Any,
+    message_id: Any,
+    trigger_source: Any = None,
+    conn_index: int = 0,
+    edited: Any = False,
 ) -> Optional[str]:
     """Dedup key of one inbound message, or None when it must not be deduped here.
 
@@ -292,6 +296,9 @@ def delivery_key(
     connection index is part of the key (a webhook is the primary bot, index 0).
     """
     if trigger_source == FROM_ME:
+        return None
+    if edited:
+        # An edit carries the id of the message it edits; it is a new turn, never a retry.
         return None
     if not (isinstance(message_id, str) and message_id and isinstance(chat_id, str) and chat_id):
         return None
@@ -392,7 +399,12 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
         # before the summon call and the other work a duplicate must not repeat.
         if is_duplicate_delivery(
             adapter,
-            delivery_key(event.source.chat_id, payload.get("messageId"), payload.get("trigger_source")),
+            delivery_key(
+                event.source.chat_id,
+                payload.get("messageId"),
+                payload.get("trigger_source"),
+                edited=payload.get("edited"),
+            ),
         ):
             logger.info(
                 "webhook: duplicate message id %r in chat %s -- acked without a turn",

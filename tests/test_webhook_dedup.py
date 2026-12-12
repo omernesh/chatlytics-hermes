@@ -3,6 +3,7 @@ which transport (forwarder retry, stream redelivery, webhook + stream) it arrive
 
 from __future__ import annotations
 
+import asyncio
 import json as _json
 from typing import Any, Dict, List
 
@@ -146,3 +147,44 @@ async def test_a_retry_last_replay_is_not_deduped(mock_health) -> None:
         await adapter.disconnect()
 
 
+
+
+# --- review fixes: edits, sessions, crash before dispatch ------------------
+
+
+def _env(text: str, mid: str, session: str = BOT_SESSION, **more: Any) -> Dict[str, Any]:
+    return {
+        "session_id": session,
+        "chat_type": "group",
+        "entity_jid": CHAT,
+        "sender_jid": "user-1",
+        "text": text,
+        "message_id": mid,
+        **more,
+    }
+
+
+async def test_an_edit_keeps_the_message_id_and_is_still_a_turn(mock_health) -> None:
+    adapter = _adapter()
+    events = _record(adapter)
+    await adapter.connect()
+    try:
+        await _post(adapter, _msg("meet at 5", "WAMID-E"))
+        await _post(adapter, {**_msg("meet at 6", "WAMID-E"), "edited": True})
+        assert [e.text for e in events] == ["meet at 5", "meet at 6"]
+        await _post(adapter, _msg("meet at 5", "WAMID-E"))  # a retry of the original
+        assert len(events) == 2
+    finally:
+        await adapter.disconnect()
+
+
+async def test_an_edited_envelope_is_still_a_turn(mock_health) -> None:
+    adapter = _adapter()
+    events = _record(adapter)
+    await adapter.connect()
+    try:
+        await adapter._dispatch_envelope(_env("meet at 5", "WAMID-F"))
+        await adapter._dispatch_envelope(_env("meet at 6", "WAMID-F", edited=True))
+        assert len(events) == 2
+    finally:
+        await adapter.disconnect()
