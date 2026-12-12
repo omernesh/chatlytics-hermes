@@ -124,10 +124,6 @@ def derive_chat_type(chat_id: Any, declared: Any, is_group: Any = None) -> str:
     return d if d else "dm"
 
 
-def _opt_str(value: Any) -> Optional[str]:
-    return value if isinstance(value, str) and value.strip() else None
-
-
 def normalize_payload(
     body: Dict[str, Any],
     platform: Any,
@@ -183,12 +179,13 @@ def normalize_payload(
     if build_source is not None:
         # chatlytics-hermes#55: the adapter's own helper, so a SessionSource field the
         # host adds or renames is filled by the host, not by a hand-kept copy here.
+        # chat_name / user_name are deliberately NOT passed: the host puts them verbatim into
+        # the system prompt and the "[<user_name>] " prefix, ahead of our owner markers, and a
+        # webhook sender controls them. They stay None, as before this helper was used.
         source = build_source(
             chat_id=chat_id,
-            chat_name=_opt_str(body.get("chatName")),
             chat_type=chat_type,
             user_id=str(sender_id) if sender_id is not None else None,
-            user_name=_opt_str(body.get("senderName")),
             message_id=str(message_id) if message_id is not None else None,
         )
     else:  # no adapter at hand (standalone callers, tests)
