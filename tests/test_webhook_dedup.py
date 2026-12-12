@@ -1,0 +1,148 @@
+"""chatlytics-hermes #51: one platform message id is ONE agent turn, however many times or by
+which transport (forwarder retry, stream redelivery, webhook + stream) it arrives."""
+
+from __future__ import annotations
+
+import json as _json
+from typing import Any, Dict, List
+
+import httpx
+import pytest
+import respx
+from aiohttp.test_utils import unused_port
+
+from chatlytics_hermes.adapter import ChatlyticsAdapter
+from tests._fixtures import FakePlatformConfig
+
+pytestmark = pytest.mark.asyncio
+
+BASE_URL = "https://gateway.test.chatlytics.ai"
+CHAT = "120363100000000000@g.us"
+OTHER_CHAT = "120363199999999999@g.us"
+BOT_SESSION = "3cf11776_sammie"
+
+
+def _adapter(**extra: Any) -> ChatlyticsAdapter:
+    cfg: Dict[str, Any] = {
+        "base_url": BASE_URL,
+        "api_key": "test-api-key",
+        "webhook_host": "127.0.0.1",
+        "webhook_port": unused_port(),
+        "webhook_path": "/webhook",
+    }
+    cfg.update(extra)
+    return ChatlyticsAdapter(FakePlatformConfig(extra=cfg))
+
+
+@pytest.fixture
+def mock_health():
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{BASE_URL}/health").mock(return_value=httpx.Response(200, json={}))
+        router.route().pass_through()
+        yield router
+
+
+async def _post(adapter: ChatlyticsAdapter, payload: Dict[str, Any]) -> httpx.Response:
+    url = f"http://{adapter.webhook_host}:{adapter.webhook_port}/webhook"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        return await client.post(
+            url,
+            content=_json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+
+
+def _msg(text: str, mid: str | None = None, chat: str = CHAT) -> Dict[str, Any]:
+    body: Dict[str, Any] = {"chatId": chat, "text": text, "senderId": "user-1"}
+    if mid is not None:
+        body["messageId"] = mid
+    return body
+
+
+def _record(adapter: ChatlyticsAdapter) -> List[Any]:
+    events: List[Any] = []
+
+    async def _rec(event: Any) -> None:
+        events.append(event)
+
+    adapter.handle_message = _rec  # type: ignore[assignment]
+    return events
+
+
+# --- #51 dedup ------------------------------------------------------------
+
+
+async def test_a_retried_webhook_post_is_one_turn(mock_health) -> None:
+    adapter = _adapter()
+    events = _record(adapter)
+    await adapter.connect()
+    try:
+        first = await _post(adapter, _msg("hello", "WAMID-1"))
+        retry = await _post(adapter, _msg("hello", "WAMID-1"))
+        assert first.status_code == retry.status_code == 200
+        assert [e.text for e in events] == ["hello"]
+    finally:
+        await adapter.disconnect()
+
+
+async def test_distinct_ids_and_missing_ids_are_never_deduped(mock_health) -> None:
+    adapter = _adapter()
+    events = _record(adapter)
+    await adapter.connect()
+    try:
+        for payload in (_msg("a", "M1"), _msg("b", "M2"), _msg("c"), _msg("c")):
+            assert (await _post(adapter, payload)).status_code == 200
+        assert [e.text for e in events] == ["a", "b", "c", "c"]
+    finally:
+        await adapter.disconnect()
+
+
+async def test_the_dedup_is_the_hermes_message_deduplicator() -> None:
+    from gateway.platforms.helpers import MessageDeduplicator
+
+    # The gateway copies live ids of each MessageDeduplicator attribute to the adapter
+    # that replaces this one on reconnect; a plain set would start empty.
+    assert isinstance(_adapter()._dedup, MessageDeduplicator)
+
+
+async def test_a_webhook_message_and_its_stream_redelivery_are_one_turn(mock_health) -> None:
+    adapter = _adapter()
+    events = _record(adapter)
+    await adapter.connect()
+    try:
+        assert (await _post(adapter, _msg("hi there", "WAMID-9"))).status_code == 200
+        await adapter._dispatch_envelope(
+            {
+                "session_id": BOT_SESSION,
+                "chat_type": "group",
+                "entity_jid": CHAT,
+                "sender_jid": "user-1",
+                "text": "hi there",
+                "message_id": "WAMID-9",
+            }
+        )
+        assert len(events) == 1
+    finally:
+        await adapter.disconnect()
+
+
+async def test_a_retry_last_replay_is_not_deduped(mock_health) -> None:
+    adapter = _adapter()
+    events = _record(adapter)
+    await adapter.connect()
+    try:
+        env = {
+            "session_id": BOT_SESSION,
+            "chat_type": "group",
+            "entity_jid": CHAT,
+            "sender_jid": "user-1",
+            "text": "again",
+            "message_id": "WAMID-5",
+        }
+        await adapter._dispatch_envelope(dict(env))
+        await adapter._dispatch_envelope(dict(env), replay=True)  # /retry re-runs the same message
+        assert len(events) == 2
+    finally:
+        await adapter.disconnect()
+
+

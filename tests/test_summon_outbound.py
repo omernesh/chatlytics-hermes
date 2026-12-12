@@ -720,10 +720,12 @@ async def test_retry_is_not_a_redelivery_and_starts_clean() -> None:
     assert len(events) == 1 and events[0].source.thread_id != first.source.thread_id
 
 
-async def test_an_ordinary_redelivery_is_left_to_the_host() -> None:
+async def test_an_ordinary_redelivery_is_deduped_by_the_adapter_not_the_summon_ledger() -> None:
+    # chatlytics-hermes#51: one message id is one turn (MessageDeduplicator), and it must
+    # not touch the summon ledger, which is only for summons.
     adapter, _, conn = _adapter()
     assert await _deliver(adapter, _with_id("third_party_dm"), conn) is not None
-    assert await _deliver(adapter, _with_id("third_party_dm"), conn) is not None
+    assert await _deliver(adapter, _with_id("third_party_dm"), conn) is None
     assert not read_scope._seen or not any(read_scope._seen.values())
 
 

@@ -23,7 +23,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
-from typing import Any, Callable, Dict, Optional
+import time
+from typing import Any, Callable, Dict, List, Optional
 
 from aiohttp import web
 
@@ -238,6 +239,80 @@ def verify_hmac(
         return False
 
 
+class _FallbackDeduplicator:
+    """``MessageDeduplicator`` stand-in for a host that predates ``gateway.platforms.helpers``."""
+
+    def __init__(self, max_size: int = 2000, ttl_seconds: float = 600) -> None:
+        self._seen: Dict[str, float] = {}
+        self._max = max_size
+        self._ttl = ttl_seconds
+
+    def is_duplicate(self, msg_id: str) -> bool:
+        if not msg_id:
+            return False
+        now = time.monotonic()
+        at = self._seen.get(msg_id)
+        if at is not None and now - at < self._ttl:
+            return True
+        self._seen[msg_id] = now
+        if len(self._seen) > self._max:
+            cutoff = now - self._ttl
+            self._seen = {k: v for k, v in self._seen.items() if v > cutoff}
+            while len(self._seen) > self._max:
+                self._seen.pop(next(iter(self._seen)))
+        return False
+
+    def clear(self) -> None:
+        self._seen.clear()
+
+
+def make_deduplicator() -> Any:
+    """The host's ``MessageDeduplicator`` (chatlytics-hermes#51), else a local equivalent.
+
+    The gateway copies the live ids of every ``MessageDeduplicator`` attribute of an
+    adapter to the one that replaces it on reconnect, so the host class is preferred.
+    10 minutes outlasts the forwarder's retry schedule.
+    """
+    try:
+        from gateway.platforms.helpers import MessageDeduplicator
+
+        return MessageDeduplicator(ttl_seconds=600)
+    except Exception:  # noqa: BLE001 -- older host: same contract, no id hand-over
+        return _FallbackDeduplicator()
+
+
+def delivery_key(
+    chat_id: Any, message_id: Any, trigger_source: Any = None, conn_index: int = 0
+) -> Optional[str]:
+    """Dedup key of one inbound message, or None when it must not be deduped here.
+
+    None for a message with no platform id, and for a summon (``trigger_source`` is
+    ``FROM_ME``): a summon has its own persisted ledger (``read_scope.first_delivery``,
+    which also survives a restart) and must keep exactly that behaviour. One WhatsApp
+    message can reach two bots of the same adapter, and each is its own turn, so the
+    connection index is part of the key (a webhook is the primary bot, index 0).
+    """
+    if trigger_source == FROM_ME:
+        return None
+    if not (isinstance(message_id, str) and message_id and isinstance(chat_id, str) and chat_id):
+        return None
+    return f"{conn_index}|{chat_id}|{message_id}"
+
+
+def is_duplicate_delivery(adapter: Any, key: Optional[str]) -> bool:
+    """True when ``key`` was already delivered to ``adapter`` (and records it if not)."""
+    if key is None:
+        return False
+    dedup = getattr(adapter, "_dedup", None)
+    if dedup is None:
+        return False
+    try:
+        return bool(dedup.is_duplicate(key))
+    except Exception:  # noqa: BLE001 -- dedup must never drop or break a turn
+        logger.debug("message dedup raised; treating as first delivery", exc_info=True)
+        return False
+
+
 def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
     """Return an aiohttp request handler bound to ``adapter``.
 
@@ -280,6 +355,21 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
         except ValueError as exc:
             logger.warning("Rejecting webhook: %s", exc)
             return web.json_response({"error": str(exc)}, status=400)
+
+        # chatlytics-hermes#51: a message id already delivered (a forwarder retry after a
+        # 5xx/timeout, or the same message from the stream) is acked, never a second turn.
+        # After the signature and parse checks so an unsigned post cannot poison the cache;
+        # before the summon call and the other work a duplicate must not repeat.
+        if is_duplicate_delivery(
+            adapter,
+            delivery_key(event.source.chat_id, payload.get("messageId"), payload.get("trigger_source")),
+        ):
+            logger.info(
+                "webhook: duplicate message id %r in chat %s -- acked without a turn",
+                payload.get("messageId"),
+                event.source.chat_id,
+            )
+            return web.json_response({"status": "accepted"}, status=200)
 
         # P-19 fix (carried forward): thread the WAHA `session` from the
         # inbound webhook to the outbound /api/v1/send. The Chatlytics

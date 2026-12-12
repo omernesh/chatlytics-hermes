@@ -84,7 +84,14 @@ from .diagnostics import (
     map_connect_error,
 )
 from . import inbound as _inbound_module
-from .inbound import make_health_handler, make_webhook_handler, normalize_payload
+from .inbound import (
+    delivery_key,
+    is_duplicate_delivery,
+    make_deduplicator,
+    make_health_handler,
+    make_webhook_handler,
+    normalize_payload,
+)
 from .stream import (
     CLOSE_SLOW_CONSUMER,
     CLOSE_SUPERSEDED,
@@ -1263,6 +1270,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             )
             _coalesce_ms = _DEFAULT_MEDIA_COALESCE_MS
         self.media_coalesce_s: float = max(0, min(_coalesce_ms, 10_000)) / 1000.0
+        # chatlytics-hermes#51: ONE message-id dedup for the webhook, stream and long-poll
+        # paths (a MessageDeduplicator, so the gateway carries it over a reconnect).
+        self._dedup: Any = make_deduplicator()
         # (bot conn id, chat, sender) -> (held media event, release timer)
         self._held_media: Dict[tuple, Tuple[Any, "asyncio.Task[None]"]] = {}
 
@@ -2860,6 +2870,23 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         if not is_summon or body["chatId"] not in self._chat_session_map:
             self.register_chat_session(body["chatId"], body["session"])
         event = normalize_payload(body, self.platform, build_source=self.build_source)
+        # chatlytics-hermes#51: the same message from the webhook, the stream and the long-poll
+        # is one turn. A /retry replay re-runs a message on purpose, so it is never a duplicate.
+        if not replay and is_duplicate_delivery(
+            self,
+            delivery_key(
+                env.get("entity_jid"),
+                env.get("message_id"),
+                env.get("trigger_source"),
+                0 if conn is None or conn.index == 0 else conn.index,
+            ),
+        ):
+            logger.info(
+                "envelope: duplicate message id %r in chat %s -- not dispatched",
+                env.get("message_id"),
+                env.get("entity_jid"),
+            )
+            return
         # #3 OWNER TAGGING step 1 — cut typed lookalike markers from the RAW
         # text NOW, before the "[<sender id>] " prefix below is added (after
         # it, a typed marker is no longer at the start of line 1 and the
