@@ -105,7 +105,7 @@ def test_all_tools_namespace_chatlytics_() -> None:
 
 
 def test_tool_count_matches_claude_code_plugin_baseline() -> None:
-    """AC-7: tool count >= 13 (8 baseline + 5 media); locked at 22 (v4.7.0, issue #35)."""
+    """AC-7: tool count >= 13 (8 baseline + 5 media); locked at 24 (v5.1.0)."""
     n = len(TOOLS)
     assert n >= 13, f"Expected at least 13 tools (8 baseline + 5 media); got {n}"
     assert n == 24, (

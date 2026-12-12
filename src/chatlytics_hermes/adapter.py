@@ -991,9 +991,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # the next branch take over; final empty string defers the error to
         # connect() time so registration phase doesn't crash on partial env.
         self.bot_token: str = (
-            os.getenv("CHATLYTICS_BOT_TOKEN") or extra.get("bot_token", "") or ""
+            _host_secret("CHATLYTICS_BOT_TOKEN") or extra.get("bot_token", "") or ""
         )
-        self.api_key: str = os.getenv("CHATLYTICS_API_KEY") or extra.get("api_key", "")
+        self.api_key: str = _host_secret("CHATLYTICS_API_KEY") or extra.get("api_key", "")
         # _auth_token: the actual Bearer the client uses. Both shapes flow
         # through the SAME header; the chatlytics gateway distinguishes by
         # token shape (sk_bot_ prefix → resolveBotFromBearer; otherwise →
@@ -1020,7 +1020,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # Default is an EMPTY list, so a config that never mentions it keeps
         # the exact single-bot v4.5.x behavior.
         self.extra_bot_tokens: List[str] = self._parse_extra_bot_tokens(
-            os.getenv("CHATLYTICS_EXTRA_BOT_TOKENS"),
+            _host_secret("CHATLYTICS_EXTRA_BOT_TOKENS"),
             extra.get("extra_bot_tokens"),
         )
         # Populated in connect(); index 0 is always the primary bot.
@@ -1197,7 +1197,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # at the aiohttp route registration in connect().
         _validate_webhook_path(self.webhook_path)
         self.webhook_secret: Optional[str] = (
-            os.getenv("CHATLYTICS_WEBHOOK_SECRET") or extra.get("webhook_secret")
+            _host_secret("CHATLYTICS_WEBHOOK_SECRET") or extra.get("webhook_secret")
         )
 
         # Cron / notification default channel (used by HERMES-04).
@@ -5741,6 +5741,22 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 # --- Cron support (HERMES-04) ----------------------------------------------
 
 
+def _host_secret(name: str) -> Optional[str]:
+    """A secret by name through the host's ``agent.secret_scope.get_secret`` (the documented way for a
+    plugin to read ``requires_env`` secrets: profile-scoped under multiplexing). A host without that
+    module (older than the docs' API) falls back to ``os.getenv``. A host that has it but cannot resolve
+    the name for this profile yields None, with a warning, rather than another profile's value."""
+    try:
+        from agent.secret_scope import get_secret
+    except ImportError:
+        return os.getenv(name)
+    try:
+        return get_secret(name)
+    except Exception as exc:  # noqa: BLE001 - e.g. no profile bound under a multiplexer
+        logger.warning("chatlytics: host get_secret(%s) failed (%s: %s); treating it as unset", name, type(exc).__name__, exc)
+        return None
+
+
 def _env_enablement() -> Optional[Dict[str, Any]]:
     """Seed ``PlatformConfig.extra`` from env vars during gateway config load.
 
@@ -5793,8 +5809,8 @@ async def _standalone_send(text: str, **kwargs: Any) -> Dict[str, Any]:
     # absent/empty Bearer, and the env-config guard below tripped on a missing
     # api_key even when a valid bot token was present.
     auth_token = (
-        (os.getenv("CHATLYTICS_BOT_TOKEN") or "").strip()
-        or (os.getenv("CHATLYTICS_API_KEY") or "").strip()
+        (_host_secret("CHATLYTICS_BOT_TOKEN") or "").strip()
+        or (_host_secret("CHATLYTICS_API_KEY") or "").strip()
     )
     home_channel = (os.getenv("CHATLYTICS_HOME_CHANNEL") or "").strip()
 
@@ -6238,8 +6254,8 @@ def _register_impl(ctx: Any) -> None:
     )
 
     # --- HERMES-05: tool surface -------------------------------------
-    # Iterate the locked-22 TOOLS registry (v4.7.0 added
-    # chatlytics_resolve_entity for issue #35) and register each as a Hermes
+    # Iterate the locked-24 TOOLS registry (v4.7.0 added
+    # chatlytics_resolve_entity for issue #35, v5.1.0 access/gates for #17) and register each as a Hermes
     # tool under the ``chatlytics`` toolset.  ``ctx`` from the v0.14
     # PluginContext exposes ``register_tool(name=, toolset=, schema=,
     # handler=, ...)`` (see ``plugins/spotify/__init__.py`` for the

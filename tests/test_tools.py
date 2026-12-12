@@ -179,7 +179,7 @@ async def test_tool_returns_success_false_on_400(
 
 
 def test_tool_count_matches_claude_code_plugin_baseline() -> None:
-    """``len(TOOLS) >= 13`` and exactly ``22`` (v4.7.0, issue #35)."""
+    """``len(TOOLS) >= 13`` and exactly ``24`` (v5.1.0)."""
     n = len(TOOLS)
     assert n >= 13, f"Expected at least 13 tools; got {n}"
     assert n == 24, f"Tool count is locked at 24 (v5.1.0); got {n}"

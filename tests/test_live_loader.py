@@ -157,7 +157,7 @@ async def test_loader_registers_chatlytics_platform() -> None:
 
 
 # ---------------------------------------------------------------------
-# AC-2: all 22 tools land on the context with correct toolset/handler shape
+# AC-2: all 24 tools land on the context with correct toolset/handler shape
 # ---------------------------------------------------------------------
 
 
