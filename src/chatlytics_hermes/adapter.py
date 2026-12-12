@@ -2859,7 +2859,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # what the chat's other turns send on the legacy path. DO NOT REMOVE.
         if not is_summon or body["chatId"] not in self._chat_session_map:
             self.register_chat_session(body["chatId"], body["session"])
-        event = normalize_payload(body, self.platform)
+        event = normalize_payload(body, self.platform, build_source=self.build_source)
         # #3 OWNER TAGGING step 1 — cut typed lookalike markers from the RAW
         # text NOW, before the "[<sender id>] " prefix below is added (after
         # it, a typed marker is no longer at the start of line 1 and the
@@ -3187,14 +3187,19 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         produce. ``text`` is cosmetic (the event is never dispatched to the
         agent; it only feeds harness APIs that take an event/source).
         """
-        return normalize_payload(_envelope_to_body(env, text=text), self.platform)
+        return normalize_payload(
+            _envelope_to_body(env, text=text), self.platform, build_source=self.build_source
+        )
 
     def _control_session_key(self, source: Any) -> str:
         """Hermes session key for ``source`` — same derivation as inbound.
 
-        Mirrors ``BasePlatformAdapter.handle_message`` exactly (same
-        ``build_session_key`` call, same config extras) so control actions
-        target the SAME per-chat conversation that normal messages use.
+        The key itself always comes from the host's ``build_session_key`` (never composed
+        here). The host exposes no helper that reads this adapter's two config flags for us
+        (``BasePlatformAdapter.handle_message`` and the bundled adapters all pass them
+        inline), so they are passed the same way, and
+        ``test_the_control_key_is_the_key_base_handle_message_computes`` fails CI if the
+        host's keying and this one ever differ (chatlytics-hermes#55).
         """
         extra = getattr(self.config, "extra", None) or {}
         return build_session_key(

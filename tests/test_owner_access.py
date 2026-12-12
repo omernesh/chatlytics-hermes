@@ -65,6 +65,9 @@ class _SourceWithRole(_RealSource):  # type: ignore[misc,valid-type]
 @pytest.fixture(autouse=True)
 def _upstream_source(monkeypatch):
     monkeypatch.setattr(inbound_mod, "SessionSource", _SourceWithRole)
+    # The webhook/longpoll paths build the source with BasePlatformAdapter.build_source
+    # (chatlytics-hermes#55), which resolves SessionSource in the host's base module.
+    monkeypatch.setattr("gateway.platforms.base.SessionSource", _SourceWithRole)
     monkeypatch.delenv("CHATLYTICS_OWNER_TAGGING", raising=False)
     monkeypatch.delenv("GATEWAY_ALLOW_ALL_USERS", raising=False)
     owner_mod._WARNED.clear()

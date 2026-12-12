@@ -121,9 +121,15 @@ def derive_chat_type(chat_id: Any, declared: Any, is_group: Any = None) -> str:
     return d if d else "dm"
 
 
+def _opt_str(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def normalize_payload(
     body: Dict[str, Any],
     platform: Any,
+    *,
+    build_source: Optional[Callable[..., Any]] = None,
 ) -> "MessageEvent":
     """Translate a Chatlytics webhook JSON body into a ``MessageEvent``.
 
@@ -143,6 +149,9 @@ def normalize_payload(
 
     Anything else in the body is preserved on ``event.raw_message`` for
     downstream consumers.
+
+    ``build_source`` is the adapter's ``BasePlatformAdapter.build_source``
+    (chatlytics-hermes#55); without it the ``SessionSource`` is constructed directly.
     """
     if not _HERMES_AVAILABLE:
         raise RuntimeError(
@@ -167,13 +176,26 @@ def normalize_payload(
         media_urls.append(str(media_url))
         media_types.append((body.get("mediaType") or "").lower() or "unknown")
 
-    source = SessionSource(
-        platform=platform,
-        chat_id=chat_id,
-        user_id=str(sender_id) if sender_id is not None else None,
-        chat_type=derive_chat_type(chat_id, body.get("chatType"), body.get("isGroup")),
-        message_id=str(message_id) if message_id is not None else None,
-    )
+    chat_type = derive_chat_type(chat_id, body.get("chatType"), body.get("isGroup"))
+    if build_source is not None:
+        # chatlytics-hermes#55: the adapter's own helper, so a SessionSource field the
+        # host adds or renames is filled by the host, not by a hand-kept copy here.
+        source = build_source(
+            chat_id=chat_id,
+            chat_name=_opt_str(body.get("chatName")),
+            chat_type=chat_type,
+            user_id=str(sender_id) if sender_id is not None else None,
+            user_name=_opt_str(body.get("senderName")),
+            message_id=str(message_id) if message_id is not None else None,
+        )
+    else:  # no adapter at hand (standalone callers, tests)
+        source = SessionSource(
+            platform=platform,
+            chat_id=chat_id,
+            user_id=str(sender_id) if sender_id is not None else None,
+            chat_type=chat_type,
+            message_id=str(message_id) if message_id is not None else None,
+        )
 
     return MessageEvent(
         text=text,
@@ -252,7 +274,9 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
             )
 
         try:
-            event = normalize_payload(payload, adapter.platform)
+            event = normalize_payload(
+                payload, adapter.platform, build_source=getattr(adapter, "build_source", None)
+            )
         except ValueError as exc:
             logger.warning("Rejecting webhook: %s", exc)
             return web.json_response({"error": str(exc)}, status=400)
