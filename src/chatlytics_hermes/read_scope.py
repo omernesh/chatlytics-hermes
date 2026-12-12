@@ -986,8 +986,9 @@ _LIMITED_PROBLEMS = frozenset({
 })
 
 
-def _host_secret(name: str) -> Optional[str]:
-    """A value by its name, as the host renders it for this profile. Under a multiplexer with no profile bound it raises."""
+def _host_secret_strict(name: str) -> Optional[str]:
+    """A value by its name, as the host renders it for this profile. Deliberately STRICT (named so, unlike
+    adapter._host_secret): under a multiplexer with no profile bound it raises and the limited-key checks fail closed."""
     try:
         from agent.secret_scope import get_secret
     except ImportError:
@@ -1001,7 +1002,7 @@ def _configured_name(env_name: str, default: str) -> Optional[str]:
     DO NOT fall back to the default on a bad name: someone meant another server or key.
     """
     try:
-        value = (_host_secret(env_name) or "").strip()
+        value = (_host_secret_strict(env_name) or "").strip()
     except Exception:  # noqa: BLE001 -- see below
         # No profile bound: a multiplexed primary's poll task, where the host connected it with none. That is
         # the launch profile, whose env file the host loaded into the process. Only a name, never the key: the
@@ -1057,7 +1058,7 @@ def limited_key_problem() -> Optional[str]:
         return problem
     try:
         key_name = _configured_name(_LIMITED_KEY_NAME_ENV, _LIMITED_KEY_NAME_DEFAULT) or ""
-        return None if (_host_secret(key_name) or "").strip() else "limited_key_missing"
+        return None if (_host_secret_strict(key_name) or "").strip() else "limited_key_missing"
     except Exception:  # noqa: BLE001 -- see the docstring
         logger.exception("chatlytics-hermes#31: could not check the limited Lextrove key")
         return "limited_key_check_failed"

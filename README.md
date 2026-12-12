@@ -74,6 +74,20 @@ hermes plugins install omernesh/chatlytics-hermes   # clones the repo root → $
 hermes plugins enable chatlytics
 ```
 
+Plugins are disabled by default, so `enable` is required (or pass `--enable`
+to the install). `--ref <40-char-commit-sha>` pins an exact commit; a pinned
+plugin is not moved by `update`. An explicit `owner/repo` install bypasses the
+Hermes catalog and is flagged unreviewed; the installer runs a security scan
+and asks consent for the dependencies and capabilities the plugin declares.
+
+Update:
+
+```bash
+hermes plugins check-updates          # read-only
+hermes plugins update chatlytics
+hermes plugins update --yes          # no terminal (scripts, cron): --yes applies to the nameless update
+```
+
 Then set your bot token and restart the gateway:
 
 ```bash
@@ -86,7 +100,7 @@ at https://app.chatlytics.ai → Bots → Create Bot (shown only once), or via
 `chatlytics bots create`.
 
 Full instructions — including per-profile installs, updating with
-`git pull --ff-only`, the `--python ... --no-deps` rule for pip installs into an existing
+`hermes plugins update` / `check-updates`, `--ref` pinning, the `--python ... --no-deps` rule for pip installs into an existing
 gateway venv, and the **never-leave-`.bak`-dirs-inside-`plugins/`** gotcha —
 live in [docs/install.md](docs/install.md).
 

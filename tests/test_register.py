@@ -65,7 +65,7 @@ def test_register_adds_chatlytics_platform() -> None:
     # "one-of" (BOT_TOKEN or API_KEY) enforced at connect() time, so
     # required_env is empty. See adapter._auth_token guard.
     assert entry["required_env"] == []
-    assert entry["install_hint"].startswith("pip install")
+    assert entry["install_hint"].startswith("hermes plugins install omernesh/chatlytics-hermes")
     assert "platform_hint" in entry
     hint = entry["platform_hint"]
     assert "Chatlytics" in hint or "WhatsApp" in hint

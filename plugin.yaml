@@ -1,3 +1,7 @@
+manifest_version: 2
+# api_version: the Hermes docs describe it only as "the runtime plugin API generation the plugin
+# targets" and do not publish the current value; 1 is the baseline generation.
+api_version: 1
 name: chatlytics
 label: Chatlytics WhatsApp
 kind: platform
@@ -5,9 +9,58 @@ version: "5.7.0"
 description: >
   Chatlytics WhatsApp gateway adapter for Hermes Agent. Connects Hermes to
   Chatlytics's REST API for inbound webhooks and outbound messages/media.
-  v4.1.2 enables token-only onboarding — base_url defaults to
-  https://node.chatlytics.ai, so only CHATLYTICS_BOT_TOKEN is required.
+  Token-only onboarding: base_url defaults to https://node.chatlytics.ai, so only
+  CHATLYTICS_BOT_TOKEN is required.
 author: Chatlytics
+license: MIT
+homepage: https://github.com/omernesh/chatlytics-hermes
+requires_hermes: ">=0.14"
+
+# Must equal the tools register() registers (tests/test_plugin_manifest.py enforces it; `hermes
+# plugins validate` fails on a mismatch). Edit with src/chatlytics_hermes/tools.py TOOLS.
+provides_tools:
+  - chatlytics_send
+  - chatlytics_reply
+  - chatlytics_react
+  - chatlytics_edit
+  - chatlytics_unsend
+  - chatlytics_pin
+  - chatlytics_unpin
+  - chatlytics_read
+  - chatlytics_delete
+  - chatlytics_poll
+  - chatlytics_send_image
+  - chatlytics_send_voice
+  - chatlytics_send_video
+  - chatlytics_send_file
+  - chatlytics_send_animation
+  - chatlytics_resolve_entity
+  - chatlytics_directory
+  - chatlytics_search
+  - chatlytics_actions
+  - chatlytics_health
+  - chatlytics_login
+  - chatlytics_dispatch
+  - chatlytics_access
+  - chatlytics_gates
+
+# Hooks register() registers through ctx.register_hook (read_scope.py).
+provides_hooks:
+  - pre_tool_call
+  - transform_tool_result
+
+# Middleware register() registers through ctx.register_middleware (memory_strip.py). The validator
+# (`hermes plugins validate`) fails on an undeclared one.
+provides_middleware:
+  - llm_request
+
+# Mirrors pyproject.toml. Lower bounds only on purpose (#4): an upper cap can make the resolver
+# downgrade a package the host already has.
+python_dependencies:
+  - "httpx>=0.27"
+  - "aiohttp>=3.9"
+  - "PyYAML>=6.0"
+  - "jsonschema>=4"
 
 # ``requires_env`` entries are surfaced in ``hermes config`` UI via the
 # platform-plugin env var injector in ``hermes_cli/config.py``.

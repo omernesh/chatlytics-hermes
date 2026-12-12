@@ -991,9 +991,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # the next branch take over; final empty string defers the error to
         # connect() time so registration phase doesn't crash on partial env.
         self.bot_token: str = (
-            os.getenv("CHATLYTICS_BOT_TOKEN") or extra.get("bot_token", "") or ""
+            _host_secret("CHATLYTICS_BOT_TOKEN") or extra.get("bot_token", "") or ""
         )
-        self.api_key: str = os.getenv("CHATLYTICS_API_KEY") or extra.get("api_key", "")
+        self.api_key: str = _host_secret("CHATLYTICS_API_KEY") or extra.get("api_key", "")
         # _auth_token: the actual Bearer the client uses. Both shapes flow
         # through the SAME header; the chatlytics gateway distinguishes by
         # token shape (sk_bot_ prefix → resolveBotFromBearer; otherwise →
@@ -1020,7 +1020,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # Default is an EMPTY list, so a config that never mentions it keeps
         # the exact single-bot v4.5.x behavior.
         self.extra_bot_tokens: List[str] = self._parse_extra_bot_tokens(
-            os.getenv("CHATLYTICS_EXTRA_BOT_TOKENS"),
+            _host_secret("CHATLYTICS_EXTRA_BOT_TOKENS"),
             extra.get("extra_bot_tokens"),
         )
         # Populated in connect(); index 0 is always the primary bot.
@@ -1197,7 +1197,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # at the aiohttp route registration in connect().
         _validate_webhook_path(self.webhook_path)
         self.webhook_secret: Optional[str] = (
-            os.getenv("CHATLYTICS_WEBHOOK_SECRET") or extra.get("webhook_secret")
+            _host_secret("CHATLYTICS_WEBHOOK_SECRET") or extra.get("webhook_secret")
         )
 
         # Cron / notification default channel (used by HERMES-04).
@@ -5741,6 +5741,35 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 # --- Cron support (HERMES-04) ----------------------------------------------
 
 
+def _is_unscoped(exc: BaseException) -> bool:
+    """The host's "no secret scope bound" error (default profile under multiplexing), matched by name so
+    a host that renamed the module does not turn it into a crash."""
+    return type(exc).__name__ == "UnscopedSecretError"
+
+
+def _host_secret(name: str) -> Optional[str]:
+    """A secret by name, the host's answer when it gives one.
+
+    ``gateway.platforms._shared.get_scoped_secret`` returns a value OR None; None is deliberate for a
+    secondary profile's missing key (it must never read another profile's env, which under
+    multiplexing is the default profile's), so that answer is FINAL: falling through to ``os.getenv``
+    would hand the default profile's bot token and webhook secret to a secondary profile. The host
+    already falls back to the environment for the unscoped default profile. Only an ImportError (host
+    too old) or ``UnscopedSecretError`` moves on to ``agent.secret_scope.get_secret`` and then
+    ``os.getenv``. Any other error propagates rather than quietly dropping a configured secret."""
+    for module, attr in (("gateway.platforms._shared", "get_scoped_secret"), ("agent.secret_scope", "get_secret")):
+        try:
+            lookup = getattr(importlib.import_module(module), attr)
+        except (ImportError, AttributeError):
+            continue
+        try:
+            return lookup(name)
+        except Exception as exc:  # noqa: BLE001 - only the unscoped error is expected here
+            if not _is_unscoped(exc):
+                raise
+    return os.getenv(name)
+
+
 def _env_enablement() -> Optional[Dict[str, Any]]:
     """Seed ``PlatformConfig.extra`` from env vars during gateway config load.
 
@@ -5793,8 +5822,8 @@ async def _standalone_send(text: str, **kwargs: Any) -> Dict[str, Any]:
     # absent/empty Bearer, and the env-config guard below tripped on a missing
     # api_key even when a valid bot token was present.
     auth_token = (
-        (os.getenv("CHATLYTICS_BOT_TOKEN") or "").strip()
-        or (os.getenv("CHATLYTICS_API_KEY") or "").strip()
+        (_host_secret("CHATLYTICS_BOT_TOKEN") or "").strip()
+        or (_host_secret("CHATLYTICS_API_KEY") or "").strip()
     )
     home_channel = (os.getenv("CHATLYTICS_HOME_CHANNEL") or "").strip()
 
@@ -6215,7 +6244,8 @@ def _register_impl(ctx: Any) -> None:
         # token check is enforced at connect() time (see _auth_token guard).
         required_env=[],
         install_hint=(
-            "pip install -e git+https://github.com/omernesh/chatlytics-hermes.git"
+            "hermes plugins install omernesh/chatlytics-hermes, then "
+            "hermes plugins enable chatlytics"
         ),
         emoji="\U0001f4ac",  # speech bubble -- escape form keeps source ASCII-safe
         platform_hint=(
@@ -6238,8 +6268,8 @@ def _register_impl(ctx: Any) -> None:
     )
 
     # --- HERMES-05: tool surface -------------------------------------
-    # Iterate the locked-22 TOOLS registry (v4.7.0 added
-    # chatlytics_resolve_entity for issue #35) and register each as a Hermes
+    # Iterate the locked-24 TOOLS registry (v4.7.0 added
+    # chatlytics_resolve_entity for issue #35, v5.1.0 access/gates for #17) and register each as a Hermes
     # tool under the ``chatlytics`` toolset.  ``ctx`` from the v0.14
     # PluginContext exposes ``register_tool(name=, toolset=, schema=,
     # handler=, ...)`` (see ``plugins/spotify/__init__.py`` for the
