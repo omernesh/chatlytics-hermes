@@ -204,3 +204,32 @@ async def test_one_group_message_seen_by_two_sessions_is_two_turns_a_retry_is_on
         assert len(events) == 4
     finally:
         await adapter.disconnect()
+
+
+async def test_a_crash_before_dispatch_does_not_swallow_the_forwarders_retry(
+    mock_health, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from chatlytics_hermes import inbound
+
+    adapter = _adapter()
+    events = _record(adapter)
+    real = inbound.chat_refusal
+    calls = {"n": 0}
+
+    def _flaky(*args: Any, **kwargs: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("transient failure before dispatch")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(inbound, "chat_refusal", _flaky)
+    await adapter.connect()
+    try:
+        assert (await _post(adapter, _msg("hello", "WAMID-C"))).status_code == 500
+        assert events == []
+        assert (await _post(adapter, _msg("hello", "WAMID-C"))).status_code == 200
+        assert [e.text for e in events] == ["hello"]
+        assert (await _post(adapter, _msg("hello", "WAMID-C"))).status_code == 200
+        assert len(events) == 1  # and now it IS a duplicate
+    finally:
+        await adapter.disconnect()

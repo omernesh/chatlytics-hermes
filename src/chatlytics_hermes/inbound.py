@@ -321,6 +321,13 @@ def is_duplicate_delivery(adapter: Any, key: Optional[str]) -> bool:
         return False
 
 
+def forget_delivery(adapter: Any, key: str) -> None:
+    """Take ``key`` back out of the dedup cache (best effort: both classes keep ``_seen``)."""
+    seen = getattr(getattr(adapter, "_dedup", None), "_seen", None)
+    if isinstance(seen, dict):
+        seen.pop(key, None)
+
+
 class ChatOrder:
     """Per-chat FIFO gate (chatlytics-hermes#52).
 
@@ -360,7 +367,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
     (e.g. multi-tenant runtimes).
     """
 
-    async def _process(request: web.Request) -> web.Response:
+    async def _process(request: web.Request, state: Dict[str, Any]) -> web.Response:
         body_bytes = await request.read()
 
         # Optional HMAC verification.
@@ -399,22 +406,24 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
         # 5xx/timeout, or the same message from the stream) is acked, never a second turn.
         # After the signature and parse checks so an unsigned post cannot poison the cache;
         # before the summon call and the other work a duplicate must not repeat.
-        if is_duplicate_delivery(
-            adapter,
-            delivery_key(
-                event.source.chat_id,
-                payload.get("messageId"),
-                payload.get("trigger_source"),
-                edited=payload.get("edited"),
-                session=payload.get("session") or payload.get("sessionName") or payload.get("waha_session"),
-            ),
-        ):
+        _dkey = delivery_key(
+            event.source.chat_id,
+            payload.get("messageId"),
+            payload.get("trigger_source"),
+            edited=payload.get("edited"),
+            session=payload.get("session") or payload.get("sessionName") or payload.get("waha_session"),
+        )
+        if is_duplicate_delivery(adapter, _dkey):
             logger.info(
                 "webhook: duplicate message id %r in chat %s -- acked without a turn",
                 payload.get("messageId"),
                 event.source.chat_id,
             )
             return web.json_response({"status": "accepted"}, status=200)
+        # The id is now recorded. If this request dies before handle_message is called (an
+        # exception, or the client hanging up), _handle forgets it, so the forwarder's retry
+        # of a message that never became a turn is not swallowed.
+        state["key"] = _dkey
 
         # P-19 fix (carried forward): thread the WAHA `session` from the
         # inbound webhook to the outbound /api/v1/send. The Chatlytics
@@ -578,6 +587,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
             sender_authenticated=bool(secret),
             pinned=_owner_pinned,
         )
+        state["dispatched"] = True
         try:
             await adapter.handle_message(event)
         except Exception:  # noqa: BLE001 -- never let dispatch errors crash the server
@@ -616,13 +626,19 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
                     chat_id = str(peeked.get("chatId") or "") or None
         except Exception:  # noqa: BLE001 -- _process owns every error response
             chat_id = None
-        if chat_id is None:
-            return await _process(request)
-        order = getattr(adapter, "_webhook_order", None)
-        if order is None:
-            order = adapter._webhook_order = ChatOrder()
-        async with order.turn(chat_id):
-            return await _process(request)
+        state: Dict[str, Any] = {}
+        try:
+            if chat_id is None:
+                return await _process(request, state)
+            order = getattr(adapter, "_webhook_order", None)
+            if order is None:
+                order = adapter._webhook_order = ChatOrder()
+            async with order.turn(chat_id):
+                return await _process(request, state)
+        except BaseException:
+            if state.get("key") and not state.get("dispatched"):
+                forget_delivery(adapter, state["key"])
+            raise
 
     return _handle
 
