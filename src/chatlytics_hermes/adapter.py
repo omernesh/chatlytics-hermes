@@ -807,12 +807,21 @@ def _hermes_is_absent(exc: Optional[Exception]) -> bool:
 
 _host_import_error = _HERMES_IMPORT_ERROR or _inbound_module._HERMES_IMPORT_ERROR
 if _host_import_error is not None and not _hermes_is_absent(_host_import_error):
-    logger.warning(
-        "importing hermes-agent's modules failed while the chatlytics plugin "
-        "loaded: %s: %s. The import will be retried when the adapter is created.",
-        type(_host_import_error).__name__,
-        _host_import_error,
-    )
+    # Log the failed host import once per process. The plugin module can be
+    # re-executed (importlib.reload while degraded, or a host plugin reload),
+    # and re-logging the same failure every time floods errors.log. The flag
+    # lives on the process-wide logger because it has to survive a reload.
+    if not getattr(logger, "_chatlytics_import_failure_warned", False):
+        logger.warning(
+            "importing hermes-agent's modules failed while the chatlytics plugin "
+            "loaded: %s: %s. The import will be retried when the adapter is created.",
+            type(_host_import_error).__name__,
+            _host_import_error,
+        )
+        logger._chatlytics_import_failure_warned = True
+elif getattr(logger, "_chatlytics_import_failure_warned", False) and _HERMES_AVAILABLE:
+    logger.info("importing hermes-agent's modules now succeeds after the earlier failure.")
+    logger._chatlytics_import_failure_warned = False
 
 
 class ChatlyticsConnectError(RuntimeError):
@@ -6197,6 +6206,13 @@ def _retry_host_imports() -> None:
             _HERMES_IMPORT_ERROR = _inbound_module._HERMES_IMPORT_ERROR
         elif not _HERMES_AVAILABLE:
             importlib.reload(sys.modules[__name__])
+        if (
+            _HERMES_AVAILABLE
+            and _inbound_module._HERMES_AVAILABLE
+            and getattr(logger, "_chatlytics_import_failure_warned", False)
+        ):
+            logger.info("importing hermes-agent's modules now succeeds after the earlier failure.")
+            logger._chatlytics_import_failure_warned = False
     except Exception as exc:  # noqa: BLE001
         # A reload that stopped halfway can leave the flag True above the old
         # class, so force the degraded state and let __init__ report the cause.

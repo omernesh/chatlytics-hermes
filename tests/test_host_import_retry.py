@@ -406,3 +406,46 @@ print("SCENARIO OK")
 """,
         tmp_path,
     )
+
+
+def test_import_warning_is_logged_once_and_recovery_logs_once(real_host, tmp_path) -> None:
+    _run(
+        r"""
+adapter, inbound = import_degraded()
+assert len(records.warnings()) == 1, records.warnings()
+
+# Re-executing the adapter module while the host import is still degraded must
+# not repeat the warning (a host reload or retry loop can do this repeatedly).
+for _ in range(3):
+    importlib.reload(adapter)
+assert len(records.warnings()) == 1, records.warnings()
+
+logging.getLogger("chatlytics_hermes").setLevel(logging.INFO)
+ctx = Recorder()
+adapter.register(ctx)
+factory = ctx.platform["adapter_factory"]
+
+clear_obstruction()
+register_host_platform()
+built = factory(CFG)
+assert_healed(adapter, inbound, built)
+assert len(records.warnings()) == 1, records.warnings()
+
+def resolved_lines():
+    return [
+        r.getMessage() for r in records.seen
+        if r.levelno == logging.INFO
+        and r.name == "chatlytics_hermes.adapter"
+        and "after the earlier failure" in r.getMessage()
+    ]
+
+assert len(resolved_lines()) == 1, resolved_lines()
+
+# A later successful reload stays quiet too.
+importlib.reload(adapter)
+assert len(records.warnings()) == 1, records.warnings()
+assert len(resolved_lines()) == 1, resolved_lines()
+print("SCENARIO OK")
+""",
+        tmp_path,
+    )
