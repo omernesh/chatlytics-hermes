@@ -729,6 +729,70 @@ def _plugin_dir(tmp_path: Path) -> Path:
     return d
 
 
+RETIRED_BODY = {
+    "error": "longpoll_retired",
+    "message": "Long-poll has been retired. Receive messages over the bot stream.",
+    "docs": "https://docs.chatlytics.ai/guides/bot-stream/",
+}
+UPDATES_OK = httpx.Response(200, json={"envelopes": [], "cursor": ""})
+
+
+@pytest.mark.parametrize(
+    ("updates", "stream_status", "expected_code", "expected_line"),
+    [
+        pytest.param(
+            httpx.Response(410, json=RETIRED_BODY), 426, 0,
+            "PASS — longpoll: long-poll is retired", id="retired-stream-on",
+        ),
+        pytest.param(
+            httpx.Response(410, json=RETIRED_BODY), 404, 1,
+            "FAIL — longpoll: long-poll is retired", id="retired-stream-off",
+        ),
+        pytest.param(
+            httpx.Response(410, json=RETIRED_BODY), 503, 1,
+            "FAIL — longpoll: long-poll is retired", id="retired-stream-error",
+        ),
+        pytest.param(
+            httpx.Response(410, json={"error": "gone"}), 426, 1,
+            "FAIL — longpoll: GET /api/v1/bot/updates returned HTTP 410",
+            id="other-410",
+        ),
+        pytest.param(
+            httpx.Response(410, text="<html>Gone</html>"), 426, 1,
+            "FAIL — longpoll: GET /api/v1/bot/updates returned HTTP 410",
+            id="non-json-410",
+        ),
+        pytest.param(
+            UPDATES_OK, 404, 0,
+            "PASS — longpoll: longpoll endpoint reachable", id="200-older-server",
+        ),
+    ],
+)
+def test_doctor_longpoll_retired(
+    tmp_path, updates, stream_status, expected_code, expected_line
+) -> None:
+    lines: List[str] = []
+    with respx.mock(base_url=BASE_URL, assert_all_called=False) as router:
+        router.get("/health").mock(return_value=httpx.Response(200, json={}))
+        router.get("/api/v1/bot/me").mock(
+            return_value=httpx.Response(200, json={"name": "Sammie"})
+        )
+        router.get("/api/v1/bot/updates").mock(return_value=updates)
+        router.get("/api/v1/bot/stream").mock(
+            return_value=httpx.Response(stream_status)
+        )
+        code = doctor_mod.doctor(
+            base_url=BASE_URL,
+            token=BOT_TOKEN,
+            plugin_dir=_plugin_dir(tmp_path),
+            print_fn=lines.append,
+        )
+
+    report = "\n".join(lines)
+    assert code == expected_code, report
+    assert expected_line in report
+
+
 def test_doctor_all_pass(tmp_path) -> None:
     lines: List[str] = []
     with respx.mock(base_url=BASE_URL, assert_all_called=False) as router:

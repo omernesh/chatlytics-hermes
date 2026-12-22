@@ -19,7 +19,7 @@ Six checks, `PASS`/`FAIL` per line, exits non-zero on any failure:
 | `hermes-agent` | installed hermes-agent meets the plugin floor (no-downgrade guard) |
 | `health` | base_url reachable — `GET /health` |
 | `bot-me` | token valid — `GET /api/v1/bot/me` (prints the bot name) |
-| `longpoll` | `GET /api/v1/bot/updates` reachable (404 = server predates the bot-updates contract) |
+| `longpoll` | `GET /api/v1/bot/updates` reachable (404 = server predates the bot-updates contract). If the server has retired long-poll (410 `longpoll_retired`), passes only when a probe of `/api/v1/bot/stream` finds the bot stream enabled |
 
 Second move: grep the gateway log for the stable load-failure prefix —
 every partial load failure emits exactly one line:

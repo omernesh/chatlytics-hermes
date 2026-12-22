@@ -150,7 +150,7 @@ It prints `PASS`/`FAIL` per check and exits non-zero on any failure:
 | `hermes-agent`| installed hermes-agent meets the plugin floor (no-downgrade guard)             |
 | `health`      | base_url reachable — `GET /health`                                             |
 | `bot-me`      | token valid — `GET /api/v1/bot/me` (prints the bot name)                       |
-| `longpoll`    | `GET /api/v1/bot/updates` reachable                                            |
+| `longpoll`    | `GET /api/v1/bot/updates` reachable, or retired by the server (410 `longpoll_retired`) with the bot stream enabled |
 
 Every partial load failure also emits one ERROR line prefixed
 `CHATLYTICS PLUGIN FAILED TO LOAD:` — a stable grep target in the gateway
