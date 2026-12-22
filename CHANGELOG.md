@@ -59,6 +59,12 @@
 - On a stripped turn a successful `memory` result shows no `usage` or `entry_count`, and a
   duplicate add reads "Entry added.", so adding text can't probe whether it is stored.
 
+### Fixed
+
+- **The doctor no longer fails on servers that retired long-poll.** A 410 `longpoll_retired`
+  from `GET /api/v1/bot/updates` passes when the bot stream probe reports it enabled, and fails
+  when it doesn't. Any other 410 still fails.
+
 ### Known gap
 
 - Compaction's summary call and MoA's reference calls don't go through `llm_request`

@@ -18,7 +18,10 @@ b. config readable + auth token present (``CHATLYTICS_BOT_TOKEN`` preferred,
    legacy ``CHATLYTICS_API_KEY`` fallback)
 c. base_url reachable — ``GET /health``
 d. token valid — ``GET /api/v1/bot/me`` (prints the bot name)
-e. longpoll endpoint reachable — ``GET /api/v1/bot/updates``
+e. longpoll endpoint — ``GET /api/v1/bot/updates``. 200 passes. A server that
+   has retired long-poll answers 410 ``longpoll_retired``; the stream is then
+   the only way to receive, so the check passes only if the stream probe (g)
+   finds it enabled. Any other status fails.
 f. hermes-agent version >= plugin floor (no-downgrade guard)
 g. bot stream enabled? — a NON-consuming probe of ``/api/v1/bot/stream``:
    an upgrade request WITHOUT the subprotocol. The server answers 426 when
@@ -181,8 +184,19 @@ def check_bot_me(client: httpx.Client) -> CheckResult:
     return True, "token valid (200 from /api/v1/bot/me; no bot name in payload)"
 
 
+def _is_longpoll_retired(resp: httpx.Response) -> bool:
+    """True for the server's ``410 {"error": "longpoll_retired"}`` answer."""
+    if resp.status_code != 410:
+        return False
+    try:
+        payload: Any = resp.json()
+    except ValueError:
+        return False
+    return isinstance(payload, dict) and payload.get("error") == "longpoll_retired"
+
+
 def check_longpoll(client: httpx.Client) -> CheckResult:
-    """(e) longpoll endpoint reachable — GET /api/v1/bot/updates (1s hold)."""
+    """(e) longpoll reachable (1s hold), or retired with the stream enabled."""
     try:
         resp = client.get(
             "/api/v1/bot/updates",
@@ -192,6 +206,10 @@ def check_longpoll(client: httpx.Client) -> CheckResult:
         return False, f"GET /api/v1/bot/updates failed: {map_connect_error(exc=exc)}"
     if resp.status_code == 200:
         return True, "longpoll endpoint reachable (GET /api/v1/bot/updates 200)"
+    if _is_longpoll_retired(resp):
+        # No long-poll to fall back to: a dead stream means no inbound at all.
+        ok, stream_message = check_stream(client, required=True)
+        return ok, f"long-poll is retired on this server, the stream is used: {stream_message}"
     if resp.status_code == 404:
         return False, (
             "GET /api/v1/bot/updates returned 404 — the chatlytics server "
@@ -204,8 +222,12 @@ def check_longpoll(client: httpx.Client) -> CheckResult:
     )
 
 
-def check_stream(client: httpx.Client) -> CheckResult:
-    """(g) bot stream on? Non-consuming probe (no subprotocol → 426 / 404)."""
+def check_stream(client: httpx.Client, *, required: bool = False) -> CheckResult:
+    """(g) bot stream on? Non-consuming probe (no subprotocol → 426 / 404).
+
+    ``required`` fails the 404 (stream off) answer, for servers with no
+    long-poll to fall back to.
+    """
     import base64
     import os as _os
 
@@ -225,6 +247,11 @@ def check_stream(client: httpx.Client) -> CheckResult:
         return True, (
             "bot stream ENABLED — transport auto receives over the WebSocket "
             "stream"
+        )
+    if resp.status_code == 404 and required:
+        return False, (
+            "bot stream not enabled on this server (404), so the bot cannot "
+            "receive messages; enable the stream on the server"
         )
     if resp.status_code == 404:
         return True, (

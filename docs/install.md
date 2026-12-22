@@ -117,7 +117,8 @@ python -m chatlytics_hermes.doctor --base-url http://192.168.1.133:8050 --token 
 Six checks, `PASS`/`FAIL` per line, non-zero exit on any failure:
 plugin-dir, config (token present), hermes-agent floor, `GET /health`,
 `GET /api/v1/bot/me` (prints the bot name), `GET /api/v1/bot/updates`
-(longpoll). FAIL lines carry symptom → fix hints. See
+(longpoll; if the server has retired it, the bot stream must be enabled
+instead). FAIL lines carry symptom → fix hints. See
 [troubleshooting.md](troubleshooting.md).
 
 ## 4. Updating the plugin
