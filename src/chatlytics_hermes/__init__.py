@@ -35,7 +35,22 @@ BL-01, HI-01, HI-03 surfaced by the v2.0 milestone-wide review
 (``.planning/v2.0-MILESTONE-CODE-REVIEW.md``); Phase 8 fixes them and
 un-xfails the markers.
 """
+from typing import Any
+
 from ._version import __version__
-from .adapter import register
+
+
+def register(ctx: Any) -> None:
+    """The entry point. Imports the adapter only now, when the host registers the plugin.
+
+    DO NOT import ``.adapter`` at module level (issue #42). hermes-agent also loads this package
+    from its model-provider scan, which runs while ``agent.model_metadata`` is itself being
+    imported. The adapter needs the host's gateway modules, so an import there runs into the
+    half-loaded host and fails, in every new process: each ``hermes status`` logged a warning.
+    """
+    from .adapter import register as register_adapter
+
+    register_adapter(ctx)
+
 
 __all__ = ["register", "__version__"]

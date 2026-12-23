@@ -14,6 +14,11 @@
   `retry_after`. The host used to resend it at once, and the same cap refused that too. The reply now
   waits for the cap's window (at most 60 seconds) and is sent then. Hourly, daily and quiet-hours
   refusals fail at once, as before.
+- **Short `hermes` commands no longer log a failed import (#42).** With the plugin installed by pip,
+  `hermes status`, `hermes gateway status` and others logged "importing hermes-agent's modules failed"
+  each time they ran, because the host loads the package while it is itself half imported. The adapter
+  is now imported only when the host registers the plugin. A failure that does last is logged once per
+  distinct error, and once more when it is over.
 
 ### Changed
 
