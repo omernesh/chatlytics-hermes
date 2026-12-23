@@ -53,7 +53,7 @@ async def _post(adapter: ChatlyticsAdapter, payload: Dict[str, Any]) -> httpx.Re
 
 
 def _msg(text: str, mid: str | None = None, chat: str = CHAT) -> Dict[str, Any]:
-    body: Dict[str, Any] = {"chatId": chat, "text": text, "senderId": "user-1"}
+    body: Dict[str, Any] = {"chatId": chat, "text": text, "senderId": "15550002222@c.us"}
     if mid is not None:
         body["messageId"] = mid
     return body
@@ -89,7 +89,7 @@ async def test_the_webhook_source_is_built_by_the_adapters_build_source(mock_hea
         assert (await _post(adapter, body)).status_code == 200
         assert len(calls) == 1
         src = events[0].source
-        assert (src.chat_id, src.user_id, src.chat_type) == (CHAT, "user-1", "group")
+        assert (src.chat_id, src.user_id, src.chat_type) == (CHAT, "15550002222@c.us", "group")
         assert src.message_id == "M-src"
     finally:
         await adapter.disconnect()
@@ -100,7 +100,7 @@ async def test_a_control_envelope_source_goes_through_build_source() -> None:
     seen: List[Any] = []
     real = adapter.build_source
     adapter.build_source = lambda *a, **k: seen.append(k) or real(*a, **k)  # type: ignore[assignment]
-    adapter._control_event({"entity_jid": CHAT, "sender_jid": "user-1", "chat_type": "group"}, text="/stop")
+    adapter._control_event({"entity_jid": CHAT, "sender_jid": "15550002222@c.us", "chat_type": "group"}, text="/stop")
     assert len(seen) == 1
 
 

@@ -68,6 +68,8 @@ bot-module config ("channel-prompts" module). The adapter sets it on
 ephemeral system-prompt channel: it is applied at API-call time and **never
 persisted to the transcript**.
 
+- A webhook's value counts only when its signature was verified (`CHATLYTICS_WEBHOOK_SECRET`). From an
+  unsigned webhook it is ignored, as if the server had sent none.
 - When the server sends no value, the adapter falls back to the local
   `config.yaml` `channel_prompts` map via the harness's
   `resolve_channel_prompt`.

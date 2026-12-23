@@ -54,7 +54,7 @@ async def _post(adapter: ChatlyticsAdapter, payload: Dict[str, Any]) -> httpx.Re
 
 
 def _msg(text: str, mid: str | None = None, chat: str = CHAT) -> Dict[str, Any]:
-    body: Dict[str, Any] = {"chatId": chat, "text": text, "senderId": "user-1"}
+    body: Dict[str, Any] = {"chatId": chat, "text": text, "senderId": "15550002222@c.us"}
     if mid is not None:
         body["messageId"] = mid
     return body
