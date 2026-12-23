@@ -18,6 +18,10 @@
   `retry_after`. The host used to resend it at once, and the same cap refused that too. The reply now
   waits for the cap's window (at most 60 seconds) and is sent then. Hourly, daily and quiet-hours
   refusals fail at once, as before.
+- **A bot whose stream stays down now says so (#41).** After the first WARNING a lasting outage was
+  logged only at DEBUG. After 5 minutes without a stream the log now has an ERROR with the last failure,
+  repeated every hour, and a WARNING when the bot receives again. `chatlytics_health` reports `down_s`,
+  the seconds without a stream, for each bot.
 - **Short `hermes` commands no longer log a failed import (#42).** With the plugin installed by pip,
   `hermes status`, `hermes gateway status` and others logged "importing hermes-agent's modules failed"
   each time they ran, because the host loads the package while it is itself half imported. The adapter

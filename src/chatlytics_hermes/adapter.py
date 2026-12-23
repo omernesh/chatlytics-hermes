@@ -160,6 +160,10 @@ _STREAM_FORCED_RETRY_S: float = 60.0
 # A bot whose token the stream rejected (4401/4403 or HTTP 401/403) is
 # stopped; it retries this rarely (a rotated token needs a config update).
 _STREAM_AUTH_RETRY_S: float = 300.0
+# chatlytics-hermes#41: a stream that stays down is an ERROR after this long, repeated this often. Before,
+# a lasting outage was one WARNING and then only DEBUG lines, so nobody saw it until a manual check.
+_STREAM_DOWN_ALERT_S: float = 300.0
+_STREAM_DOWN_REPEAT_S: float = 3600.0
 
 # v4.3.0: control-envelope action set (chatlytics v5.4 wire contract).
 # ``kind=="control"`` envelopes carry one of these in ``action``; anything
@@ -887,6 +891,8 @@ class _BotConn:
         "transport",
         "transport_since",
         "transport_detail",
+        "down_from",
+        "down_alerted",
         "own_session",
         "own_session_confirmed",
         "own_session_probe",
@@ -918,6 +924,14 @@ class _BotConn:
         self.transport: str = "starting"
         self.transport_since: float = time.time()
         self.transport_detail: str = ""
+        # time.monotonic() of when the stream was last seen down, None while it is open or was never tried,
+        # and of the last ERROR about it (chatlytics-hermes#41).
+        self.down_from: Optional[float] = None
+        self.down_alerted: Optional[float] = None
+
+    def down_s(self) -> Optional[int]:
+        """Seconds without an open stream; None while it is open."""
+        return None if self.down_from is None else int(time.monotonic() - self.down_from)
 
     def set_transport(self, transport: str, detail: str = "") -> bool:
         """Record the live inbound transport; True when it CHANGED."""
@@ -2264,6 +2278,12 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         def _on_open(hello: Dict[str, Any]) -> None:
             nonlocal unavailable_logged
             unavailable_logged = False  # the next outage is a new episode
+            if conn.down_alerted is not None:
+                logger.warning(
+                    "%schatlytics inbound: bot fp=%s is receiving again after %d min without a stream",
+                    tag, conn.fp, (conn.down_s() or 0) // 60,
+                )
+            conn.down_from = conn.down_alerted = None
             if conn.set_transport("stream", f"conn_id={hello.get('conn_id')}"):
                 logger.info(
                     "%schatlytics inbound: STREAM connected (conn_id=%s, "
@@ -2276,6 +2296,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         async def _on_envelope(env: Dict[str, Any]) -> None:
             await self._dispatch_envelope(env, conn)
 
+        conn.down_from, conn.down_alerted = time.monotonic(), None
         while self._running:
             client = conn.client
             if client is None:
@@ -2302,6 +2323,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 outcome = StreamOutcome(error=f"unexpected {type(exc).__name__}")
             if not self._running:
                 return
+            if conn.down_from is None:
+                conn.down_from = time.monotonic()
 
             if outcome.unavailable:
                 conn.set_transport(
@@ -2320,6 +2343,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     _STREAM_FORCED_RETRY_S,
                 )
                 unavailable_logged = True
+                self._alert_stream_down(conn, tag, outcome.describe())
                 attempt = 0
                 await asyncio.sleep(_STREAM_FORCED_RETRY_S)
                 continue
@@ -2403,7 +2427,25 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     delay,
                 )
                 last_failure = cls
+            self._alert_stream_down(conn, tag, failure)
             await asyncio.sleep(delay)
+
+    def _alert_stream_down(self, conn: "_BotConn", tag: str, failure: str) -> None:
+        """One ERROR once the stream has been down for a while, then a reminder (chatlytics-hermes#41).
+
+        Not called for a rejected token: that logs its own ERROR on every retry.
+        """
+        now = time.monotonic()
+        if conn.down_from is None or now - conn.down_from < _STREAM_DOWN_ALERT_S:
+            return
+        if conn.down_alerted is not None and now - conn.down_alerted < _STREAM_DOWN_REPEAT_S:
+            return
+        conn.down_alerted = now
+        logger.error(
+            "%schatlytics inbound: bot fp=%s has had NO stream for %d min, so it receives no messages. Last "
+            "failure: %s. It keeps retrying by itself; check that the chatlytics server is reachable.",
+            tag, conn.fp, (conn.down_s() or 0) // 60, failure,
+        )
 
     def inbound_status(self) -> List[Dict[str, Any]]:
         """Per-bot inbound transport report (no secrets — fingerprints only)."""
@@ -2417,6 +2459,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     "transport": c.transport,
                     "since": int(c.transport_since),
                     "detail": c.transport_detail,
+                    "down_s": c.down_s(),
                     "configured": self.transport,
                 }
             )
