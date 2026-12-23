@@ -1476,11 +1476,30 @@ def _written_texts(args: Mapping[str, Any]) -> List[Any]:
     found: List[Any] = [args.get(key) for key in _WRITTEN_FIELDS]
     ops = args.get("operations")
     if isinstance(ops, str):
-        found.append(ops)  # unreadable here; the host may still parse it, so all of it counts
+        found.append(ops)  # all of it counts, in case the host reads what this can't
     elif isinstance(ops, list):
-        for op in ops:
-            found += [op.get(key) for key in _WRITTEN_FIELDS] if isinstance(op, Mapping) else [op]
+        found += [op for op in ops if not isinstance(op, Mapping)]
+    for op in _operations(ops):
+        found += [op.get(key) for key in _WRITTEN_FIELDS]
     return found
+
+
+def _operations(ops: Any) -> List[Mapping[str, Any]]:
+    """``operations`` as the host will run it: a list or one object, each of them possibly as a JSON string.
+
+    hermes-agent decodes a string after this hook (``coerce_tool_args``), and an escape such as ``\\u0043``
+    hides a marker until then (chatlytics-hermes#50). A string that isn't JSON has no operations.
+    """
+    if isinstance(ops, str):
+        try:
+            ops = json.loads(ops)
+        except ValueError:
+            return []
+    if isinstance(ops, Mapping):
+        return [ops]
+    if not isinstance(ops, list):
+        return []
+    return [found for op in ops for found in ([op] if isinstance(op, Mapping) else _operations(op) if isinstance(op, str) else [])]
 
 
 def _context_line_texts() -> Tuple[str, ...]:
@@ -1507,6 +1526,81 @@ def _plants_a_context_line(tool_name: Any, raw_args: Any) -> bool:
     texts = [raw_args] if args is None else _written_texts(args)
     blob = "\n".join(t if isinstance(t, str) else json.dumps(t, ensure_ascii=False, default=str) for t in texts if t is not None)
     return any(mark in blob for mark in _context_line_texts())
+
+
+_STORE_FULL = "memory_has_no_room"
+_STORE_UNCHECKED = "memory_change_not_checked"
+
+
+def _store_changes(tool_name: Any, raw_args: Any) -> List[Tuple[str, str, str, str]]:
+    """``(target, action, old_text, text)`` of every change this call makes to the built-in memory, in order."""
+    base, is_mcp = _base_name(tool_name)
+    if base == _WRAPPER and not is_mcp:
+        entries = _wrapped_calls(raw_args if isinstance(raw_args, dict) else (_as_args(raw_args) or {}))
+        return [change for name, arguments in entries or () for change in _store_changes(name, arguments)]
+    args = None if is_mcp or base not in _MEMORY_TOOLS else _as_args(raw_args)
+    if args is None:
+        return []
+    target = "user" if args.get("target") == "user" else "memory"
+    return [
+        (target, str(op.get("action") or ""), str(op.get("old_text") or ""),
+         str(next((op[key] for key in _WRITTEN_FIELDS if op.get(key)), "")))
+        for op in (_operations(args.get("operations")) or [args])
+    ]
+
+
+def _store_problem(changes: List[Tuple[str, str, str, str]], stripped: bool) -> Optional[str]:
+    """What only the stored entries can tell about a memory change (chatlytics-hermes#50), or None.
+
+    - On a turn without the owner's memory, an add that wouldn't fit as a new entry is refused before it runs.
+      The host answers "already exists" ahead of its size check, so on a full store the two answers would tell
+      whether a text is stored. DO NOT look at whether it is: the answer must be the same.
+    - A patch splices its text into an entry, so two clean pieces can make a context line's marker. An entry
+      that already held it may still be patched, so the owner can clean one up.
+    """
+    if not stripped and not any(old for _, _, old, _ in changes):
+        return None
+    try:
+        from tools.memory_tool import load_on_disk_store
+        from tools.memory_tool_store import ENTRY_DELIMITER
+    except ImportError:
+        return None  # hermes-agent before the split store: it has no patch, and no limit to read from here
+    store = load_on_disk_store()
+    entries = {"memory": list(store.memory_entries), "user": list(store.user_entries)}
+    limits = {"memory": store.memory_char_limit, "user": store.user_char_limit}
+    for target, action, old, text in changes:
+        held = entries[target]
+        if action == "add":
+            held.append(text.strip())
+            if stripped and len(ENTRY_DELIMITER.join(held)) > limits[target]:
+                return _STORE_FULL
+        elif old and action != "remove":
+            for i, entry in enumerate(held):
+                held[i] = entry.replace(old, text, 1)
+                if any(mark in held[i] and mark not in entry for mark in _context_line_texts()):
+                    return _CONTEXT_LINE_REFUSED
+    return None
+
+
+def _check_store(tool_name: Any, args: Any, session_id: Any, task_id: Any, turn_id: Any) -> Optional[Dict[str, str]]:
+    """The last check of a call every other rule allows: DO NOT run it earlier, where its answer could tell a
+    turn that may not patch the owner's memory what an entry holds."""
+    try:
+        changes = _store_changes(tool_name, args)
+        if not changes:
+            return None
+        scope = _scope_for(session_id, task_id)
+        reason = _store_problem(changes, stripped=scope is not None and not scope.owner_memory)
+    except Exception:  # noqa: BLE001 -- a memory write that can't be checked is refused
+        logger.exception("chatlytics-hermes#50: could not check a memory change against the store")
+        reason = _STORE_UNCHECKED
+    if reason is None:
+        return None
+    logger.warning(
+        "chatlytics#952: memory write refused tool=%s reason=%s turn=%s",
+        _LOGGABLE_NAME.sub("?", str(tool_name or ""))[:64], reason, turn_id,
+    )
+    return {"action": "block", "message": _refusal_text(reason, _NO_SCOPE)}
 
 
 def _check_one(tool_name: Any, raw_args: Any, scope: SummonScope) -> Optional[Refusal]:
@@ -1628,6 +1722,13 @@ def _refusal_text(reason: str, scope: SummonScope) -> str:
             f"Refused ({reason}): a memory entry can't hold the text of a Chatlytics context line, its marker "
             "or its reference. Nothing was saved. Save the fact without that text, or not at all."
         )
+    if reason == _STORE_FULL:
+        return (
+            f"Refused ({reason}): the memory has no room for this. Nothing was saved. A shorter entry may fit. "
+            "If it doesn't, say that you could not save it."
+        )
+    if reason == _STORE_UNCHECKED:
+        return f"Refused ({reason}): this memory change could not be checked. Nothing was saved. Do not try again on this turn."
     if reason in (_MEMORY_CHANGE_REFUSED, _PROVIDER_REFUSED):
         return (
             f"Refused ({reason}): on this turn the reply reaches people other than the bot's owner, so the "
@@ -1669,6 +1770,12 @@ def _log_refused(refusal: Refusal, scope: SummonScope, turn_id: Any) -> None:
 def pre_tool_call(
     tool_name: Any = "", args: Any = None, session_id: Any = "", task_id: Any = "", turn_id: Any = "", **_: Any
 ) -> Optional[Dict[str, str]]:
+    """The ``pre_tool_call`` hook: every rule on the call itself, then the one that needs the memory store."""
+    refused = _check_call(tool_name, args, session_id, task_id, turn_id)
+    return refused if refused is not None else _check_store(tool_name, args, session_id, task_id, turn_id)
+
+
+def _check_call(tool_name: Any, args: Any, session_id: Any, task_id: Any, turn_id: Any) -> Optional[Dict[str, str]]:
     """hermes-agent ``pre_tool_call``: None for every turn that isn't summoned.
 
     DO NOT CHANGE: this must not raise or return None on a failure of its own. Most host paths
@@ -1680,7 +1787,9 @@ def pre_tool_call(
         planted = _plants_a_context_line(tool_name, args)
     except Exception:  # noqa: BLE001 -- a memory write that can't be checked is refused
         logger.exception("chatlytics#952: could not check a tool call for a context line")
-        planted = _base_name(tool_name)[0] in _MEMORY_TOOLS
+        # A wrapper may hold a memory write, and a host that doesn't unwrap it first runs it unchecked (#50).
+        base, is_mcp = _base_name(tool_name)
+        planted = base in _MEMORY_TOOLS or (base == _WRAPPER and not is_mcp)
     if planted:
         logger.warning(
             "chatlytics#952: memory write refused tool=%s reason=%s turn=%s",
