@@ -19,7 +19,7 @@ Six checks, `PASS`/`FAIL` per line, exits non-zero on any failure:
 | `hermes-agent` | installed hermes-agent meets the plugin floor (no-downgrade guard) |
 | `health` | base_url reachable — `GET /health` |
 | `bot-me` | token valid — `GET /api/v1/bot/me` (prints the bot name) |
-| `longpoll` | `GET /api/v1/bot/updates` reachable (404 = server predates the bot-updates contract). If the server has retired long-poll (410 `longpoll_retired`), passes only when a probe of `/api/v1/bot/stream` finds the bot stream enabled |
+| `stream` | the bot stream is enabled on the server: a probe of `/api/v1/bot/stream` answers 426. A 404 fails, because the bot cannot receive |
 
 Second move: grep the gateway log for the stable load-failure prefix —
 every partial load failure emits exactly one line:
@@ -30,7 +30,7 @@ CHATLYTICS PLUGIN FAILED TO LOAD: <reason + fix>
 
 ## Connection symptom → fix map
 
-The adapter, the longpoll loop, and the doctor all classify connect
+The adapter and the doctor both classify connect
 failures through the same mapper (`diagnostics.map_connect_error`):
 
 | Symptom | Likely cause | Fix |
@@ -38,7 +38,7 @@ failures through the same mapper (`diagnostics.map_connect_error`):
 | connect **timeout** | dead Tailscale-style IP in `CHATLYTICS_BASE_URL` (TCP half-connects, HTTP hangs) | use the LAN URL on-prem (e.g. `http://192.168.1.133:8050`) or `https://node.chatlytics.ai` |
 | **connection refused** | wrong host/port | fix `CHATLYTICS_BASE_URL` |
 | **401** | bad/rotated token | rotate via the chatlytics admin; update `CHATLYTICS_BOT_TOKEN` |
-| **502** | Cloudflare tunnel concurrent-longpoll limit on the public DNS name | switch the gateway to the LAN base_url |
+| **502** | the proxy or tunnel in front of the gateway can't reach it | check the chatlytics service; on-prem, use the LAN base_url |
 
 ## Specific failures
 
@@ -47,7 +47,7 @@ failures through the same mapper (`diagnostics.map_connect_error`):
 Plugin **< 4.5.2** on hermes-agent 0.16+. The real
 `hermes_cli.plugins.PluginContext` exposes neither `get_platform` nor a
 `platforms` mapping — the only accessors older tool wrappers probed — so
-every `chatlytics_*` tool failed even while the longpoll loop was alive.
+every `chatlytics_*` tool failed even while the inbound loop was alive.
 **Fix:** update to >= 4.5.2 (`hermes plugins update chatlytics`, then restart the
 gateway). v4.5.2 adds a module-level
 `_LIVE_ADAPTERS` registry that `connect()` populates and the tool wrapper
@@ -80,7 +80,7 @@ on the systemd unit (process env) no longer applies, so senders it used to
 admit are refused and DMs get pairing codes (#5). Put the variable in the
 profile's `.env`, list the sender in `allow_admin_from`, or approve the
 pairing code. Since v4.8.2 an owner listed in `allow_admin_from` /
-`group_allow_admin_from` is always admitted (authenticated longpoll, or a
+`group_allow_admin_from` is always admitted (authenticated bot stream, or a
 signed webhook), and every refused message is logged at WARNING with
 `will be REFUSED by the gateway's authorization: <reason>`.
 
@@ -101,14 +101,7 @@ Two known causes:
    serves stale code. Move backups to a sibling dir such as
    `~/.hermes/plugin-backups/`. See [install.md](install.md).
 
-### `longpoll GET transport error ()` log spam
-
-Plugin **< 4.1.1**: the longpoll GET inherited a 30s client timeout against
-the server's 25s hold, so empty polls occasionally tripped a `ReadTimeout`
-(which httpx stringifies to `()`). Fixed in 4.1.1 with an explicit
-per-request read timeout of hold + 15s. Update the plugin.
-
-### Every message is delivered twice (longpoll mode)
+### Every message is delivered twice (pull mode)
 
 The bot's `webhook_url` is still set on the chatlytics side, so the server
 POSTs AND queues. Set the bot to queue-only (`webhook_url: null`) when using
@@ -119,14 +112,14 @@ POSTs AND queues. Set the bot to queue-only (`webhook_url: null`) when using
 - Plugin < 4.3.0 doesn't advertise `caps=control`, so the server withholds
   control envelopes entirely — update the plugin.
 - Webhook inbound mode never receives control envelopes (they ride the
-  longpoll) — switch to `CHATLYTICS_INBOUND_MODE=longpoll`.
+  bot stream) — switch to `CHATLYTICS_INBOUND_MODE=longpoll`.
 - A chatlytics server older than v5.4 has no conversation-command floor.
 
 ### Approval/clarify questions fail with 409 `gateway_not_control_capable`
 
 The server refuses `POST /api/v1/bot/questions` from gateways that didn't
-advertise `caps=control` on their longpoll. The gateway must run longpoll
-inbound mode on plugin >= 4.3.0 (the question flow itself needs >= 4.5.0).
+advertise the `control` capability. The gateway must run pull mode
+(`inbound_mode: longpoll`) on plugin >= 4.3.0 (the question flow itself needs >= 4.5.0).
 See [approvals.md](approvals.md).
 
 ### Replies fail with 400 `"chatId and session are required"`
@@ -134,7 +127,7 @@ See [approvals.md](approvals.md).
 This only occurs in **legacy operator-key mode** (`CHATLYTICS_API_KEY`).
 The outbound send couldn't resolve a WAHA session for the chat. In webhook
 mode set `extra.session` (or `CHATLYTICS_SESSION`, deprecated v4.5.8); in
-longpoll mode the session resolves automatically from each inbound
+pull mode the session resolves automatically from each inbound
 envelope — for proactive sends to chats with no inbound history, set the
 fallback too. When using bot-token auth (`CHATLYTICS_BOT_TOKEN`) the
 session is pinned server-side and this error should not occur.
@@ -145,12 +138,21 @@ session is pinned server-side and this error should not occur.
 outside every allowed root. See the allowlist section in
 [configuration.md](configuration.md).
 
-### Longpoll degraded WARNINGs during a chatlytics restart
+### The bot receives nothing: `server has no stream route (HTTP 404)`
 
-Expected and self-healing: the loop logs ONE WARNING on healthy→degraded
-and one INFO on recovery, retrying on a 1s→30s jittered backoff forever.
-**Do not restart the gateway** — it reconnects on its own. If it never
-recovers, the WARNING's symptom→fix hint (table above) tells you why.
+The bot stream is off on the chatlytics server (404), or the server is too old
+(426). Enable the stream on the server. The bot retries every 60 s and recovers
+by itself; no gateway restart is needed.
+
+### `transport 'longpoll' is ignored` at startup
+
+The server retired long-poll. Remove `CHATLYTICS_TRANSPORT` /
+`extra.transport`. Leave `inbound_mode: longpoll` as it is: it means pull mode.
+
+### Stream reconnect messages during a chatlytics restart
+
+Expected and self-healing: the bot reconnects with jittered backoff.
+**Do not restart the gateway.**
 
 ### WhatsApp-side errors
 

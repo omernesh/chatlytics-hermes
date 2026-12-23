@@ -69,21 +69,13 @@ def _mock_gateway(router: respx.Router) -> None:
     router.get("/api/v1/bot/me").mock(
         return_value=httpx.Response(200, json={"bot": {"name": "TestBot"}})
     )
-    # Longpoll GET: empty batches keep the loop harmlessly idle for the
-    # short life of the test.
-    router.get("/api/v1/bot/updates").mock(
-        return_value=httpx.Response(200, json={"envelopes": [], "cursor": "c0"})
-    )
-    router.post("/api/v1/bot/updates/ack").mock(
-        return_value=httpx.Response(200, json={"acked": 0, "cursor": "c0"})
-    )
 
 
-# --- E2E: longpoll-only connect() makes tools resolvable on a bare ctx -----
+# --- E2E: pull-only connect() makes tools resolvable on a bare ctx -----
 
 
-async def test_health_and_login_work_on_longpoll_only_gateway() -> None:
-    """The BotDaddy repro: bare PluginContext + longpoll inbound. After
+async def test_health_and_login_work_on_pull_only_gateway() -> None:
+    """The BotDaddy repro: bare PluginContext + pull inbound. After
     connect(), chatlytics_health / chatlytics_login resolve the live
     adapter via the registry fallback and return real /health truth."""
     adapter = _make_adapter("longpoll")
@@ -124,7 +116,7 @@ async def test_connect_accepts_is_reconnect_keyword() -> None:
     kwarg passed), but the FIRST reconnect raised ``TypeError:
     ChatlyticsAdapter.connect() got an unexpected keyword argument
     'is_reconnect'`` -- which the framework could not recover from, so the
-    inbound longpoll consumer stayed dead until a full gateway restart
+    inbound consumer stayed dead until a full gateway restart
     (observed in production: 55h dead consumer -> bot_longpoll_queue_undrained
     alert). This locks in the fix so a future edit to connect()'s signature
     cannot silently reintroduce the crash-loop.
@@ -169,7 +161,7 @@ async def test_disconnect_is_identity_guarded() -> None:
     _register_live_adapter(old)
     _register_live_adapter(new)  # reconnect superseded `old`
 
-    await old.disconnect()  # no client/runner/poll task — pure teardown
+    await old.disconnect()  # no client/runner/inbound task — pure teardown
     assert _LIVE_ADAPTERS.get("chatlytics") is new
 
     _unregister_live_adapter(new)
@@ -588,7 +580,7 @@ async def test_two_connected_gateways_send_on_the_bearer_of_the_turns_profile(
     token_a, token_b = "sk_bot_" + "A" * 43, "sk_bot_" + "B" * 43
 
     async def _idle(_self: Any, _conn: Any) -> None:
-        # This test is about the bearer. Two real poll loops against respx hung it.
+        # This test is about the bearer. Two real inbound loops against respx hung it.
         await asyncio.Event().wait()
 
     monkeypatch.setattr(ChatlyticsAdapter, "_inbound_loop", _idle)

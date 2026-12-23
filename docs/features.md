@@ -1,50 +1,39 @@
-# Features: longpoll durability, control envelopes, channel prompts, progress bubbles
+# Features: inbound bot stream, control envelopes, channel prompts, progress bubbles
 
 > Applies to plugin **v5.7.0**. Everything below is verified behavior in
 > `src/chatlytics_hermes/adapter.py`; wire contracts are noted where the
 > chatlytics server is the counterpart.
 
-## Durable longpoll (v4.2.0, hardened v4.5.1)
+## Inbound bot stream (v5.0.0)
 
-In `longpoll` inbound mode the poll loop is designed to survive anything
-short of `disconnect()`:
+In pull mode (`inbound_mode: longpoll`, an old name that now means "pull mode
+over the bot stream") each bot holds one WebSocket to
+`GET /api/v1/bot/stream` and reconnects by itself until `disconnect()`:
 
-- **Normal retry events** — connection refused/reset/timeout, non-200
-  responses, AND the chatlytics graceful-shutdown signal (empty 200 +
-  `Connection: close` on server restart) all take a bounded jittered backoff
-  ladder: **1s → 2s → 5s → 15s → 30s cap**, jitter up to +25%, **never gives
-  up**, resets on success. A chatlytics restart or deploy therefore needs
-  **no manual gateway restart** — the consumer reconnects on its own within
-  seconds.
-- **State-change-only logging** — one WARNING on healthy→degraded (with an
-  actionable symptom→fix hint, see [troubleshooting.md](troubleshooting.md)),
-  one INFO on recovery. Per-attempt records are DEBUG, so a long outage
-  cannot flood logs. Since v4.5.1 a degraded-reason *change* (e.g. transport
-  error → HTTP 401) also logs at the new reason's level.
-- **The loop exits ONLY on `CancelledError`** (v4.5.1). Any other exception
-  — including bugs — logs an ERROR with a full traceback (once per distinct
-  error class, DEBUG thereafter) and takes the same backoff path. Belt and
-  suspenders: `connect()` attaches a done-callback that logs an unmissable
-  `"chatlytics longpoll task EXITED"` ERROR if the task ever completes
-  non-cancelled.
-- **Cursor semantics** — `400 invalid_cursor` resets the cursor; a healthy
-  empty batch loops immediately without acking; non-200 acks are logged
-  (401 → ERROR with rotate-token guidance; otherwise WARNING — the read
-  pointer did not advance and envelopes re-deliver).
-- **Timeouts that fit the hold** — the server holds the GET up to 25s
-  (`timeout_ms=25000`); the poll uses an explicit per-request read timeout of
-  hold + 15s, so empty polls never trip the spurious
-  `longpoll GET transport error ()` ReadTimeout (fixed v4.1.1).
+- **Transient endings** — transport errors, 503/429/409/5xx refusals, close
+  1012/1013 and a silent socket (no ping or frame for 75 s) reconnect with
+  jittered backoff, resuming from the last acked cursor. Redelivered
+  envelopes are dropped by id.
+- **No stream route (404/426)** — the stream is off on the server, or the
+  server is too old. The bot's state is `stopped`, one ERROR says it is NOT
+  receiving, and it retries every 60 s. It recovers by itself once the stream
+  is enabled. There is no other way to receive: the server retired long-poll.
+- **Token rejected (401/403, close 4401/4403)** — that bot is stopped and
+  retried every 5 min. Other bots are unaffected.
+- **Another consumer on the same token** (4409, `duplicate_consumer`) — long,
+  growing backoff and a warning.
+- A done-callback logs `"chatlytics inbound task EXITED"` at ERROR if the
+  inbound task ever ends without being cancelled.
 
 ## Control envelopes + `caps=control` (v4.3.0)
 
 WhatsApp users can drive conversation commands by typing them in the chat:
 the chatlytics server (v5.4+) intercepts slash commands **server-side**,
 before bot dispatch, and forwards the conversation-control ones to the
-gateway as `kind: "control"` envelopes over the existing longpoll channel.
+gateway as `kind: "control"` envelopes over the bot stream.
 
-**Capability negotiation:** every longpoll GET carries `caps=control`
-alongside `cursor`/`timeout_ms`. The server records it per-poll and only
+**Capability negotiation:** every stream connection sends
+`caps: ["control"]` in its `ready` frame. The server records it and only
 emits control envelopes to caps-advertising gateways, so pre-4.3.0 gateways
 never see shapes they would mis-dispatch as message text. There is no
 response handshake; ack is unchanged. (Webhook-mode gateways never advertise
@@ -72,7 +61,7 @@ the existing dispatch path unchanged, sharing the same seq/ack space.
 
 ## Per-channel prompts (v4.5.0)
 
-Inbound MESSAGE envelopes (longpoll) and webhook payloads may carry an
+Inbound MESSAGE envelopes (stream) and webhook payloads may carry an
 additive **`channel_prompt`** field — sourced from the server-side
 bot-module config ("channel-prompts" module). The adapter sets it on
 `MessageEvent.channel_prompt`, the Hermes harness's native per-turn
@@ -136,7 +125,7 @@ and the adapter omits the `session` field entirely.
 
 In legacy mode the adapter resolves it per-send: (1) the per-chat session
 recorded from inbound (the webhook handler records a payload's top-level
-`session`; every longpoll envelope carries `session_id`), then (2) the
+`session`; every stream envelope carries `session_id`), then (2) the
 `CHATLYTICS_SESSION` / `extra.session` fallback (deprecated v4.5.8 — will
 be removed in v5.0). When neither is available the send fails loudly with
 an operator-actionable error instead of silently dropping the reply.

@@ -14,7 +14,7 @@ from typing import Any, Dict, List
 
 from chatlytics_hermes.adapter import ChatlyticsAdapter, _BotConn
 from tests._fixtures import FakePlatformConfig
-from tests.test_longpoll import BASE_URL, BOT_TOKEN, SESSION_ID
+from tests.test_dispatch import BASE_URL, BOT_TOKEN, SESSION_ID
 
 OWNER = "972500000451@c.us"
 OTHER = "972500000452@c.us"

@@ -60,7 +60,7 @@ class ChatlyticsClient:
         # ``httpx.AsyncClient`` binds an internal connection pool whose locks
         # (and httpcore's anyio primitives) are tied to the event loop that
         # is running when a request is first awaited. The Hermes gateway
-        # constructs this client on its OWN loop (connect() / longpoll), but
+        # constructs this client on its OWN loop (connect() / inbound), but
         # the MCP server later awaits the SAME instance on a DIFFERENT loop —
         # which raised ``RuntimeError: <asyncio.locks.Event ...> is bound to a
         # different event loop`` for every tool call (poll, directory,
@@ -75,7 +75,7 @@ class ChatlyticsClient:
         # fires solely on the cross-loop reuse that triggered the RuntimeError.
         #
         # ``_bound_loop`` captures the loop running at construction time, if
-        # any (the gateway builds this client inside connect()/longpoll, i.e.
+        # any (the gateway builds this client inside connect()/inbound, i.e.
         # on a loop). Constructed with no running loop (tests / sync caller),
         # it stays None and binds to the first loop that issues a request.
         self._client: httpx.AsyncClient = self._build_client()
@@ -196,11 +196,7 @@ class ChatlyticsClient:
         """GET ``{base_url}{path}`` with optional query params.
 
         ``timeout`` defaults to ``httpx.USE_CLIENT_DEFAULT`` so existing
-        callers keep the client-level :data:`DEFAULT_TIMEOUT_SECONDS`. The
-        v4.1 longpoll consumer passes an explicit ``httpx.Timeout`` whose
-        read window MUST exceed the server's long-poll hold (``timeout_ms``)
-        — otherwise every empty poll trips a ReadTimeout. See
-        ``adapter._poll_loop``.
+        callers keep the client-level :data:`DEFAULT_TIMEOUT_SECONDS`.
         """
         return await self._get_client().get(path, params=params, timeout=timeout)
 

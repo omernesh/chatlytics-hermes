@@ -14,8 +14,9 @@ owner replies there:
 ```
 
 The resolution rides back to the gateway as a `question_resolved` control
-envelope on the existing longpoll. **This flow requires longpoll inbound
-mode** — `question_resolved` rides the `caps=control` advertisement, and the
+envelope on the bot stream. **This flow requires pull mode**
+(`inbound_mode: longpoll`, the old name) — `question_resolved` rides the
+`control` capability, and the
 server refuses question POSTs from gateways that didn't advertise it
 (409 `gateway_not_control_capable`).
 

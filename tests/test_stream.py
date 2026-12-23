@@ -1,15 +1,16 @@
 """v5.0.0 — WebSocket bot stream client (chatlytics#793 Phase 3).
 
 Every test runs the REAL adapter (``connect()`` → per-bot ``_inbound_loop``
-→ ``run_stream_once`` / ``_poll_loop``) against a local fake chatlytics
+→ ``run_stream_once``) against a local fake chatlytics
 server built on aiohttp: a ``chatlytics.bot.v1`` WebSocket endpoint plus the
-long-poll, ack, send, health and bot/me routes. No respx — the stream and
+send, health and bot/me routes. The retired long-poll routes are tripwires:
+they answer 410 and any request to them fails the test. No respx — the stream and
 the HTTP calls hit real sockets on 127.0.0.1.
 
 Covered: happy path (hello → ready{caps:["control"]} → env → ack), dedupe
-on ``env.id``, resume cursor, pong under a server heartbeat, watchdog,
-fallback to long-poll on 404 and re-probe switch-over, transient 503 is NOT
-a fallback, 1012/1013 reconnect, 4409 long backoff, 4401 stop, multiplex
+on ``env.id``, resume cursor, pong under a server heartbeat, watchdog, pull
+mode lifecycle, ``transport: longpoll`` ignored with a warning, 404/426 stop
+and recover, transient 503 retried, 1012/1013 reconnect, 4409 long backoff, 4401 stop, multiplex
 (two bots → two sockets → replies on the right bearer), status reporting.
 """
 
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -54,21 +56,20 @@ def _envelope(chat: str, session: str, text: str, mid: str) -> Dict[str, Any]:
 
 
 class FakeServer:
-    """Minimal chatlytics: stream + long-poll + send, per bot token."""
+    """Minimal chatlytics: stream + send, per bot token."""
 
     def __init__(self) -> None:
         self.stream_enabled = True
+        self.disabled_status = 404
         self.next_seq: Dict[str, int] = {}
         self.pending: Dict[str, List[Dict[str, Any]]] = {}  # stream env frames
-        self.lp_pending: Dict[str, List[Dict[str, Any]]] = {}  # long-poll envelopes
         self.refuse: Dict[str, List[Tuple[int, Dict[str, str]]]] = {}
         self.close_next: Dict[str, List[Tuple[int, Optional[Dict[str, Any]]]]] = {}
         self.heartbeat: Optional[float] = None
         self.silent = False  # True: never send anything after hello (watchdog test)
         self.ws_conns: List[Dict[str, Any]] = []  # {token, ready, at, protocol}
         self.acks: List[Tuple[str, str]] = []
-        self.lp_gets: List[str] = []
-        self.lp_acks: List[Tuple[str, str]] = []
+        self.longpoll_hits: List[str] = []  # requests to the retired routes
         self.sends: List[Tuple[str, Dict[str, Any]]] = []
         self.upgrade_attempts: List[Tuple[str, float]] = []
         self.upgrade_headers: List[Dict[str, str]] = []
@@ -101,7 +102,7 @@ class FakeServer:
         self.upgrade_attempts.append((token, time.monotonic()))
         self.upgrade_headers.append(dict(request.headers))
         if not self.stream_enabled:
-            return web.Response(status=404, text="Not Found")
+            return web.Response(status=self.disabled_status, text="Not Found")
         if self.refuse.get(token):
             status, headers = self.refuse[token].pop(0)
             return web.json_response({"error": "refused"}, status=status, headers=headers)
@@ -147,19 +148,9 @@ class FakeServer:
                 break
         return ws
 
-    async def updates(self, request: web.Request) -> web.Response:
-        token = _bearer(request)
-        self.lp_gets.append(token)
-        batch = self.lp_pending.pop(token, [])
-        if not batch:
-            await asyncio.sleep(0.05)
-            return web.json_response({"envelopes": [], "cursor": request.query.get("cursor", "")})
-        return web.json_response({"envelopes": batch, "cursor": f"lp-{len(self.lp_gets)}"})
-
-    async def updates_ack(self, request: web.Request) -> web.Response:
-        body = await request.json()
-        self.lp_acks.append((_bearer(request), body.get("cursor")))
-        return web.json_response({"ok": True})
+    async def retired(self, request: web.Request) -> web.Response:
+        self.longpoll_hits.append(f"{request.method} {request.path}")
+        return web.json_response({"error": "longpoll_retired"}, status=410)
 
     async def send(self, request: web.Request) -> web.Response:
         self.sends.append((_bearer(request), await request.json()))
@@ -174,8 +165,8 @@ class FakeServer:
     async def start(self) -> None:
         app = web.Application()
         app.router.add_get("/api/v1/bot/stream", self.stream)
-        app.router.add_get("/api/v1/bot/updates", self.updates)
-        app.router.add_post("/api/v1/bot/updates/ack", self.updates_ack)
+        app.router.add_get("/api/v1/bot/updates", self.retired)
+        app.router.add_post("/api/v1/bot/updates/ack", self.retired)
         app.router.add_post("/api/v1/send", self.send)
         app.router.add_get("/health", self.health)
         app.router.add_get("/api/v1/bot/me", self.me)
@@ -206,12 +197,7 @@ async def server():
     await srv.start()
     yield srv
     await srv.stop()
-
-
-@pytest.fixture(autouse=True)
-def _stream_env(monkeypatch):
-    # conftest pins the pre-5.0 suites to long-poll; these tests choose.
-    monkeypatch.delenv("CHATLYTICS_TRANSPORT", raising=False)
+    assert srv.longpoll_hits == [], "the retired long-poll routes were called"
 
 
 def _adapter(server: FakeServer, *, transport: Optional[str] = None, extra_tokens=None):
@@ -275,14 +261,45 @@ def test_reconnect_delay_policy() -> None:
     assert StreamOutcome(http_status=401).auth_rejected
 
 
-def test_transport_config_parsing(monkeypatch) -> None:
-    monkeypatch.delenv("CHATLYTICS_TRANSPORT", raising=False)
-    mk = lambda **e: ChatlyticsAdapter(FakePlatformConfig(extra={"bot_token": TOKEN_A, **e}))
-    assert mk().transport == "auto"
-    assert mk(transport="LongPoll").transport == "longpoll"
-    assert mk(transport="bogus").transport == "auto"
+def _mk_adapter(**extra: Any) -> ChatlyticsAdapter:
+    return ChatlyticsAdapter(FakePlatformConfig(extra={"bot_token": TOKEN_A, **extra}))
+
+
+def _retired_warnings(caplog) -> List[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING and "retired long-poll" in r.getMessage()
+    ]
+
+
+@pytest.mark.parametrize("value", ["auto", "stream", "Stream", ""])
+def test_transport_stream_values_are_silent(value: str, caplog) -> None:
+    caplog.set_level(logging.WARNING, logger="chatlytics_hermes.adapter")
+    assert _mk_adapter(transport=value).transport == (value.lower() or "auto")
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize("value", ["longpoll", "LongPoll", " LONGPOLL "])
+def test_transport_longpoll_warns_once_and_becomes_auto(value: str, caplog) -> None:
+    caplog.set_level(logging.WARNING, logger="chatlytics_hermes.adapter")
+    assert _mk_adapter(transport=value).transport == "auto"
+    assert len(_retired_warnings(caplog)) == 1
+    assert len(caplog.records) == 1
+    assert "Remove the setting" in _retired_warnings(caplog)[0]
+
+
+def test_transport_env_wins_and_unknown_values_become_auto(monkeypatch, caplog) -> None:
+    caplog.set_level(logging.WARNING, logger="chatlytics_hermes.adapter")
+    assert _mk_adapter(transport="bogus").transport == "auto"
+    assert "is not one of auto/stream" in caplog.text
+    caplog.clear()
     monkeypatch.setenv("CHATLYTICS_TRANSPORT", "stream")
-    assert mk(transport="longpoll").transport == "stream"  # env wins
+    assert _mk_adapter(transport="longpoll").transport == "stream"
+    assert caplog.records == []
+    monkeypatch.setenv("CHATLYTICS_TRANSPORT", "longpoll")
+    assert _mk_adapter(transport="stream").transport == "auto"
+    assert len(_retired_warnings(caplog)) == 1
 
 
 # --------------------------------------------------------------------------
@@ -304,7 +321,6 @@ async def test_stream_happy_path_ready_caps_ack(server: FakeServer) -> None:
         assert server.acks == [(TOKEN_A, "cur-1")]
         assert a._conns[0].cursor == "cur-1"
         assert a._conns[0].transport == "stream"
-        assert server.lp_gets == []  # never long-polled
         st = a.inbound_status()
         assert st[0]["transport"] == "stream" and st[0]["configured"] == "auto"
         assert "sk_bot_" not in json.dumps(st)
@@ -337,6 +353,7 @@ async def test_reconnect_resumes_cursor_and_dedupes_redelivery(server: FakeServe
         await _until(lambda: len(server.conns_for(TOKEN_A)) == 2 and server.conns_for(TOKEN_A)[1]["ready"])
         second = server.conns_for(TOKEN_A)[1]
         assert second["ready"]["cursor"] == "cur-1"  # resume from the acked position
+        assert second["ready"]["caps"] == ["control"]  # advertised on every connect
         assert second["at"] - server.conns_for(TOKEN_A)[0]["at"] >= 0.05
         # A redelivery of the same id on the new socket is acked, not re-run.
         server.next_seq[TOKEN_A] = 1
@@ -373,82 +390,162 @@ async def test_watchdog_reconnects_a_silent_socket(server: FakeServer, monkeypat
 
 
 # --------------------------------------------------------------------------
-# Fallback + re-probe
+# Pull mode, old long-poll settings, no stream route, transient refusals
 # --------------------------------------------------------------------------
 
 
-async def test_404_falls_back_to_longpoll_then_switches_to_stream(server: FakeServer) -> None:
-    server.stream_enabled = False
-    server.lp_pending[TOKEN_A] = [_envelope(CHAT_A, SESSION_A, "via longpoll", "m1")]
+async def test_pull_mode_starts_the_inbound_task_and_disconnect_cancels_it(server: FakeServer) -> None:
     a, events = _adapter(server)
-    a.stream_reprobe_s = 0.4
+    server.push(TOKEN_A, _envelope(CHAT_A, SESSION_A, "ping", "m1"))
+    assert await a.connect()
+    # No webhook server in pull mode.
+    assert a._runner is None and a._site is None
+    task = a._poll_task
+    assert task is not None and not task.done()
+    await _until(lambda: len(events) == 1)
+    await a.disconnect()
+    assert task.done() and a._poll_task is None
+    assert a._running is False
+
+
+@pytest.mark.parametrize("where", ["env", "config"])
+async def test_transport_longpoll_receives_through_the_stream(
+    server: FakeServer, monkeypatch, caplog, where: str
+) -> None:
+    caplog.set_level(logging.WARNING, logger="chatlytics_hermes.adapter")
+    if where == "env":
+        monkeypatch.setenv("CHATLYTICS_TRANSPORT", "LONGPOLL")
+    server.push(TOKEN_A, _envelope(CHAT_A, SESSION_A, "old setting", "m1"))
+    a, events = _adapter(server, transport="longpoll" if where == "config" else None)
     assert await a.connect()
     try:
-        await _until(lambda: len(events) == 1 and server.lp_acks)
-        assert a._conns[0].transport == "longpoll"
-        assert "re-probing" in a._conns[0].transport_detail
-        assert server.lp_acks[0] == (TOKEN_A, "lp-1")
-        # Server flag flips on: the next re-probe moves the bot to the stream
-        # and resumes from the long-poll cursor.
-        server.stream_enabled = True
-        server.push(TOKEN_A, _envelope(CHAT_A, SESSION_A, "via stream", "m2"))
-        await _until(lambda: len(events) == 2, timeout=5)
+        await _until(lambda: len(events) == 1 and server.acks)
         assert a._conns[0].transport == "stream"
-        assert server.conns_for(TOKEN_A)[0]["ready"]["cursor"] == "lp-1"
-        n = len(server.lp_gets)
-        await asyncio.sleep(0.6)
-        assert len(server.lp_gets) == n  # long-poll stopped after switch-over
+        assert len(_retired_warnings(caplog)) == 1
     finally:
         await a.disconnect()
 
 
-async def test_reprobe_keeps_longpoll_while_still_404(server: FakeServer) -> None:
+def _not_receiving(caplog, level: int) -> List[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == level and "NOT receiving" in r.getMessage()
+    ]
+
+
+@pytest.mark.parametrize("status", [404, 426])
+@pytest.mark.parametrize("transport", [None, "stream", "longpoll"])
+async def test_no_stream_route_stops_logs_once_and_recovers(
+    server: FakeServer, monkeypatch, caplog, status: int, transport: Optional[str]
+) -> None:
+    monkeypatch.setattr(adapter_mod, "_STREAM_FORCED_RETRY_S", 0.05)
+    caplog.set_level(logging.DEBUG, logger="chatlytics_hermes.adapter")
     server.stream_enabled = False
-    a, _ = _adapter(server)
-    a.stream_reprobe_s = 0.2
+    server.disabled_status = status
+    a, events = _adapter(server, transport=transport)
     assert await a.connect()
     try:
-        await _until(lambda: len(server.upgrade_attempts) >= 3, timeout=5)
-        assert a._conns[0].transport == "longpoll"
-        assert server.lp_gets  # still receiving between probes
+        await _until(lambda: len(server.upgrade_attempts) >= 4)
+        assert a._conns[0].transport == "stopped"
+        assert f"HTTP {status}" in a._conns[0].transport_detail
+        assert a.inbound_status()[0]["transport"] == "stopped"
+        errors = _not_receiving(caplog, logging.ERROR)
+        assert len(errors) == 1
+        assert f"HTTP {status}" in errors[0] and "enable the bot stream" in errors[0]
+        assert _not_receiving(caplog, logging.DEBUG)  # repeats
+
+        # The server turns the stream on: the bot recovers by itself.
+        server.push(TOKEN_A, _envelope(CHAT_A, SESSION_A, "back", "m1"))
+        server.stream_enabled = True
+        await _until(lambda: len(events) == 1)
+        assert a._conns[0].transport == "stream"
+
+        # A later outage is a new episode: one more ERROR.
+        server.stream_enabled = False
+        server.close_next[TOKEN_A] = [(1012, {"reason": "deploy", "after_ms": 0})]
+        seen = len(server.upgrade_attempts)
+        await _until(lambda: len(server.upgrade_attempts) >= seen + 3)
+        assert len(_not_receiving(caplog, logging.ERROR)) == 2
     finally:
         await a.disconnect()
 
 
-async def test_transport_longpoll_never_touches_stream(server: FakeServer) -> None:
-    a, events = _adapter(server, transport="longpoll")
-    server.lp_pending[TOKEN_A] = [_envelope(CHAT_A, SESSION_A, "lp", "m1")]
+async def test_an_old_stream_reprobe_setting_is_harmless(server: FakeServer, monkeypatch) -> None:
+    monkeypatch.setenv("CHATLYTICS_STREAM_REPROBE_S", "not-a-number")
+    server.push(TOKEN_A, _envelope(CHAT_A, SESSION_A, "hi", "m1"))
+    a = ChatlyticsAdapter(
+        FakePlatformConfig(
+            extra={"base_url": server.base_url, "bot_token": TOKEN_A,
+                   "inbound_mode": "longpoll", "stream_reprobe_s": 600}
+        )
+    )
+    events: List[Any] = []
+
+    async def _record(event: Any) -> None:
+        events.append(event)
+
+    a.handle_message = _record  # type: ignore[assignment]
     assert await a.connect()
     try:
         await _until(lambda: len(events) == 1)
-        assert server.upgrade_attempts == []
-        assert a._conns[0].transport == "longpoll"
     finally:
         await a.disconnect()
 
 
-async def test_transport_stream_never_falls_back(server: FakeServer, monkeypatch) -> None:
-    monkeypatch.setattr(adapter_mod, "_STREAM_FORCED_RETRY_S", 0.1)
-    server.stream_enabled = False
-    a, _ = _adapter(server, transport="stream")
-    assert await a.connect()
-    try:
-        await _until(lambda: len(server.upgrade_attempts) >= 2)
-        assert server.lp_gets == []
-        assert a._conns[0].transport == "stopped"
-    finally:
-        await a.disconnect()
-
-
-async def test_503_is_transient_not_a_fallback(server: FakeServer) -> None:
-    server.refuse[TOKEN_A] = [(503, {"Retry-After": "0"}), (503, {"Retry-After": "0"})]
+async def test_503_is_retried_and_warns_once(server: FakeServer, caplog) -> None:
+    caplog.set_level(logging.DEBUG, logger="chatlytics_hermes.adapter")
+    server.refuse[TOKEN_A] = [(503, {"Retry-After": "0"})] * 3
     server.push(TOKEN_A, _envelope(CHAT_A, SESSION_A, "after 503", "m1"))
     a, events = _adapter(server)
     assert await a.connect()
     try:
-        await _until(lambda: len(events) == 1, timeout=8)
-        assert len(server.upgrade_attempts) == 3
-        assert server.lp_gets == []  # a transient refusal never falls back
+        await _until(lambda: len(events) == 1, timeout=12)
+        assert len(server.upgrade_attempts) == 4
+        warnings = [
+            r for r in caplog.records
+            if r.levelno >= logging.WARNING and "stream attempt failed" in r.getMessage()
+        ]
+        assert len(warnings) == 1  # repeats stay at DEBUG
+    finally:
+        await a.disconnect()
+
+
+async def test_loop_survives_an_unexpected_exception(server: FakeServer, monkeypatch, caplog) -> None:
+    real = adapter_mod.run_stream_once
+    calls: List[int] = []
+
+    async def _boom_once(**kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("totally unexpected")
+        return await real(**kwargs)
+
+    monkeypatch.setattr(adapter_mod, "run_stream_once", _boom_once)
+    server.push(TOKEN_A, _envelope(CHAT_A, SESSION_A, "still alive", "m1"))
+    a, events = _adapter(server)
+    assert await a.connect()
+    try:
+        await _until(lambda: len(events) == 1)
+        assert any(
+            r.levelno == logging.ERROR and r.exc_info and "raised unexpectedly" in r.getMessage()
+            for r in caplog.records
+        )
+        assert not a._poll_task.done()
+    finally:
+        await a.disconnect()
+
+
+async def test_unknown_and_control_envelopes_are_acked(server: FakeServer) -> None:
+    a, events = _adapter(server)
+    server.push(TOKEN_A, {**_envelope(CHAT_A, SESSION_A, "phantom", "m1"), "kind": "telemetry_v9"})
+    server.push(TOKEN_A, {**_envelope(CHAT_A, SESSION_A, "", "m2"), "kind": "control", "action": "nope"})
+    server.push(TOKEN_A, _envelope(CHAT_A, SESSION_A, "real", "m3"))
+    assert await a.connect()
+    try:
+        await _until(lambda: (TOKEN_A, "cur-3") in server.acks)
+        assert [c for _, c in server.acks] == ["cur-1", "cur-2", "cur-3"]
+        assert [e.text for e in events] == ["real"]
     finally:
         await a.disconnect()
 
@@ -464,7 +561,6 @@ async def test_1013_backs_off_and_reconnects(server: FakeServer) -> None:
     assert await a.connect()
     try:
         await _until(lambda: len(server.conns_for(TOKEN_A)) == 2 and server.conns_for(TOKEN_A)[1]["ready"])
-        assert server.lp_gets == []
     finally:
         await a.disconnect()
 
@@ -501,13 +597,12 @@ async def test_4401_stops_the_bot(server: FakeServer, monkeypatch) -> None:
         await _until(lambda: a._conns[0].transport == "stopped")
         await asyncio.sleep(0.5)
         assert len(server.upgrade_attempts) == 1  # no reconnect loop
-        assert server.lp_gets == []  # and no silent long-poll fallback
         assert "token rejected" in a._conns[0].transport_detail
     finally:
         await a.disconnect()
 
 
-async def test_http_401_handshake_stops_the_bot(server: FakeServer, monkeypatch) -> None:
+async def test_http_401_handshake_stops_the_bot(server: FakeServer, monkeypatch, caplog) -> None:
     monkeypatch.setattr(adapter_mod, "_STREAM_AUTH_RETRY_S", 30.0)
     server.refuse[TOKEN_A] = [(401, {})]
     a, _ = _adapter(server)
@@ -516,6 +611,8 @@ async def test_http_401_handshake_stops_the_bot(server: FakeServer, monkeypatch)
         await _until(lambda: a._conns[0].transport == "stopped")
         await asyncio.sleep(0.3)
         assert len(server.upgrade_attempts) == 1
+        errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+        assert len(errors) == 1 and "CHATLYTICS_BOT_TOKEN" in errors[0]
     finally:
         await a.disconnect()
 
@@ -561,6 +658,24 @@ async def test_multiplex_one_bot_rejected_other_keeps_streaming(server: FakeServ
         await a.disconnect()
 
 
+@pytest.mark.parametrize("status", [404, 503])
+async def test_multiplex_one_bot_failing_does_not_hold_up_the_other(
+    server: FakeServer, monkeypatch, status: int
+) -> None:
+    monkeypatch.setattr(adapter_mod, "_STREAM_FORCED_RETRY_S", 30.0)
+    server.refuse[TOKEN_B] = [(status, {"Retry-After": "30"})] * 3
+    a, events = _adapter(server, extra_tokens=[TOKEN_B])
+    assert await a.connect()
+    try:
+        await _until(lambda: any(t == TOKEN_B for t, _ in server.upgrade_attempts))
+        server.push(TOKEN_A, _envelope(CHAT_A, SESSION_A, "A ok", "ma"))
+        await _until(lambda: len(events) == 1)
+        assert a._conns[0].transport == "stream"
+        assert a._conns[1].transport != "stream"
+    finally:
+        await a.disconnect()
+
+
 async def test_health_tool_reports_transport(server: FakeServer) -> None:
     from chatlytics_hermes.tools import chatlytics_health
 
@@ -576,7 +691,7 @@ async def test_health_tool_reports_transport(server: FakeServer) -> None:
 
 
 def test_doctor_stream_probe_is_non_consuming() -> None:
-    """The doctor probes WITHOUT the subprotocol or a takeover: 426 = on, 404 = off."""
+    """The doctor probes WITHOUT the subprotocol or a takeover: 426 = on, 404 = off (fail)."""
     import httpx
 
     from chatlytics_hermes.doctor import check_stream
@@ -590,9 +705,9 @@ def test_doctor_stream_probe_is_non_consuming() -> None:
         return httpx.Client(base_url="http://x", transport=httpx.MockTransport(handler))
 
     ok, msg = check_stream(_mk(426))
-    assert ok and "ENABLED" in msg
+    assert ok and "enabled" in msg
     ok, msg = check_stream(_mk(404))
-    assert ok and "long-poll" in msg
+    assert not ok and "cannot receive" in msg
     ok, _ = check_stream(_mk(503))
     assert not ok
     assert all("sec-websocket-protocol" not in r.headers for r in seen)

@@ -12,8 +12,8 @@ self-check CLI:
 2. **base_url symptom → fix mapping** (:func:`map_connect_error`) — the same
    handful of misconfigurations keep recurring (dead Tailscale-style IP →
    30s connect timeout; wrong host/port → connection refused; rotated token →
-   401; Cloudflare tunnel longpoll limit → 502). Map them to the known fix
-   once, here, so connect(), the longpoll loop, and doctor all say the same
+   401; proxy/tunnel cannot reach the gateway → 502). Map them to the known fix
+   once, here, so connect() and doctor say the same
    actionable thing.
 3. **bot/me payload helpers** (:func:`extract_bot_name`) — tolerant name
    extraction shared by the boot identity probe and doctor.
@@ -37,8 +37,7 @@ HERMES_AGENT_FLOOR: Tuple[int, int] = (0, 14)
 HERMES_AGENT_DIST: str = "hermes-agent"
 
 # Canonical base_url values (see chatlytics.ai CLAUDE.md / QMD
-# "chatlytics DNS names"): LAN for on-prem gateways (no Cloudflare longpoll
-# limit), DNS for everything else. Tailscale IPs are the known-bad shape —
+# "chatlytics DNS names"): LAN for on-prem gateways, DNS for everything else. Tailscale IPs are the known-bad shape —
 # the hpg5↔hpg6 Tailscale data-plane half-connects TCP and hangs HTTP.
 LAN_BASE_URL: str = "http://192.168.1.133:8050"
 DNS_BASE_URL: str = "https://node.chatlytics.ai"
@@ -116,7 +115,7 @@ def map_connect_error(
     exc: Optional[BaseException] = None,
     status_code: Optional[int] = None,
 ) -> str:
-    """Map a connect / longpoll failure symptom to an operator-actionable fix.
+    """Map a connect failure symptom to an operator-actionable fix.
 
     Pass EITHER ``exc`` (transport-level failure) OR ``status_code``
     (HTTP-level failure). The returned string is appended to log lines and
@@ -131,10 +130,9 @@ def map_connect_error(
         )
     if status_code == 502:
         return (
-            "HTTP 502: Cloudflare tunnel longpoll limit (~4 concurrent "
-            "longpolls per tunnel). Switch this gateway's base_url to the LAN "
-            f"URL {LAN_BASE_URL} (on-prem gateways must not longpoll through "
-            "the tunnel)."
+            "HTTP 502: the proxy or tunnel in front of the chatlytics gateway "
+            "could not reach it (service restarting or down). Check the "
+            f"service; on-prem gateways can use the LAN URL {LAN_BASE_URL}."
         )
     if status_code is not None:
         return (

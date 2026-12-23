@@ -15,7 +15,11 @@ pytest run (closes 02-MED-02 / IN-03).
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
+
+from chatlytics_hermes import adapter as adapter_mod
 
 # Env vars the adapter resolves via os.getenv() — see ChatlyticsAdapter
 # _auth_token precedence and _standalone_send.
@@ -75,13 +79,22 @@ def _isolate_chatlytics_env(monkeypatch):
     """
     for var in _CHATLYTICS_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
-    # v5.0.0: the default transport is ``auto`` (WebSocket stream first).
-    # The pre-5.0 suites mock long-poll with respx (httpx only) and never
-    # stand up a WebSocket server, so pin them to long-poll. The stream
-    # suites (tests/test_stream*.py) delete or override this themselves.
-    monkeypatch.setenv("CHATLYTICS_TRANSPORT", "longpoll")
-    monkeypatch.delenv("CHATLYTICS_STREAM_REPROBE_S", raising=False)
+    monkeypatch.delenv("CHATLYTICS_TRANSPORT", raising=False)
 
+
+@pytest.fixture(autouse=True)
+def _no_real_bot_stream(request, monkeypatch):
+    """Pull mode receives over a WebSocket. Only tests/test_stream*.py stand up a
+    server for it; elsewhere a ``connect()`` in pull mode would dial the network,
+    so the stream attempt just waits until it is cancelled.
+    """
+    if request.module.__name__.rsplit(".", 1)[-1].startswith("test_stream"):
+        return
+
+    async def _idle(**_kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(adapter_mod, "run_stream_once", _idle)
 
 @pytest.fixture(autouse=True)
 def _clear_live_adapter_registry():

@@ -30,7 +30,7 @@ from chatlytics_hermes.owner import (
     OWNER_REPLY_PREFIX,
     WHATSAPP_FROM_OWNER_KEY,
 )
-from tests.test_longpoll import SESSION_ID
+from tests.test_dispatch import SESSION_ID
 from tests.test_owner_tagging import (
     OWNER_LID,
     OWNER_PN,

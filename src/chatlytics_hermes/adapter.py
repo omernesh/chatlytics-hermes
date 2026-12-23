@@ -62,7 +62,6 @@ import json
 import logging
 import mimetypes
 import os
-import random
 import re
 import sys
 import threading
@@ -144,31 +143,19 @@ NO_TOKEN_PROMPT = (
     "Then set CHATLYTICS_BOT_TOKEN in your gateway profile config/.env (or run `hermes config`) and restart the gateway."
 )
 
-# v4.1 longpoll hold: the chatlytics server HOLDS GET /api/v1/bot/updates for
-# up to this many ms before returning an empty {envelopes:[],cursor} batch.
-# The longpoll GET's httpx read timeout MUST comfortably exceed this hold or
-# every empty poll trips a ReadTimeout (which httpx stringifies to "()", the
-# `longpoll GET transport error ()` symptom). The client-level default
-# (30s, only ~5s margin) was too tight; the poll uses an explicit per-request
-# httpx.Timeout with read = hold + 15s instead. See _poll_loop.
-_LONGPOLL_TIMEOUT_MS: int = 25000
+# v4.3.0 (chatlytics v5.4 P6): capability advertisement. The stream's
+# ``ready`` frame carries ``caps: ["control"]`` so the chatlytics server knows
+# this gateway understands control envelopes (``kind == "control"`` — /new
+# /stop /retry conversation commands typed by WhatsApp users). DO NOT remove
+# it — without it the server silently withholds control envelopes and
+# conversation commands no-op.
+_STREAM_CAPS: str = "control"
 
-# v4.3.0 (chatlytics v5.4 P6): capability advertisement. The gateway adds
-# ``caps=control`` as a query parameter on EVERY longpoll GET so the
-# chatlytics server knows this gateway understands control envelopes
-# (``kind == "control"`` — /new /stop /retry conversation commands typed by
-# WhatsApp users). The server records this per-poll and only emits control
-# envelopes to caps-advertising gateways; there is no response handshake and
-# nothing changes on ack. DO NOT remove this param — without it the server
-# silently withholds control envelopes and conversation commands no-op.
-_LONGPOLL_CAPS: str = "control"
-
-# v5.0.0 (bot stream, chatlytics#793): inbound transport selection for pull
-# mode, and how often an ``auto`` bot that fell back to long-poll re-probes
-# the stream (it switches over by itself once the server flag is on).
-_TRANSPORTS: frozenset = frozenset({"auto", "stream", "longpoll"})
-_STREAM_REPROBE_DEFAULT_S: float = 600.0
-# ``transport: stream`` against a server with no stream route: retry cadence.
+# v5.0.0 (bot stream, chatlytics#793): the accepted ``transport`` values for
+# pull mode. Both mean the stream: the server retired long-poll
+# (omernesh/chatlytics.ai#1821).
+_TRANSPORTS: frozenset = frozenset({"auto", "stream"})
+# Server with no stream route (404/426): retry cadence.
 _STREAM_FORCED_RETRY_S: float = 60.0
 # A bot whose token the stream rejected (4401/4403 or HTTP 401/403) is
 # stopped; it retries this rarely (a rotated token needs a config update).
@@ -278,16 +265,6 @@ def _question_ttl_s(wait_s: float) -> int:
 # a documented grep target (README "Self-check" section).
 _LOAD_FAIL_PREFIX: str = "CHATLYTICS PLUGIN FAILED TO LOAD:"
 
-# v4.2.0 (P3 survivability): bounded longpoll reconnect ladder. Connection
-# refused/reset/timeout AND the chatlytics v5.4 graceful-shutdown signal
-# (empty 200 + Connection: close) are NORMAL retry events: back off
-# 1s → 2s → 5s → 15s → 30s (cap), with jitter, never give up, reset on
-# success. State-change logging (healthy↔degraded) lives in _poll_loop.
-_BACKOFF_LADDER: Tuple[float, ...] = (1.0, 2.0, 5.0, 15.0, 30.0)
-# Multiplicative jitter: delay = base * (1 + uniform(0, frac)). Bounded above
-# by base * 1.25 so tests (and operators reading logs) can reason about it.
-_BACKOFF_JITTER_FRAC: float = 0.25
-
 # Plugin version for log lines. From ``_version``, not ``chatlytics_hermes.__init__``, which imports
 # this module (circular).
 _PLUGIN_VERSION: str = __version__
@@ -312,17 +289,6 @@ def _coerce_flag(value: Any, default: bool) -> bool:
     if text in ("0", "false", "no", "off"):
         return False
     return default
-
-
-def _backoff_delay(attempt: int) -> float:
-    """Jittered delay for the Nth consecutive longpoll failure (0-based).
-
-    Climbs the :data:`_BACKOFF_LADDER` and stays at the 30s cap once past the
-    end. Jitter spreads simultaneous reconnects from multiple gateways so a
-    chatlytics restart does not get a synchronized thundering herd.
-    """
-    base = _BACKOFF_LADDER[min(attempt, len(_BACKOFF_LADDER) - 1)]
-    return base * (1.0 + random.uniform(0.0, _BACKOFF_JITTER_FRAC))
 
 
 def _token_fingerprint(token: str, length: int = 8) -> str:
@@ -703,7 +669,7 @@ def _merge_media_and_text(media_event: Any, text_event: Any) -> Any:
 def _envelope_to_body(
     env: Dict[str, Any], *, text: Optional[str] = None
 ) -> Dict[str, Any]:
-    """Translate one longpoll InboundEnvelope into a webhook-shaped body.
+    """Translate one InboundEnvelope into a webhook-shaped body.
 
     v4.5.1 (review-d3 X20): single implementation shared by
     ``_dispatch_envelope`` (message dispatch) and ``_control_event``
@@ -890,7 +856,7 @@ class _BotConn:
     """One authenticated chatlytics bot connection (v4.6.0 — MULTIBOT).
 
     A single ``chatlytics`` platform instance serves N bots. Each bot owns
-    its OWN bearer, its OWN :class:`ChatlyticsClient`, its OWN long-poll
+    its OWN bearer, its OWN :class:`ChatlyticsClient`, its OWN stream
     cursor, and its OWN backoff/degraded state — so one bot's outage
     (revoked token, dead session, server 500s) cannot take the others down.
 
@@ -942,14 +908,12 @@ class _BotConn:
         self.own_session_confirmed: bool = False
         self.own_session_probe: Optional["asyncio.Future"] = None
         self.task: Optional["asyncio.Task"] = None
-        # v5.0.0 (bot stream): inbound state shared by BOTH transports. The
-        # cursor format is identical on long-poll and the stream, so a bot
-        # that switches transport resumes exactly where it acked. The dedupe
-        # cache holds stream ``env.id``s (stable across redelivery, failover
-        # and token rotation) and survives reconnects.
+        # v5.0.0 (bot stream): inbound state. The bot resumes from the cursor it
+        # acked. The dedupe cache holds stream ``env.id``s (stable across
+        # redelivery, failover and token rotation) and survives reconnects.
         self.cursor: str = ""
         self.dedupe: DedupeCache = DedupeCache()
-        # "starting" | "stream" | "longpoll" | "stopped" (+ a detail line) —
+        # "starting" | "stream" | "stopped" (+ a detail line) —
         # reported by inbound_status() / chatlytics_health / logs.
         self.transport: str = "starting"
         self.transport_since: float = time.time()
@@ -1034,7 +998,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # requirePublicApiAuth). Plugin stays agnostic to the gateway path.
         self._auth_token: str = self.bot_token or self.api_key
         # v4.6.0 (MULTIBOT): ADDITIONAL bot tokens this ONE platform instance
-        # also consumes. Each gets an independent long-poll loop and its own
+        # also consumes. Each gets an independent stream loop and its own
         # reply bearer (see :class:`_BotConn`).
         #
         # WHY this lives here and not in a second `platforms:` key: hermes's
@@ -1078,9 +1042,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # "chatId and session are required" and every reply fails.
         # Resolution order at send() time:
         #   1. per-chat session recorded on inbound (webhook handler OR
-        #      longpoll consumer) via register_chat_session() — preferred,
-        #      works multi-tenant. The v4.1 longpoll InboundEnvelope ALWAYS
-        #      carries session_id, so longpoll deployments populate this map
+        #      stream consumer) via register_chat_session() — preferred,
+        #      works multi-tenant. The InboundEnvelope ALWAYS carries
+        #      session_id, so pull-mode deployments populate this map
         #      on every inbound message.
         #   2. self.session_name (env var / extra fallback for single-tenant
         #      operator config; required for webhook deployments where the
@@ -1091,7 +1055,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         #      server-side.  The env var will be removed in v5.0.
         _session_env: Optional[str] = os.getenv("CHATLYTICS_SESSION")
         self.session_name: Optional[str] = _session_env or extra.get("session")
-        # Per-chat session map populated by inbound (webhook / longpoll).
+        # Per-chat session map populated by inbound (webhook / stream).
         # Bounded growth: each chat_id is a WhatsApp JID (under ~50 chars),
         # collection naturally tracks active conversations only.
         self._chat_session_map: Dict[str, str] = {}
@@ -1105,31 +1069,35 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # per envelope. Bounded by _UNKNOWN_CONTROL_WARN_CAP.
         self._unknown_control_warned: set = set()
 
-        # v4.1 longpoll consumer: asyncio.Task handle for the inbound poll
-        # loop, started in connect() when inbound_mode == "longpoll" and
-        # cancelled in disconnect(). None when in webhook mode (default).
+        # asyncio.Task handle for the primary bot's inbound stream loop,
+        # started in connect() in pull mode and cancelled in disconnect().
+        # None when in webhook mode (default).
         self._poll_task: Optional[asyncio.Task] = None
-        # Inbound transport mode: "webhook" (default — PRESERVES the
-        # existing aiohttp webhook-server behavior for all deployments) or
-        # "longpoll" (v4.1 — PULL inbound via GET /api/v1/bot/updates).
+        # Inbound mode: "webhook" (default — PRESERVES the existing aiohttp
+        # webhook-server behavior for all deployments) or "longpoll". The
+        # "longpoll" value keeps its old name and means PULL MODE: inbound
+        # over the bot stream. Live configs use it; do not rename it.
         self.inbound_mode: str = (
             os.getenv("CHATLYTICS_INBOUND_MODE")
             or extra.get("inbound_mode")
             or "webhook"
         ).strip().lower()
-        # v5.0.0 (bot stream, chatlytics#793): HOW a pull-mode bot receives.
-        #   auto     (default) — WebSocket stream; falls back to long-poll ONLY
-        #            when the server has no stream route (404/426: flag off or
-        #            old server), and re-probes every stream_reprobe_s so it
-        #            switches to the stream by itself once the server flag is on.
-        #   stream   — stream only (never long-poll).
-        #   longpoll — the v4.x long-poll consumer, byte-for-byte.
-        # Applies only when inbound_mode == "longpoll" (= pull mode); webhook
-        # mode is unchanged. Env CHATLYTICS_TRANSPORT > extra.transport.
+        # v5.0.0 (bot stream, chatlytics#793): pull mode receives over the
+        # WebSocket stream. ``auto`` (default) and ``stream`` both mean that;
+        # the setting is kept so existing configs stay valid. An old
+        # ``longpoll`` value must not stop inbound: warn and use the stream.
+        # Env CHATLYTICS_TRANSPORT > extra.transport.
         _transport_raw = str(
             os.getenv("CHATLYTICS_TRANSPORT") or extra.get("transport") or "auto"
         ).strip().lower()
-        if _transport_raw not in _TRANSPORTS:
+        if _transport_raw == "longpoll":
+            logger.warning(
+                "chatlytics transport 'longpoll' is ignored: the chatlytics "
+                "server retired long-poll, so the bot stream is used. Remove "
+                "the setting (CHATLYTICS_TRANSPORT / extra.transport)."
+            )
+            _transport_raw = "auto"
+        elif _transport_raw not in _TRANSPORTS:
             logger.warning(
                 "chatlytics transport %r is not one of %s — using 'auto'",
                 _transport_raw,
@@ -1137,18 +1105,6 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             )
             _transport_raw = "auto"
         self.transport: str = _transport_raw
-        try:
-            self.stream_reprobe_s: float = max(
-                10.0,
-                float(
-                    os.getenv("CHATLYTICS_STREAM_REPROBE_S")
-                    or extra.get("stream_reprobe_s")
-                    or _STREAM_REPROBE_DEFAULT_S
-                ),
-            )
-        except (TypeError, ValueError):
-            self.stream_reprobe_s = _STREAM_REPROBE_DEFAULT_S
-
         # Emit a one-time deprecation warning when CHATLYTICS_SESSION is set
         # AND bot-token auth is in use (the env var is a no-op in that path).
         if _session_env and self._auth_token and self._auth_token.startswith("sk_bot_"):
@@ -1305,7 +1261,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             )
             _coalesce_ms = _DEFAULT_MEDIA_COALESCE_MS
         self.media_coalesce_s: float = max(0, min(_coalesce_ms, 10_000)) / 1000.0
-        # chatlytics-hermes#51: ONE message-id dedup for the webhook, stream and long-poll
+        # chatlytics-hermes#51: ONE message-id dedup for the webhook and stream
         # paths (a host MessageDeduplicator where available; any hand-over on reconnect is the host's).
         self._dedup: Any = make_deduplicator()
         # chatlytics-hermes#52: per-chat arrival order of concurrent webhook POSTs.
@@ -1351,7 +1307,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         dropped, and duplicates removed while PRESERVING order — including
         any entry equal to the primary token, which is dropped so a
         copy-paste of the primary into the extras list cannot open a second
-        redundant long-poll against the same bot (two consumers on one token
+        redundant stream against the same bot (two consumers on one token
         fight over the same server-side cursor).
 
         Never raises: a malformed value degrades to "no extra bots" with a
@@ -1391,7 +1347,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 # Either a duplicate within the list or the primary itself.
                 logger.warning(
                     "extra_bot_tokens: duplicate token (fp=%s) ignored — a "
-                    "second long-poll on one token would contend for the "
+                    "second stream on one token would contend for the "
                     "same server-side cursor",
                     _token_fingerprint(token, 8),
                 )
@@ -1474,10 +1430,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
     async def _verify_bot_identity(self, conn: "_BotConn") -> bool:
         """Probe ``GET /api/v1/bot/me`` for ``conn``; log WHO it is.
 
-        Returns True when the bot authenticated (so its poll loop should
+        Returns True when the bot authenticated (so its stream loop should
         start), False on a definitive auth rejection (401/403 — a revoked or
-        mistyped token; starting a poll loop for it would just log a 401
-        every 30s forever).
+        mistyped token; starting a stream loop for it would just log a 401
+        forever).
 
         A non-auth failure (transport error, legacy server with no
         ``/api/v1/bot/me``, 5xx) returns True: the identity probe is
@@ -1494,7 +1450,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         except Exception as exc:  # noqa: BLE001 -- probe is best-effort
             logger.warning(
                 "extra bot fp=%s identity probe failed (%s) — starting its "
-                "long-poll anyway; watch for 401s if the token is bad",
+                "stream anyway; watch for 401s if the token is bad",
                 conn.fp,
                 exc,
             )
@@ -1528,19 +1484,20 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             return False
         logger.warning(
             "extra bot fp=%s identity probe returned HTTP %d — starting its "
-            "long-poll anyway",
+            "stream anyway",
             conn.fp,
             resp.status_code,
         )
         return True
 
     async def _start_extra_bots(self) -> None:
-        """Build a client + identity-check + long-poll task per extra bot.
+        """Build a client + identity-check + stream task per extra bot.
 
         Called from :meth:`connect` AFTER the primary bot is fully up, and
-        ONLY in longpoll inbound mode (the webhook PUSH transport is a single
-        server-registered URL — there is no per-bot fan-in to multiplex, so
-        extra bots in webhook mode are a config error, reported as such).
+        ONLY in pull mode (inbound_mode ``longpoll``; the webhook PUSH transport
+        is a single server-registered URL — there is no per-bot fan-in to
+        multiplex, so extra bots in webhook mode are a config error, reported
+        as such).
 
         FAILURE ISOLATION is the contract: each bot is built, probed, and
         started inside its own try/except. One bad token, one unreachable
@@ -1553,10 +1510,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         if self.inbound_mode != "longpoll":
             logger.error(
                 "%s extra_bot_tokens is configured (%d extra bot(s)) but "
-                "inbound_mode is %r — extra bots are served ONLY in longpoll "
+                "inbound_mode is %r — extra bots are served ONLY in pull "
                 "mode (webhook mode has a single server-registered URL with "
                 "no per-bot fan-in). The extra bots are NOT being served; "
-                "set inbound_mode: longpoll.",
+                "set inbound_mode: longpoll (pull mode).",
                 _LOAD_FAIL_PREFIX,
                 len(self.extra_bot_tokens),
                 self.inbound_mode,
@@ -1582,7 +1539,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     conn.task = asyncio.create_task(self._inbound_loop(conn))
                     conn.task.add_done_callback(self._on_poll_task_done)
                     logger.info(
-                        "chatlytics inbound: longpoll loop started for extra "
+                        "chatlytics inbound: stream loop started for extra "
                         "bot #%d %s (fp=%s)",
                         conn.index,
                         conn.label,
@@ -1603,7 +1560,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         """Record the WAHA session name observed for ``chat_id`` on inbound.
 
         Called by the inbound webhook handler (when a payload carries a
-        top-level ``session``) AND by the v4.1 longpoll consumer (every
+        top-level ``session``) AND by the stream consumer (every
         InboundEnvelope carries ``session_id``). The mapping is read back in
         :meth:`_resolve_session_for_chat` so the outbound ``/api/v1/send``
         body includes the same WAHA session the message originated on
@@ -1618,7 +1575,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         """Return the best-known WAHA session name for ``chat_id``.
 
         Order:
-            1. per-chat map populated by inbound (webhook / longpoll)
+            1. per-chat map populated by inbound (webhook / stream)
             2. ``self.session_name`` (env var / extra config fallback)
 
         Returns ``None`` if neither is available — the caller surfaces a
@@ -2268,356 +2225,22 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 exc_info=True,
             )
 
-    # --- Longpoll inbound consumer (v4.1) ---------------------------------
-
-    async def _poll_loop(
-        self, conn: Optional["_BotConn"] = None, *, until: Optional[float] = None
-    ) -> None:
-        """PULL inbound messages from chatlytics via long-poll.
-
-        v4.6.0 (MULTIBOT): one loop instance PER BOT. ``conn`` selects which
-        bot's bearer, client, cursor and backoff state this loop owns; it
-        defaults to the primary bot so single-bot deployments (and every
-        pre-v4.6.0 caller/test) behave exactly as before. Every piece of
-        retry state below is a LOCAL, so two loops cannot interfere: a
-        proxy bot stuck at the 30s backoff cap does not slow, degrade, or
-        silence the primary bot's loop, and vice versa.
-
-        Replaces the webhook PUSH transport when ``inbound_mode ==
-        "longpoll"``. Implements the chatlytics v4.0 bot-updates contract:
-
-        - ``GET  /api/v1/bot/updates?cursor=<opaque>&timeout_ms=25000``
-          long-polls (server clamps timeout <= 60000), returning
-          ``{envelopes: InboundEnvelope[], cursor: str}``.
-        - ``POST /api/v1/bot/updates/ack {cursor}`` advances the per-bot
-          read pointer. The GET does NOT advance it — envelopes re-deliver
-          until acked, so we ack AFTER processing every non-empty batch.
-
-        Error discipline (never let the loop die silently — reworked in
-        v4.2.0 P3 survivability):
-          - httpx transport error (refused/reset/timeout) / non-200 /
-            empty-200 graceful shutdown: NORMAL retry events. Bounded
-            jittered backoff via the 1→2→5→15→30s :data:`_BACKOFF_LADDER`
-            (never gives up), reset on success.
-          - State-change logging ONLY: one WARNING on healthy→degraded
-            (with the :func:`map_connect_error` actionable hint), one INFO
-            on degraded→healthy. Per-attempt records stay at DEBUG so a
-            long chatlytics outage cannot flood operator logs.
-          - empty 200 + Connection: close — chatlytics v5.4 longpoll
-            graceful shutdown (server restarting). Detected as a 200 with
-            an EMPTY body (a normal empty batch is a JSON object); treated
-            as a retry event, NOT an error, so restarts don't busy-spin.
-            A normal empty JSON batch still loops immediately (healthy
-            path byte-for-byte preserved).
-          - 400 invalid_cursor: reset cursor to "" and continue.
-          - 401 bot_token_required: ERROR on state change (token
-            bad/revoked, with rotate guidance) + capped backoff.
-          - asyncio.CancelledError: exit cleanly (disconnect()).
-        """
-        if conn is None:
-            conn = self._conns[0] if self._conns else None
-        # Log prefix: EMPTY for the primary bot so single-bot log output is
-        # byte-for-byte identical to v4.5.x (existing log greps keep working);
-        # extra bots are identified by name + fingerprint on every line.
-        tag: str = "" if (conn is None or conn.is_primary) else f"[{conn.label} fp={conn.fp}] "
-
-        # v5.0.0: resume from the bot's shared cursor (same format on the
-        # stream). With ``until`` (a time.monotonic() deadline) the loop
-        # returns after the iteration in flight so an ``auto`` bot can
-        # re-probe the stream; ``until=None`` = run until disconnect (v4.x).
-        cursor: str = conn.cursor if conn is not None else ""
-        # Consecutive-failure count (indexes _BACKOFF_LADDER) and the
-        # degraded-state label (None == healthy). Both reset on success.
-        # LOCALS, not instance state: this is what isolates one bot's
-        # backoff from every other bot's (v4.6.0 MULTIBOT).
-        failures: int = 0
-        degraded: Optional[str] = None
-
-        def _note_degraded(
-            reason: str,
-            hint: str,
-            *,
-            level: int = logging.WARNING,
-            reason_class: Optional[str] = None,
-        ) -> float:
-            """Record one failure; log ONCE per healthy→degraded transition.
-
-            v4.5.1 (review-d3 H9): a degraded-reason CLASS change (e.g.
-            transport error → HTTP 401) also logs at ``level`` — that is
-            operator-relevant signal, not a repeat. ``reason_class`` is the
-            STABLE comparison key (defaults to ``reason``); transport
-            errors pass an exc-detail-free class so a flapping network that
-            alternates refused/reset/timeout details still logs exactly one
-            WARNING per degraded episode (the P3 no-log-flood contract).
-
-            Returns the jittered backoff delay for this attempt.
-            """
-            nonlocal failures, degraded
-            cls_key = reason_class or reason
-            delay = _backoff_delay(failures)
-            failures += 1
-            if degraded is None:
-                logger.log(
-                    level,
-                    "%slongpoll degraded: %s — %s (retrying with bounded "
-                    "backoff, %.1fs now, 30s cap; will log on recovery)",
-                    tag,
-                    reason,
-                    hint,
-                    delay,
-                )
-            elif degraded != cls_key:
-                logger.log(
-                    level,
-                    "%slongpoll degraded reason changed: %s -> %s — %s "
-                    "(attempt %d, backing off %.1fs)",
-                    tag,
-                    degraded,
-                    reason,
-                    hint,
-                    failures,
-                    delay,
-                )
-            else:
-                logger.debug(
-                    "%slongpoll still degraded (%s); attempt %d, backing off %.1fs",
-                    tag,
-                    reason,
-                    failures,
-                    delay,
-                )
-            degraded = cls_key
-            return delay
-
-        def _note_healthy() -> None:
-            nonlocal failures, degraded
-            if degraded is not None:
-                logger.info(
-                    "%slongpoll recovered (healthy again after: %s)", tag, degraded
-                )
-            degraded = None
-            failures = 0
-
-        logger.info(
-            "%schatlytics inbound: longpoll loop started (polling "
-            "/api/v1/bot/updates)",
-            tag,
-        )
-        # v4.5.1 (review-d3 X1): error classes already reported at ERROR by
-        # the catch-all below. The full traceback logs ONCE per distinct
-        # class (then DEBUG) so a hot unexpected error cannot flood the log
-        # while still being unmissable the first time.
-        unexpected_seen: set = set()
-
-        while self._running and (until is None or time.monotonic() < until):
-            if conn is not None:
-                conn.cursor = cursor
-            # v4.6.0 (MULTIBOT): this loop uses ITS OWN bot's client, never
-            # self._client — using the shared/primary client here would send
-            # this bot's acks (and route its envelopes) under the WRONG bearer.
-            client = conn.client if conn is not None else self._client
-            if client is None:
-                # connect() always sets _client before starting the task,
-                # but guard defensively against a teardown race.
-                return
-            # v4.5.1 (review-d3 X1 CRITICAL): the ENTIRE iteration is wrapped
-            # so NO exception other than CancelledError can ever kill the
-            # poll task — a dead poll task is a silently dead bot (no done-
-            # callback fired pre-v4.5.1, reference held, never surfaced).
-            # Known transport / HTTP / shutdown signals are still handled by
-            # the inner branches; anything they miss lands in the catch-all
-            # at the bottom and takes the SAME bounded-backoff retry path.
-            try:
-                try:
-                    resp = await client.get(
-                        "/api/v1/bot/updates",
-                        # v4.3.0: ``caps=control`` advertises control-envelope
-                        # support on EVERY poll (chatlytics v5.4 capability
-                        # negotiation — server-side, per-poll, no handshake).
-                        # This is the ONLY change to the longpoll request shape;
-                        # cursor/timeout semantics are untouched.
-                        params={
-                            "cursor": cursor,
-                            "timeout_ms": _LONGPOLL_TIMEOUT_MS,
-                            "caps": _LONGPOLL_CAPS,
-                        },
-                        # Read timeout MUST exceed the server hold (timeout_ms) or
-                        # every empty poll times out. read = hold + 15s buffer.
-                        timeout=httpx.Timeout(
-                            connect=10.0,
-                            read=(_LONGPOLL_TIMEOUT_MS / 1000) + 15.0,
-                            write=10.0,
-                            pool=10.0,
-                        ),
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except httpx.RequestError as exc:
-                    # Connection refused/reset/timeout: normal retry events
-                    # (chatlytics restart, transient network). Backoff + retry.
-                    delay = _note_degraded(
-                        f"transport error ({exc or type(exc).__name__})",
-                        map_connect_error(exc=exc),
-                        # H9: stable class — refused/reset/timeout detail
-                        # variations within one episode stay at DEBUG.
-                        reason_class="transport error",
-                    )
-                    await asyncio.sleep(delay)
-                    continue
-
-                if resp.status_code == 400:
-                    # Bad/expired cursor — reset and re-poll from the tail.
-                    logger.warning(
-                        "%slongpoll GET returned 400 (invalid_cursor); "
-                        "resetting cursor",
-                        tag,
-                    )
-                    cursor = ""
-                    continue
-                if resp.status_code == 401:
-                    delay = _note_degraded(
-                        "HTTP 401 (bot_token_required)",
-                        map_connect_error(status_code=401),
-                        level=logging.ERROR,
-                    )
-                    # Token problems don't self-heal fast — wait at the cap.
-                    await asyncio.sleep(max(delay, _BACKOFF_LADDER[-1]))
-                    continue
-                if resp.status_code != 200:
-                    delay = _note_degraded(
-                        f"HTTP {resp.status_code}",
-                        map_connect_error(status_code=resp.status_code),
-                    )
-                    await asyncio.sleep(delay)
-                    continue
-
-                # v4.2.0 (P3): chatlytics v5.4 longpoll graceful shutdown —
-                # parked longpolls get an EMPTY 200 + Connection: close when the
-                # server restarts. A normal empty batch is a JSON object
-                # ({"envelopes": [], ...}), so an empty BODY unambiguously means
-                # "server going down; reconnect later". Back off instead of
-                # busy-spinning into the connection-refused window.
-                if not (resp.content or b"").strip():
-                    delay = _note_degraded(
-                        "server closed poll (graceful shutdown — chatlytics restarting)",
-                        "the plugin reconnects automatically with backoff",
-                    )
-                    await asyncio.sleep(delay)
-                    continue
-
-                # Successful poll — reset backoff / degraded state.
-                _note_healthy()
-                try:
-                    data = resp.json()
-                except Exception:  # noqa: BLE001 -- JSONDecodeError + httpx variants
-                    logger.warning("longpoll GET returned non-JSON body; skipping")
-                    continue
-                if not isinstance(data, dict):
-                    logger.warning("longpoll GET body was not a JSON object; skipping")
-                    continue
-
-                envelopes = data.get("envelopes") or []
-                next_cursor = data.get("cursor", cursor)
-
-                if not envelopes:
-                    # Timeout / empty batch: advance cursor to the returned
-                    # value and re-poll. No ack needed for an empty batch.
-                    cursor = next_cursor if isinstance(next_cursor, str) else cursor
-                    continue
-
-                for env in envelopes:
-                    try:
-                        await self._dispatch_envelope(env, conn)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:  # noqa: BLE001 -- one bad envelope must not
-                        # kill the loop or block the ack for the rest of the batch.
-                        logger.exception(
-                            "%slongpoll: failed to dispatch one envelope; "
-                            "continuing",
-                            tag,
-                        )
-
-                # Advance + persist the read pointer. Ack AFTER processing so an
-                # in-flight crash re-delivers unprocessed envelopes.
-                if isinstance(next_cursor, str):
-                    cursor = next_cursor
-                try:
-                    ack_resp = await client.post(
-                        "/api/v1/bot/updates/ack", json={"cursor": cursor}
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except httpx.RequestError as exc:
-                    # Ack failed — envelopes will re-deliver on the next GET.
-                    # Don't advance past them: keep cursor as-is and retry.
-                    logger.warning(
-                        "longpoll ack POST transport error (%s); envelopes will "
-                        "re-deliver on next poll",
-                        exc,
-                    )
-                else:
-                    # v4.5.1 (review-d3 H8): a non-200 ack was previously
-                    # IGNORED — the read pointer silently failed to advance
-                    # and envelopes re-delivered forever with no log trail.
-                    if ack_resp.status_code == 401:
-                        logger.error(
-                            "longpoll ack POST rejected with HTTP 401 — bot "
-                            "token rejected (rotated/revoked?); %s",
-                            map_connect_error(status_code=401),
-                        )
-                    elif ack_resp.status_code != 200:
-                        logger.warning(
-                            "longpoll ack POST returned HTTP %d; the read "
-                            "pointer did not advance and envelopes will "
-                            "re-deliver on the next poll",
-                            ack_resp.status_code,
-                        )
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 -- X1: loop must NEVER die
-                cls = type(exc).__name__
-                if cls not in unexpected_seen:
-                    unexpected_seen.add(cls)
-                    logger.exception(
-                        "longpoll loop hit an unexpected %s — the loop "
-                        "continues with bounded backoff (traceback logged "
-                        "once per error class)",
-                        cls,
-                    )
-                else:
-                    logger.debug(
-                        "longpoll loop: repeat unexpected %s (%s); backing off",
-                        cls,
-                        exc,
-                    )
-                delay = _note_degraded(
-                    f"unexpected {cls}",
-                    "internal error — see the traceback logged above",
-                    level=logging.ERROR,
-                )
-                await asyncio.sleep(delay)
-        if conn is not None:
-            conn.cursor = cursor
-
-    # --- Inbound transport selection (v5.0.0 — bot stream) ----------------
+    # --- Inbound bot stream (v5.0.0) --------------------------------------
 
     async def _inbound_loop(self, conn: "_BotConn") -> None:
         """Serve ONE bot's inbound for the adapter's lifetime (pull mode).
 
         One task per bot (multiplexed bots each get their own socket and
-        their own state — one bot's outage never touches another).
-        Transport per :attr:`transport`:
+        their own state — one bot's outage never touches another). The
+        transport is the WebSocket stream (:mod:`.stream`) with the §3.6
+        reconnect contract; there is no other one.
 
-        - ``longpoll``: exactly :meth:`_poll_loop` (v4.x).
-        - ``auto`` / ``stream``: the WebSocket stream (:mod:`.stream`) with
-          the §3.6 reconnect contract. ``auto`` falls back to long-poll ONLY
-          when the upgrade answers 404/426 (no stream route — server flag
-          off or old server), runs long-poll for :attr:`stream_reprobe_s`,
-          then re-probes; it switches to the stream by itself once the
-          server enables it. A transient refusal (503 store/coordination
-          unavailable, 429, 409, 5xx, transport error, close 1013) is NOT a
-          fallback: back off with jitter and retry the stream.
+        - upgrade answers 404/426 (no stream route — stream off on the server,
+          or an old server): the bot is STOPPED, logged at ERROR once, and
+          retried every :data:`_STREAM_FORCED_RETRY_S`; it recovers by itself
+          once the server enables the stream. A transient refusal (503
+          store/coordination unavailable, 429, 409, 5xx, transport error,
+          close 1013) backs off with jitter and retries.
         - close 1012 (deploy drain, token_rotated) → reconnect after
           ``reconnect.after_ms`` (+ jitter); 4409 (superseded/fenced) → long
           escalating backoff (another consumer holds this bot — logged
@@ -2627,15 +2250,11 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         Never returns while running, never raises except CancelledError.
         """
         tag: str = "" if conn.is_primary else f"[{conn.label} fp={conn.fp}] "
-        if self.transport == "longpoll":
-            conn.set_transport("longpoll", "configured (transport: longpoll)")
-            await self._poll_loop(conn)
-            return
 
         attempt: int = 0
         superseded_streak: int = 0
         duplicate_streak: int = 0
-        fallback_logged: bool = False
+        unavailable_logged: bool = False
         last_failure: Optional[str] = None
         max_inflight: Optional[int] = None
 
@@ -2643,6 +2262,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             conn.cursor = c
 
         def _on_open(hello: Dict[str, Any]) -> None:
+            nonlocal unavailable_logged
+            unavailable_logged = False  # the next outage is a new episode
             if conn.set_transport("stream", f"conn_id={hello.get('conn_id')}"):
                 logger.info(
                     "%schatlytics inbound: STREAM connected (conn_id=%s, "
@@ -2669,7 +2290,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     on_envelope=_on_envelope,
                     on_cursor=_on_cursor,
                     on_open=_on_open,
-                    caps=[_LONGPOLL_CAPS],
+                    caps=[_STREAM_CAPS],
                     max_inflight=max_inflight,
                     should_run=lambda: self._running,
                     log_tag=tag,
@@ -2683,38 +2304,23 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 return
 
             if outcome.unavailable:
-                if self.transport == "auto":
-                    detail = (
-                        f"stream unavailable (HTTP {outcome.http_status}); "
-                        f"re-probing every {self.stream_reprobe_s:.0f}s"
-                    )
-                    changed = conn.set_transport("longpoll", detail)
-                    if changed or not fallback_logged:
-                        logger.info(
-                            "%schatlytics inbound: stream not enabled on this "
-                            "server (HTTP %d) — using long-poll; re-probing the "
-                            "stream every %.0fs",
-                            tag,
-                            outcome.http_status,
-                            self.stream_reprobe_s,
-                        )
-                        fallback_logged = True
-                    await self._poll_loop(
-                        conn, until=time.monotonic() + self.stream_reprobe_s
-                    )
-                    attempt = 0
-                    continue
                 conn.set_transport(
-                    "stopped", f"transport: stream but server answered HTTP {outcome.http_status}"
+                    "stopped",
+                    f"server has no stream route (HTTP {outcome.http_status}); "
+                    f"retrying every {_STREAM_FORCED_RETRY_S:.0f}s",
                 )
-                logger.error(
-                    "%schatlytics inbound: transport is 'stream' but the server "
-                    "has no stream route (HTTP %d) — NOT receiving; retrying in "
-                    "%.0fs. Set transport: auto to fall back to long-poll.",
+                # ONE loud line per episode; repeats stay at DEBUG.
+                (logger.debug if unavailable_logged else logger.error)(
+                    "%schatlytics inbound: bot fp=%s is NOT receiving — the "
+                    "server has no stream route (HTTP %d). Retrying every %.0fs; "
+                    "enable the bot stream on the chatlytics server.",
                     tag,
+                    conn.fp,
                     outcome.http_status,
                     _STREAM_FORCED_RETRY_S,
                 )
+                unavailable_logged = True
+                attempt = 0
                 await asyncio.sleep(_STREAM_FORCED_RETRY_S)
                 continue
 
@@ -2791,7 +2397,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 log = logger.warning if cls != last_failure else logger.debug
                 log(
                     "%schatlytics stream attempt failed: %s — retrying in %.1fs "
-                    "(transient; not falling back to long-poll)",
+                    "(transient)",
                     tag,
                     failure,
                     delay,
@@ -2822,7 +2428,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         """Translate one InboundEnvelope -> MessageEvent and dispatch it.
 
         v4.6.0 (MULTIBOT): ``conn`` is the bot connection this envelope
-        ARRIVED on — the receiving long-poll loop, which is the authoritative
+        ARRIVED on — the receiving stream loop, which is the authoritative
         and unambiguous discriminator. We deliberately do NOT read
         ``env["bot_token"]`` for this: it is a plaintext secret we must never
         handle or risk logging (chatlytics INV-02), and the loop already
@@ -2857,8 +2463,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
           NEVER dispatched as message text to the agent.
 
         Control envelopes ride the same seq space and are acked exactly
-        like message envelopes — the batch-level ack in :meth:`_poll_loop`
-        is unchanged.
+        like message envelopes (the stream worker acks each one).
         """
         # v4.6.0 (MULTIBOT): bind the chat to its bot FIRST — before the kind
         # branch — so CONTROL envelopes (/new, /stop, /retry, /approve) reply
@@ -2887,7 +2492,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             else:
                 self._warn_unknown_control(
                     f"kind={kind!r}",
-                    "longpoll envelope with unknown kind %r — ignoring "
+                    "envelope with unknown kind %r — ignoring "
                     "(forward-compat; NOT dispatched as message text)",
                     kind,
                 )
@@ -2901,13 +2506,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         body = _envelope_to_body(env)
         # Thread the WAHA session BEFORE dispatch so the reply path resolves
-        # it. InboundEnvelope always carries session_id under longpoll.
+        # it. InboundEnvelope always carries session_id.
         # chatlytics#956: a summon names its own session (_build_send_body), so it must not change
         # what the chat's other turns send on the legacy path. DO NOT REMOVE.
         if not is_summon or body["chatId"] not in self._chat_session_map:
             self.register_chat_session(body["chatId"], body["session"])
         event = normalize_payload(body, self.platform, build_source=self.build_source)
-        # chatlytics-hermes#51: the same message from the webhook, the stream and the long-poll
+        # chatlytics-hermes#51: the same message from the webhook and the stream
         # is one turn. A /retry replay re-runs a message on purpose, so it is never a duplicate.
         if not replay and is_duplicate_delivery(
             self,
@@ -3580,7 +3185,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
     # bot's paired OWNER DM (never the triggering chat); the owner replies
     # /approve <id> | /deny <id> | /answer <id> <text> there and the
     # resolution arrives back as a ``question_resolved`` control envelope
-    # on the existing longpoll. Wire contract (chatlytics v5.4 P8, LOCKED):
+    # on the existing inbound channel. Wire contract (chatlytics v5.4 P8, LOCKED):
     #
     #   POST /api/v1/bot/questions
     #     { type: "approval"|"clarify", text: str (<=2000), request_id:
@@ -3594,7 +3199,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
     #     request_id, resolution:"approved"|"denied"|"answered",
     #     answer?: str, ... entity_jid (owner DM), session_id, ts }
     #
-    # No new longpoll capability token: question_resolved rides the
+    # No new capability token: question_resolved rides the
     # existing ``caps=control`` advertisement (the server refuses question
     # POSTs from gateways that didn't advertise it).
 
@@ -3690,7 +3295,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 # PAIRED OWNER OF THE BEARER'S BOT. Using the primary bearer
                 # for a question raised in a chat served by another bot would
                 # ask the wrong person on the wrong account, and the
-                # question_resolved envelope would come back on a longpoll
+                # question_resolved envelope would come back on a stream
                 # this chat is not bound to.
                 response = await (
                     self._client_for_chat(chat_id) or self._client
@@ -4198,7 +3803,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         framework kwargs) so a reconnect never raises ``TypeError`` and dead-
         loops the consumer — the historic v4.5.6 crash where the signature was
         ``connect(self)`` and every reconnect threw, silently killing the
-        longpoll consumer until a full gateway restart. DO NOT narrow this
+        inbound consumer until a full gateway restart. DO NOT narrow this
         signature back to ``connect(self)``.
 
         1. Construct ``self._client`` (httpx).
@@ -4341,13 +3946,12 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         await self._log_boot_identity()
 
         # --- Inbound transport selection (v4.1) -----------------------
-        # longpoll mode (chatlytics v4.0 bot-updates): do NOT start the
-        # aiohttp webhook server; PULL inbound via GET /api/v1/bot/updates
-        # instead. webhook mode (default) keeps the existing PUSH server
-        # untouched so non-longpoll deployments are unaffected.
+        # pull mode (inbound_mode "longpoll", the old name): do NOT start the
+        # aiohttp webhook server; receive over the bot stream instead.
+        # webhook mode (default) keeps the existing PUSH server untouched.
         if self.inbound_mode == "longpoll":
             self._running = True
-            # Idempotency: don't spawn a second poll task on re-connect.
+            # Idempotency: don't spawn a second inbound task on re-connect.
             if self._poll_task is None or self._poll_task.done():
                 self._poll_task = asyncio.create_task(
                     self._inbound_loop(self._conns[0])
@@ -4359,14 +3963,14 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 self._poll_task.add_done_callback(self._on_poll_task_done)
                 self._conns[0].task = self._poll_task
             logger.info(
-                "chatlytics inbound: longpoll mode (polling /api/v1/bot/updates)"
+                "chatlytics inbound: pull mode (receiving over the bot stream)"
             )
             # v4.6.0 (MULTIBOT): fan out to any additional bots. Runs AFTER
             # the primary is fully up and never raises — an extra bot that
             # cannot start must not fail the platform for the primary.
             await self._start_extra_bots()
-            # v4.5.2: a live longpoll task IS connected — register so
-            # chatlytics_* tools resolve this adapter on longpoll-only
+            # v4.5.2: a live inbound task IS connected — register so
+            # chatlytics_* tools resolve this adapter on pull-only
             # gateways (BotDaddy "adapter is not connected" fix).
             _register_live_adapter(self)
             return True
@@ -4435,18 +4039,17 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         return True
 
     def _on_poll_task_done(self, task: "asyncio.Task") -> None:
-        """Done-callback for the longpoll task (v4.5.1 — review-d3 X1).
+        """Done-callback for an inbound task (v4.5.1 — review-d3 X1).
 
-        ``_poll_loop`` is contractually exit-proof (every exception except
-        CancelledError is caught inside the loop), so this callback firing
-        for anything other than a cancellation means the contract was
-        somehow violated — inbound is DEAD until reconnect, which is the
-        exact "silent bot" failure mode X1 exists to make unmissable.
+        ``_inbound_loop`` never returns or raises while running, so this
+        callback firing for anything other than a cancellation means that
+        contract was somehow violated — inbound is DEAD until reconnect, which
+        is the exact "silent bot" failure mode X1 exists to make unmissable.
         """
         if task.cancelled():
             return  # disconnect() — clean shutdown.
         # v4.6.0 (MULTIBOT): name WHICH bot died. With N loops running, "the
-        # longpoll task exited" is not actionable on its own — the operator
+        # inbound task exited" is not actionable on its own — the operator
         # needs to know which WhatsApp account just went silent.
         who = next(
             (
@@ -4459,9 +4062,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         exc = task.exception()
         if exc is not None:
             logger.error(
-                "chatlytics longpoll task%s EXITED with %r — inbound is DEAD "
-                "until the gateway reconnects (this should be impossible; "
-                "the loop's catch-all was bypassed)",
+                "chatlytics inbound task%s EXITED with %r — inbound is DEAD "
+                "until the gateway reconnects (this should be impossible)",
                 who,
                 exc,
                 exc_info=exc,
@@ -4471,7 +4073,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             # (the client-is-None teardown-race guard is the only normal
             # return, and disconnect() flips _running first).
             logger.error(
-                "chatlytics longpoll task%s EXITED (returned while running) — "
+                "chatlytics inbound task%s EXITED (returned while running) — "
                 "inbound is DEAD until the gateway reconnects",
                 who,
             )
@@ -4533,7 +4135,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         through ``self._client``), then close the shared httpx client.
         """
         # Stop accepting new inbound work before tearing down transports so
-        # the longpoll loop sees ``_running == False`` and exits its while.
+        # the stream loop sees ``_running == False`` and exits its while.
         self._running = False
 
         # chatlytics#451: a media turn still waiting for its follow-up text
@@ -4544,10 +4146,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # a newer adapter that already re-registered is left untouched).
         _unregister_live_adapter(self)
 
-        # v4.1 longpoll: cancel the poll task first so no in-flight GET/ack
-        # uses ``self._client`` after we close it below.
+        # Cancel the inbound task first so no in-flight dispatch uses
+        # ``self._client`` after we close it below.
         if self._poll_task is not None:
-            logger.info("Stopping Chatlytics longpoll consumer")
+            logger.info("Stopping Chatlytics inbound stream")
             self._poll_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._poll_task
@@ -4566,7 +4168,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 conn.task = None
             if conn.client is not None:
                 logger.info(
-                    "Stopping Chatlytics longpoll consumer for %s (fp=%s)",
+                    "Stopping Chatlytics inbound stream for %s (fp=%s)",
                     conn.label,
                     conn.fp,
                 )
@@ -6017,15 +5619,15 @@ async def _standalone_send(*args: Any, **kwargs: Any) -> Dict[str, Any]:
 # accessors only ever existed on older/runtime contexts and test harnesses.
 # In production every ``_make_tool_handler._lookup_adapter()`` ctx probe
 # therefore returned ``None`` and EVERY chatlytics_* tool failed with
-# "adapter is not connected" even while the longpoll loop was alive and
-# healthy (observed on the BotDaddy longpoll-only gateway — see
+# "adapter is not connected" even while the inbound loop was alive and
+# healthy (observed on the BotDaddy pull-only gateway — see
 # profiles/botdaddy/logs/errors.log).
 #
 # Fix: the adapter registers ITSELF here on every successful ``connect()``
 # (including the degraded no-credential load) and unregisters in
 # ``disconnect()``. ``_lookup_adapter`` falls back to this registry after the
 # ctx probes, so tools work whenever the adapter is connected — webhook OR
-# longpoll — regardless of which accessor surface the host gateway provides.
+# pull mode — regardless of which accessor surface the host gateway provides.
 # Keyed by platform name for forward-compat; identity-guarded unregistration
 # prevents an overlapping reconnect from clobbering the live entry.
 _LIVE_ADAPTERS: Dict[str, "ChatlyticsAdapter"] = {}

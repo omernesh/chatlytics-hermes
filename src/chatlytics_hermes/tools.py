@@ -1506,7 +1506,7 @@ async def chatlytics_actions(client: ChatlyticsClient) -> Dict[str, Any]:
 async def chatlytics_health(client: ChatlyticsClient, *, adapter: Any = None) -> Dict[str, Any]:
     result = await _get(client, "/health")
     # v5.0.0 (bot stream): report which inbound transport each served bot is
-    # on (stream / longpoll / stopped) — fingerprints only, never tokens.
+    # on (stream / stopped) — fingerprints only, never tokens.
     status = getattr(adapter, "inbound_status", None)
     if callable(status) and isinstance(result, dict):
         try:

@@ -19,7 +19,7 @@ Covers the LOCKED wire contract:
 - Pending-question registry FIFO bound.
 - channel_prompt injection in ``_dispatch_envelope`` (envelope value, absent
   → None, config.yaml ``channel_prompts`` fallback).
-- ``_LONGPOLL_CAPS`` stays ``"control"`` (contract guard — question_resolved
+- ``_STREAM_CAPS`` stays ``"control"`` (contract guard — question_resolved
   rides the existing control cap, no new capability token).
 
 Test strategy clones tests/test_control.py: adapters built without
@@ -37,13 +37,13 @@ import httpx
 import pytest
 
 from chatlytics_hermes.adapter import (
-    _LONGPOLL_CAPS,
+    _STREAM_CAPS,
     _PENDING_QUESTIONS_MAX,
     ChatlyticsAdapter,
 )
 from chatlytics_hermes.trigger_context import CHAT_LIMIT_MARKER
 from tests._fixtures import FakePlatformConfig
-from tests.test_longpoll import (
+from tests.test_dispatch import (
     BASE_URL,
     BOT_TOKEN,
     CHAT_ID,
@@ -503,7 +503,7 @@ async def test_question_resolved_duplicate_envelope_warn_ignored_no_invalid_stat
 
     A DUPLICATE ``question_resolved`` control envelope — same request_id,
     entry already popped by the first delivery (e.g. the chatlytics server
-    re-delivers across the longpoll ack boundary) — must be warn-ignored.
+    re-delivers across the ack boundary) — must be warn-ignored.
     In particular it must NOT raise ``asyncio.InvalidStateError`` by
     re-resolving an already-done future, and the first resolution must
     stand."""
@@ -894,9 +894,9 @@ async def test_envelope_channel_prompt_wins_over_config_fallback() -> None:
 # --- contract guards ----------------------------------------------------------------
 
 
-def test_longpoll_caps_advertisement_unchanged() -> None:
+def test_stream_caps_advertisement_unchanged() -> None:
     """question_resolved rides the EXISTING control cap — the server refuses
-    question POSTs from gateways that didn't advertise ``caps=control``, and
+    question POSTs from gateways that didn't advertise the ``control`` cap, and
     the P6 serve-time purge protects downgrades. Adding a new token here
     would be a wire-contract change; this test pins it."""
-    assert _LONGPOLL_CAPS == "control"
+    assert _STREAM_CAPS == "control"

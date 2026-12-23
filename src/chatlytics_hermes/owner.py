@@ -18,7 +18,7 @@ WHO the owner is: the gateway's own slash-command admin lists in the platform
 in DMs is NOT implicitly an owner in groups.
 
 WHAT is matched: ONLY the sender identity the chatlytics hub delivered on an
-authenticated transport (longpoll under the bot bearer, or a webhook whose
+authenticated transport (the stream under the bot bearer, or a webhook whose
 HMAC signature verified). Message text never contributes to the decision.
 
 Security properties (DO NOT WEAKEN — each one is pinned by
