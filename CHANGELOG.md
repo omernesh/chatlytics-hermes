@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- **An unsigned webhook can no longer put its own text into the system prompt (#60).** hermes-agent writes the
+  raw chat and sender ids there. Without `CHATLYTICS_WEBHOOK_SECRET`, a webhook whose `chatId` or `senderId` isn't
+  a WhatsApp id now gets a 400, and its `channel_prompt` is ignored. `channel_prompts` from `config.yaml` still apply.
 - **An edited message that is sent again is one turn (#57).** Edits skipped the duplicate check, because
   they carry the id of the message they edit. The server's routing time now tells a copy from a new edit.
 - **A summon is no longer lost when the connection drops while it opens (#61).** The plugin had already

@@ -25,6 +25,7 @@ import contextlib
 import hashlib
 import hmac
 import logging
+import re
 import time
 from typing import Any, Callable, Dict, List, Optional
 
@@ -123,6 +124,32 @@ def derive_chat_type(chat_id: Any, declared: Any, is_group: Any = None) -> str:
         return "channel"
     d = str(declared or "").strip()
     return d if d else "dm"
+
+
+# WhatsApp's address forms: a number (a group's or a device's can have a second part), or "status" for the
+# status feed, then a known domain. A bare number is accepted too. ``\Z``, not ``$``, which lets a final
+# newline through.
+_JID = re.compile(
+    r"(?:\+?[0-9]{1,32}(?:[-._:][0-9]{1,32}){0,3}"
+    r"(?:@(?:c\.us|s\.whatsapp\.net|lid|hosted|hosted\.lid|g\.us|newsletter|broadcast))?"
+    r"|status@broadcast)\Z",
+    re.IGNORECASE,
+)
+
+
+def bad_unsigned_id(body: Dict[str, Any]) -> Optional[str]:
+    """The id field of an unsigned webhook that is not a WhatsApp id, or None (chatlytics-hermes#60).
+
+    The host writes the raw chat and sender ids into the system prompt, so any other text here
+    would let whoever can reach the port write into it.
+    """
+    for field in ("chatId", "senderId"):
+        value = body.get(field)
+        if value in (None, ""):  # normalize_payload answers a missing chatId
+            continue
+        if not isinstance(value, str) or not _JID.match(value):
+            return field
+    return None
 
 
 def normalize_payload(
@@ -417,6 +444,13 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
                 {"error": "payload must be a JSON object"}, status=400
             )
 
+        if not secret:
+            bad = bad_unsigned_id(payload)
+            if bad:
+                # The value itself is not logged: it is whatever the poster typed.
+                logger.warning("Rejecting unsigned webhook: '%s' is not a WhatsApp id", bad)
+                return web.json_response({"error": f"'{bad}' is not a WhatsApp id"}, status=400)
+
         try:
             event = normalize_payload(
                 payload, adapter.platform, build_source=getattr(adapter, "build_source", None)
@@ -538,7 +572,9 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
         # value rides ``payload["channel_prompt"]``; the local config.yaml
         # ``channel_prompts`` map is the fallback.
         try:
-            cp = payload.get("channel_prompt")
+            # chatlytics-hermes#60: this is system prompt text, so only a signed webhook may bring it.
+            # The local config.yaml fallback below still applies.
+            cp = payload.get("channel_prompt") if secret else None
             if not (isinstance(cp, str) and cp.strip()):
                 try:
                     from gateway.platforms.base import resolve_channel_prompt

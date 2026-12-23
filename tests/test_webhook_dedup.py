@@ -54,7 +54,7 @@ async def _post(adapter: ChatlyticsAdapter, payload: Dict[str, Any]) -> httpx.Re
 
 
 def _msg(text: str, mid: str | None = None, chat: str = CHAT) -> Dict[str, Any]:
-    body: Dict[str, Any] = {"chatId": chat, "text": text, "senderId": "user-1"}
+    body: Dict[str, Any] = {"chatId": chat, "text": text, "senderId": "15550002222@c.us"}
     if mid is not None:
         body["messageId"] = mid
     return body
@@ -117,7 +117,7 @@ async def test_a_webhook_message_and_its_stream_redelivery_are_one_turn(mock_hea
                 "session_id": BOT_SESSION,
                 "chat_type": "group",
                 "entity_jid": CHAT,
-                "sender_jid": "user-1",
+                "sender_jid": "15550002222@c.us",
                 "text": "hi there",
                 "message_id": "WAMID-9",
             }
@@ -136,7 +136,7 @@ async def test_a_retry_last_replay_is_not_deduped(mock_health) -> None:
             "session_id": BOT_SESSION,
             "chat_type": "group",
             "entity_jid": CHAT,
-            "sender_jid": "user-1",
+            "sender_jid": "15550002222@c.us",
             "text": "again",
             "message_id": "WAMID-5",
         }
@@ -157,7 +157,7 @@ def _env(text: str, mid: str, session: str = BOT_SESSION, **more: Any) -> Dict[s
         "session_id": session,
         "chat_type": "group",
         "entity_jid": CHAT,
-        "sender_jid": "user-1",
+        "sender_jid": "15550002222@c.us",
         "text": text,
         "message_id": mid,
         **more,

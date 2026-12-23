@@ -117,7 +117,7 @@ async def test_webhook_text_payload_dispatches_text_message_event(
             {
                 "chatId": CHAT_ID,
                 "text": "hello inbound",
-                "senderId": "user-001",
+                "senderId": "15550002222@c.us",
                 "messageId": "msg-1",
             },
         )
@@ -127,7 +127,7 @@ async def test_webhook_text_payload_dispatches_text_message_event(
         assert event.message_type == MessageType.TEXT
         assert event.text == "hello inbound"
         assert event.source.chat_id == CHAT_ID
-        assert event.source.user_id == "user-001"
+        assert event.source.user_id == "15550002222@c.us"
     finally:
         await adapter.disconnect()
 

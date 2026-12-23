@@ -132,6 +132,12 @@ envelope — for proactive sends to chats with no inbound history, set the
 fallback too. When using bot-token auth (`CHATLYTICS_BOT_TOKEN`) the
 session is pinned server-side and this error should not occur.
 
+### The webhook answers 400 `'senderId' is not a WhatsApp id`
+
+Without `CHATLYTICS_WEBHOOK_SECRET`, `chatId` and `senderId` must be WhatsApp ids such as `15551234567@c.us`,
+`123456789012345@lid` or `120363000000000000@g.us`. The host writes both into the system prompt, so anything else
+is refused. Your own test posts need real-looking ids too.
+
 ### Local file upload returns "Permission denied: Local file uploads are disabled"
 
 `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` is unset (default-deny) or the path is
