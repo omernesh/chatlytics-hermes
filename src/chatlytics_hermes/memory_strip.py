@@ -15,8 +15,8 @@ request and runs again for every attempt, including after a fallback to another 
 rewrite happens here, and only when the request itself says whose turn it is: a context line rides
 ``channel_prompt`` into the system prompt, after the frozen part, and carries a token random per
 process (``SUMMON_TOKEN`` for a summon, ``CHAT_SCOPE_TOKEN`` for any other chat, below). Compaction's
-summary call and MoA's reference calls don't go through that middleware, so they are NOT covered:
-chatlytics-hermes#49. The summary the host asks for when a turn runs out of steps skips it too, and its text
+summary call and MoA's reference calls don't go through that middleware, so their input is cleaned where the
+host builds it (:func:`guard_side_calls`, chatlytics-hermes#49). The summary the host asks for when a turn runs out of steps skips it too, and its text
 is the reply, so a turn that loses its memory gets a fixed sentence instead (:func:`guard_step_limit`).
 
 Detection is that token anywhere in the system strings, and no length is read to decide
@@ -76,6 +76,7 @@ from __future__ import annotations
 
 import functools
 import gc
+import inspect
 import json
 import logging
 import re
@@ -712,6 +713,146 @@ def guard_step_limit() -> Optional[str]:
         return None
 
 
+# --- model calls the middleware never sees (chatlytics-hermes#49) ----------------------
+_side_calls_guarded = False
+# The label of the agent the gateway compacts with (gateway/run.py), which names no platform.
+_HYGIENE_SOURCE = "gateway_hygiene"
+
+
+def _wrap_method(owner: Any, name: str, make: Callable[[Callable[..., Any]], Callable[..., Any]]) -> None:
+    """Replace ``owner.name`` with ``make(original)``. A reloaded plugin replaces the wrapper of the module
+    before it instead of wrapping it. Callers check first that the method exists."""
+    original = getattr(owner, name)
+    original = getattr(original, "_chatlytics_original", original)
+    wrapped = functools.wraps(original)(make(original))
+    wrapped._chatlytics_original = original  # type: ignore[attr-defined]
+    setattr(owner, name, wrapped)
+
+
+def _moa_messages(messages: Any) -> Any:
+    """The messages MoA's reference models and aggregator get: without memory when the turn runs without it."""
+    request = {"messages": messages}
+    try:
+        evidence = _summon_evidence(request)
+        if evidence is None or evidence == _LINE_SHARED:
+            return messages
+        return strip_summoned_request(request)[0]["messages"]
+    except Exception:  # noqa: BLE001 -- the reference models would get the owner's memory
+        logger.exception("chatlytics#952: strip failed on a MoA request; request locked down")
+        return _lockdown(request)["messages"]
+
+
+def _stored_source(compressor: Any) -> str:
+    """The platform the compacted session was started on, from its stored row. "" when nothing says."""
+    session_id = getattr(compressor, "_session_id", None)
+    # The interface handle first: a compaction prepared ahead runs on a copy without the other one.
+    for store in (getattr(compressor, "_persistence", None), getattr(compressor, "_session_db", None)):
+        if not session_id or store is None:
+            continue
+        sessions = getattr(store, "sessions", None)
+        row = store.get_session(session_id) if sessions is None else sessions.get(session_id)
+        source = row.get("source") if isinstance(row, Mapping) else getattr(row, "source", None)
+        if isinstance(source, str) and source:
+            return "" if source == _HYGIENE_SOURCE else source
+    return ""
+
+
+def _summary_keeps_memory_out(compressor: Any) -> bool:
+    """Must this compaction summary leave the owner's memory out?
+
+    The summary call has no system prompt, so no context line says whose turn it is. In a gateway turn the
+    session variables do, by the same scopes the reads are limited by. ``/compress``, the apps and session edits
+    bind none, or the app's own, so there only a session stored as another platform's keeps its memory text.
+    DO NOT let "nothing says" answer False: that is a Chatlytics chat compacted by one of those routes."""
+    try:
+        scope = read_scope._scope_for(None, None)
+        if scope is not None:
+            return scope.owner_memory is not True
+        from gateway.session_context import get_session_env
+
+        if (get_session_env("HERMES_SESSION_PLATFORM", "") or "") == read_scope._PLATFORM:
+            return False  # The owner's own DM.
+        return _stored_source(compressor) in ("", read_scope._PLATFORM)
+    except Exception:  # noqa: BLE001 -- the summary would keep the owner's memory in the chat
+        logger.exception("chatlytics#952: could not tell whose chat is compacted; stored memory is left out")
+        return True
+
+
+def _summary_rows(compressor: Any, rows: Any) -> Any:
+    """History rows for a compaction summary, with stored text cut from memory and provider tool results."""
+    if not isinstance(rows, (list, tuple)) or not _summary_keeps_memory_out(compressor):
+        return rows
+    providers, names, report = provider_tool_names(), _tool_names({"messages": rows}), StripReport()
+    return [
+        _scrub_tool_row(row, names, report, providers) if isinstance(row, dict) and row.get("role") == "tool" else row
+        for row in rows
+    ]
+
+
+def guard_side_calls() -> Optional[str]:
+    """Keep memory out of MoA's calls and compaction's summary on a turn without it. None once it works.
+
+    MoA builds its reference and aggregator requests from what ``prepare`` and ``rebase_prepared_request`` are
+    given, before the middleware runs. Compaction summarises history rows and a memory provider's own notes
+    (``on_pre_compress``), and later turns carry that summary as ordinary text. DO NOT remove, and as for
+    :func:`guard_step_limit`, DO NOT import these host modules when this module loads.
+    """
+    global _side_calls_guarded
+    with _tracking_lock:
+        if _side_calls_guarded:
+            return None
+        try:
+            from agent.context_compressor import ContextCompressor
+            try:
+                from agent.moa_loop import MoAChatCompletions
+            except ModuleNotFoundError as exc:
+                if exc.name != "agent.moa_loop":
+                    raise
+                MoAChatCompletions = None  # A host from before MoA: no such calls to clean.
+        except Exception as exc:  # noqa: BLE001 -- any drift means these calls can't be covered
+            return f"the host's MoA or compaction module can't be imported: {type(exc).__name__}: {exc}"
+        moa = [(MoAChatCompletions, "prepare"), (MoAChatCompletions, "rebase_prepared_request")]
+        methods = (moa if MoAChatCompletions is not None else []) + [(ContextCompressor, name) for name in (
+            "_generate_summary", "_serialize_for_summary")]
+        missing = [f"{owner.__name__}.{name}" for owner, name in methods if not callable(getattr(owner, name, None))]
+        if missing:
+            return f"the host has no {', '.join(missing)}"
+
+        def prepare(original: Callable[..., Any]) -> Callable[..., Any]:
+            return lambda self, messages, *args, **kw: original(self, _moa_messages(messages), *args, **kw)
+
+        def rebase(original: Callable[..., Any]) -> Callable[..., Any]:
+            return lambda self, prepared, messages, *args, **kw: original(
+                self, prepared, _moa_messages(messages), *args, **kw)
+
+        def generate(original: Callable[..., Any]) -> Callable[..., Any]:
+            # Bound by name: a host that has no ``memory_context`` must not be handed one.
+            signature = inspect.signature(original)
+
+            def _generate_summary(*args: Any, **kw: Any) -> Any:
+                call = signature.bind(*args, **kw)
+                turns = list(signature.parameters)[1]
+                call.arguments[turns] = _summary_rows(args[0], call.arguments[turns])
+                if call.arguments.get("memory_context") and _summary_keeps_memory_out(args[0]):
+                    call.arguments["memory_context"] = ""
+                return original(*call.args, **call.kwargs)
+            return _generate_summary
+
+        def rows_first(original: Callable[..., Any]) -> Callable[..., Any]:
+            return lambda self, turns, *args, **kw: original(self, _summary_rows(self, turns), *args, **kw)
+
+        if MoAChatCompletions is not None:
+            _wrap_method(MoAChatCompletions, "prepare", prepare)
+            _wrap_method(MoAChatCompletions, "rebase_prepared_request", rebase)
+        _wrap_method(ContextCompressor, "_generate_summary", generate)
+        # Micro-compaction's exchanges, and the summary written without a model, which older hosts don't have.
+        _wrap_method(ContextCompressor, "_serialize_for_summary", rows_first)
+        if hasattr(ContextCompressor, "_build_static_fallback_summary"):
+            _wrap_method(ContextCompressor, "_build_static_fallback_summary", rows_first)
+        _side_calls_guarded = True
+        return None
+
+
 def _summon_evidence(request: Mapping[str, Any]) -> Optional[str]:
     """What says this request is summoned, or None for every other turn.
 
@@ -964,6 +1105,9 @@ def strip_summoned_request(request: Mapping[str, Any]) -> Tuple[dict, StripRepor
     unguarded = guard_step_limit()
     if unguarded:
         raise MemoryShapeError(f"the out-of-steps summary can't be withheld: {unguarded}")
+    unguarded = guard_side_calls()
+    if unguarded:
+        raise MemoryShapeError(f"MoA and compaction can't be kept free of memory: {unguarded}")
 
     def tool_part(part: Mapping[str, Any]) -> Any:
         return _scrub_tool_row(part, names, report, providers)
@@ -1169,6 +1313,9 @@ def _probe_host() -> Optional[str]:
     unguarded = guard_step_limit()
     if unguarded:
         return f"the out-of-steps summary can't be withheld: {unguarded}"
+    unguarded = guard_side_calls()
+    if unguarded:
+        return f"MoA and compaction can't be kept free of memory: {unguarded}"
     request = _probe_request()
     if _summon_evidence(request) != _LINE:
         return "the context line is not recognised in a system prompt"

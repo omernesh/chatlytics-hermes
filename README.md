@@ -284,8 +284,11 @@ See [docs/features.md](docs/features.md) for the full behavior contracts.
   flag from the retry, never from the remembered message. On a stripped turn the results of a
   memory provider's own tools (`retaindb_search`, `brv_query`, ...) are withheld too. A turn that
   must be stripped is refused, with an ERROR naming chatlytics#952, on a host that can't
-  strip memory or when its prompt lost its read limit line. Not covered: compaction's summary
-  call and MoA's reference calls, which skip the middleware (chatlytics-hermes#49).
+  strip memory or when its prompt lost its read limit line. MoA's reference and
+  aggregator calls get the same stripped prompt, and a compaction summary of such a chat leaves out a
+  memory provider's notes and stored text from memory tool results. So does one made by
+  `/compress` or from an app, in the owner's own DM too: nothing there says whose chat it is. Not covered: a summary written
+  before this version, and a context engine plugin that replaces hermes-agent's own compressor.
   A turn without memory that runs out of steps replies with a fixed sentence instead of the host's
   summary, which skips it too.
 - **Tools work everywhere (v4.5.2/v4.5.3)** — a module-level live-adapter
