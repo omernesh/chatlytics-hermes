@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Scheduled messages reach their chat again (#67).** A cron job that delivers without an agent, and
+  any other send made while no gateway runs, failed with `_standalone_send() takes 1 positional
+  argument but 3 were given`. The message now goes to the chat the job names, or to
+  `CHATLYTICS_HOME_CHANNEL` when it names none, and the token, URL, session and account also come
+  from the platform's config. Attachments still need a running gateway: the result now says they were
+  left out. A reply to a summoned turn is refused on this path.
+- **`hermes send -t chatlytics:<WhatsApp id>` accepts the id (#67)** on hosts that let a plugin
+  declare its id format (hermes-agent 0.23 and later).
+
 ### Changed
 
 - **The owner's memory stays only in the owner's own DM with the bot (omernesh/chatlytics.ai#952).**

@@ -5793,7 +5793,31 @@ def _env_enablement() -> Optional[Dict[str, Any]]:
     }
 
 
-async def _standalone_send(text: str, **kwargs: Any) -> Dict[str, Any]:
+_SEND_TARGET_JID_RE = re.compile(r"[^\s@,]+@(?:c\.us|g\.us|lid|newsletter|s\.whatsapp\.net)", re.IGNORECASE)
+
+
+def _parse_send_target(target_ref: str) -> Optional[Tuple[str, Optional[str]]]:
+    """The host's ``target_ref_syntax_fn``: a WhatsApp id is a complete target as written.
+
+    None (a name, a bare number) leaves the target to the host's own rules, unchanged. Do not
+    register this as ``parse_target_ref_fn``: that one makes the host refuse every other target
+    in a cron job, which it passes to the plugin today.
+    """
+    ref = target_ref.strip()
+    return (ref, None) if _SEND_TARGET_JID_RE.fullmatch(ref) else None
+
+
+def _target_syntax_hook() -> Dict[str, Any]:
+    """``target_ref_syntax_fn`` for a host that has the field; an older one refuses unknown fields."""
+    try:
+        from gateway.platform_registry import PlatformEntry
+    except Exception:  # noqa: BLE001 - no host, or one that can't load: register without the hook
+        return {}
+    fields = getattr(PlatformEntry, "__dataclass_fields__", {})
+    return {"target_ref_syntax_fn": _parse_send_target} if "target_ref_syntax_fn" in fields else {}
+
+
+async def _standalone_send(*args: Any, **kwargs: Any) -> Dict[str, Any]:
     """Out-of-process cron delivery for ``deliver=chatlytics`` jobs.
 
     Called by Hermes when ``hermes cron`` runs in a separate process
@@ -5801,20 +5825,59 @@ async def _standalone_send(text: str, **kwargs: Any) -> Dict[str, Any]:
     fail with "No live adapter for platform chatlytics".
 
     Opens a fresh ``httpx.AsyncClient`` (no shared state with any live
-    adapter), POSTs to ``/api/v1/send`` with ``chatId`` taken from
-    ``CHATLYTICS_HOME_CHANNEL``, closes the client.  Returns a dict in
-    the shape Hermes's cron pipeline expects:
+    adapter), POSTs to ``/api/v1/send``, closes the client.
+
+    Two call styles (issue #67):
+
+    - ``(pconfig, chat_id, text, *, thread_id, media_files, force_document)``: every
+      hermes-agent since 0.14. ``chat_id`` is where the message goes.
+    - ``(text, **kwargs)``: the plugin's own earlier contract. ``chat_id`` may be a keyword.
+
+    ``CHATLYTICS_HOME_CHANNEL`` is used only when the call names no chat. Credentials and the
+    base URL resolve as the adapter's do: environment first, then the platform's ``extra`` block.
+
+    Returns a dict in the shape Hermes's cron pipeline expects:
 
     - ``{"success": True, "messageId": "...", ...}`` on 200
     - ``{"success": False, "error": "...", "raw_response": ...}`` otherwise
     - ``{"error": "..."}`` when env config is missing (no ``success`` key)
 
-    Accepts arbitrary ``**kwargs`` for forward-compat with Hermes's
-    cron call shape (e.g. ``thread_id``, ``media_files``); none are
-    currently meaningful for the basic Chatlytics text-send path.
+    Text only. Attachments are not sent: the result carries a ``warnings`` entry, and a call
+    with attachments and no text is an error, so a lost file is never reported as delivered.
+    A summoned turn's ``thread_id`` is refused (see below); other ``**kwargs`` mean nothing here.
     """
+    if len(args) >= 3:
+        pconfig, chat_id, text = args[:3]
+    elif len(args) == 1:
+        pconfig, chat_id, text = kwargs.get("pconfig"), kwargs.get("chat_id"), args[0]
+    elif not args:
+        pconfig, chat_id = kwargs.get("pconfig"), kwargs.get("chat_id")
+        text = kwargs.get("text", kwargs.get("message"))
+    else:
+        return {"error": "Chatlytics standalone send: expected (pconfig, chat_id, text) or (text)"}
+    text = "" if text is None else str(text)
+    target = str(chat_id or "").strip()
+    extra = getattr(pconfig, "extra", None)
+    if not isinstance(extra, dict):
+        extra = {}
+    # chatlytics#956: a summon's route and number live in the running gateway. Sent from here, its
+    # reply would leave from the bot's own number, past the summon's limits. DO NOT send it.
+    if read_scope.is_scope_key(kwargs.get("thread_id")) or read_scope.current_turn_key():
+        return {
+            "error": (
+                "Chatlytics standalone send: this target belongs to a summoned turn, which only the "
+                "running gateway can answer. Nothing was sent."
+            ),
+        }
+    media_files = kwargs.get("media_files")
+    if media_files and not text.strip():
+        return {"error": "Chatlytics standalone send: attachments are not supported, and there is no text to send"}
+
     # v4.1.0: base_url defaults to the public DNS name (token-only onboarding).
-    base_url = (os.getenv("CHATLYTICS_BASE_URL") or "").strip() or "https://node.chatlytics.ai"
+    base_url = (
+        str(os.getenv("CHATLYTICS_BASE_URL") or extra.get("base_url") or "").strip()
+        or "https://node.chatlytics.ai"
+    )
     # v4.1.3 (MD-01 close): prefer the per-bot CHATLYTICS_BOT_TOKEN (sk_bot_*)
     # over the legacy operator CHATLYTICS_API_KEY — mirrors ChatlyticsAdapter's
     # _auth_token precedence (HERMES-V2 / Phase 336). Without this, token-only
@@ -5822,19 +5885,29 @@ async def _standalone_send(text: str, **kwargs: Any) -> Dict[str, Any]:
     # absent/empty Bearer, and the env-config guard below tripped on a missing
     # api_key even when a valid bot token was present.
     auth_token = (
-        (_host_secret("CHATLYTICS_BOT_TOKEN") or "").strip()
-        or (_host_secret("CHATLYTICS_API_KEY") or "").strip()
+        str(_host_secret("CHATLYTICS_BOT_TOKEN") or extra.get("bot_token") or "").strip()
+        or str(_host_secret("CHATLYTICS_API_KEY") or extra.get("api_key") or "").strip()
     )
-    home_channel = (os.getenv("CHATLYTICS_HOME_CHANNEL") or "").strip()
+    if not target:
+        target = (os.getenv("CHATLYTICS_HOME_CHANNEL") or "").strip()
 
-    if not (auth_token and home_channel):
+    if not (auth_token and target):
         return {
             "error": (
                 "Chatlytics standalone send: a credential "
                 "(CHATLYTICS_BOT_TOKEN preferred, or legacy CHATLYTICS_API_KEY) "
-                "and CHATLYTICS_HOME_CHANNEL must both be set"
+                "and a target chat (or CHATLYTICS_HOME_CHANNEL) must both be set"
             ),
         }
+
+    body: Dict[str, Any] = {"chatId": target, "text": _rtl_align(text)}
+    # P-19: /api/v1/send refuses an operator key that names no session. A bot token is pinned to one.
+    session = None if auth_token.startswith("sk_bot_") else os.getenv("CHATLYTICS_SESSION") or extra.get("session")
+    if session:
+        body["session"] = session
+    account_id = os.getenv("CHATLYTICS_ACCOUNT_ID") or extra.get("account_id")
+    if account_id:
+        body["accountId"] = account_id
 
     headers = {
         "Authorization": f"Bearer {auth_token}",
@@ -5849,7 +5922,7 @@ async def _standalone_send(text: str, **kwargs: Any) -> Dict[str, Any]:
         ) as client:
             response = await client.post(
                 "/api/v1/send",
-                json={"chatId": home_channel, "text": _rtl_align(text)},
+                json=body,
             )
     except httpx.RequestError as exc:
         return {"success": False, "error": f"Transport error: {exc}"}
@@ -5878,6 +5951,15 @@ async def _standalone_send(text: str, **kwargs: Any) -> Dict[str, Any]:
         if isinstance(payload, dict):
             result.update(payload)
             result["success"] = True
+        # The host reads ``message_id``; the gateway may answer ``messageId``.
+        message_id = ChatlyticsAdapter._extract_message_id(payload)
+        if message_id:
+            result["message_id"] = message_id
+        if media_files:
+            warnings = result.get("warnings")
+            result["warnings"] = (list(warnings) if isinstance(warnings, list) else []) + [
+                f"Chatlytics standalone send: {len(media_files)} attachment(s) were not sent"
+            ]
         return result
 
     return {
@@ -6265,6 +6347,8 @@ def _register_impl(ctx: Any) -> None:
         # cron`` running in a separate process from ``hermes gateway``
         # can fire deliveries without an active adapter.
         standalone_sender_fn=_standalone_send,
+        # Issue #67: `hermes send -t chatlytics:<WhatsApp id>` was refused without it.
+        **_target_syntax_hook(),
     )
 
     # --- HERMES-05: tool surface -------------------------------------
