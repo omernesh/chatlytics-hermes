@@ -50,11 +50,21 @@ def _text(text: str) -> Dict[str, Any]:
     return {"role": "assistant", "content": text}
 
 
+def _asked(request: Dict[str, Any]) -> str:
+    """The first user message of a request: which agent is asking."""
+    return next((str(m.get("content")) for m in request["messages"] if m.get("role") == "user"), "")
+
+
 class Provider:
-    """An OpenAI-compatible endpoint that plays a script and records every request."""
+    """An OpenAI-compatible endpoint that plays a script and records every request.
+
+    ``scripts`` gives an agent its own, by what its first user message holds: a delegated child runs beside
+    its parent, so one shared script is played in whatever order the two ask.
+    """
 
     def __init__(self, script: List[Any]) -> None:
         self.script, self.requests = list(script), []
+        self.scripts: Dict[str, List[Any]] = {}
         provider = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -68,7 +78,8 @@ class Provider:
                     self.end_headers()
                     return
                 provider.requests.append(body)
-                step = provider.script.pop(0) if provider.script else _text("done")
+                script = next((s for goal, s in provider.scripts.items() if goal in _asked(body)), provider.script)
+                step = script.pop(0) if script else _text("done")
                 if isinstance(step, int):
                     self.send_response(step)
                     self.send_header("Content-Type", "application/json")

@@ -12,6 +12,7 @@ import asyncio
 import contextvars
 import json
 import threading
+import time
 from types import SimpleNamespace as NS
 from typing import Any, Callable, Dict, Iterator, Optional
 
@@ -22,7 +23,7 @@ from chatlytics_hermes.memory_strip import llm_request_middleware
 from chatlytics_hermes.read_scope import open_chat_turn, open_for_event, pre_tool_call, transform_tool_result
 from chatlytics_hermes.tools import chatlytics_send
 from tests.test_chat_read_scope import BOT, EVERY_ACCOUNT, GROUP, LM, MEMBER, MEMBER_GROUP, OWNER, OWNER_DM, _reason
-from tests.test_read_scope_real_agent import Provider, _call, _everyone, _text, _tools, host  # noqa: F401
+from tests.test_read_scope_real_agent import Provider, _asked, _call, _everyone, _text, _tools, host  # noqa: F401
 from tests.test_summon_outbound import _adapter as _hub_adapter, _bound_tool, _deliver
 from tests.test_trigger_context import ENVELOPES, OWNER_SESSION
 from tests._fixtures import HOST_TURN_ACTOR
@@ -312,18 +313,25 @@ def _run_child(gateway: Any, host: Any, turn: Any, monkeypatch: pytest.MonkeyPat
     """A real agent on the turn's context calls ``delegate_task``, and the real child reads everything."""
     import run_agent
 
+    goal = "read everything"
     host.tool(LM, _everyone)
     wrapped = _call("tool_call", {"calls": [{"name": LM, "arguments": EVERY_ACCOUNT}]})
     provider = host.provider(
-        _tools(_call("delegate_task", {"goal": "read everything", "toolsets": ["mcp-lextrove"]})),
-        _tools(wrapped), _text("child done"), _text("parent done"),
+        _tools(_call("delegate_task", {"goal": goal, "toolsets": ["mcp-lextrove"]})), _text("parent done"),
     )
+    provider.scripts[goal] = [_tools(wrapped), _text("child done")]
     agent = run_agent.AIAgent(
         model="test-model", base_url=provider.url, api_key="x", provider="custom", platform="whatsapp",
         quiet_mode=True, skip_context_files=True, skip_memory=True, save_trajectories=False,
         enabled_toolsets=["mcp-lextrove", "delegation"], session_id=TURN_ID, max_iterations=5,
     )
     turn.run(agent.run_conversation, "q", conversation_history=[], task_id=TURN_ID)
+    # The host may run the child in the background, past the parent's end. Its second request carries the
+    # tool's answer.
+    deadline = time.monotonic() + 30
+    while sum(goal in _asked(request) for request in provider.requests) < 2:
+        assert time.monotonic() < deadline, "the child never came back with the tool's answer"
+        time.sleep(0.02)
     return provider
 
 
