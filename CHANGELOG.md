@@ -10,6 +10,10 @@
   left out. A reply to a summoned turn is refused on this path.
 - **`hermes send -t chatlytics:<WhatsApp id>` accepts the id (#67)** on hosts that let a plugin
   declare its id format (hermes-agent 0.23 and later).
+- **A reply refused by the burst cap is no longer lost (#41)** on hosts whose `SendResult` has
+  `retry_after`. The host used to resend it at once, and the same cap refused that too. The reply now
+  waits for the cap's window (at most 60 seconds) and is sent then. Hourly, daily and quiet-hours
+  refusals fail at once, as before.
 
 ### Changed
 
