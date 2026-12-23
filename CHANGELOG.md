@@ -2,6 +2,11 @@
 
 ### Fixed
 
+- **MoA and compaction no longer see the owner's memory in a chat that runs without it (#49).** MoA's
+  reference and aggregator models got the whole prompt, and a compaction summary could keep a memory
+  provider's notes and stored text from memory tool results. Turns in the owner's own DM, chats where the owner
+  shares their memory, and other platforms' sessions are unchanged. `/compress` and compaction from an app
+  leave memory text out of the summary in every Chatlytics chat. Summaries written earlier are not rewritten.
 - **A turn that is answered without the owner's memory stays without it when it runs out of steps.** The
   host then asks the model for a closing summary, past the point where this plugin removes the memory.
   Such a turn now replies "I ran out of steps before I could finish this. Send another message and I'll
