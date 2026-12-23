@@ -99,7 +99,18 @@ outbound — no threads) that chatlytics POSTs inbound messages to. Configure
 the bot/session's webhook URL on the chatlytics side to point at
 `http://<gateway-host>:<CHATLYTICS_WEBHOOK_PORT><CHATLYTICS_WEBHOOK_PATH>`.
 Optionally set `CHATLYTICS_WEBHOOK_SECRET` to enable HMAC verification.
-Requires the gateway host to be reachable from chatlytics. In legacy
+Requires the gateway host to be reachable from chatlytics.
+
+The server posts one of two bodies there, and the plugin reads both:
+
+- The bot's own `webhook_url`: the bot stream's envelope. It has the session, edits, the channel prompt and
+  summons (the last two count only on a signed webhook).
+- A webhook subscription with the `hermes` transform: the message, chat and sender only. Edits are not sent.
+
+Use one of them per bot, not both, or a message can arrive as two turns. A webhook rule must not point here:
+its deliveries are refused. `/new`, `/stop`, `/retry` and question answers need pull mode.
+
+In legacy
 operator-key mode (`CHATLYTICS_API_KEY`), set `CHATLYTICS_SESSION` (or
 `extra.session`) so the adapter can resolve the WAHA session for outbound
 replies. When using bot-token auth (`CHATLYTICS_BOT_TOKEN`), the session

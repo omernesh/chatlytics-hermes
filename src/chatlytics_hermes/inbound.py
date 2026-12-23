@@ -126,6 +126,66 @@ def derive_chat_type(chat_id: Any, declared: Any, is_group: Any = None) -> str:
     return d if d else "dm"
 
 
+def envelope_to_body(
+    env: Dict[str, Any], *, text: Optional[str] = None
+) -> Dict[str, Any]:
+    """Translate one InboundEnvelope into a webhook-shaped body.
+
+    v4.5.1 (review-d3 X20): single implementation shared by
+    ``_dispatch_envelope`` (message dispatch) and ``_control_event``
+    (control-envelope SessionSource derivation) — previously two hand-kept
+    copies with a "keep in sync!" comment. The shape feeds
+    :func:`normalize_payload`, so the SessionSource (and therefore
+    the hermes session key) is identical on both paths by construction.
+
+    ``text`` overrides the envelope's text (control events pass a cosmetic
+    "/new" / "/stop" label; message dispatch uses the envelope's own text).
+    """
+    return {
+        "chatId": env["entity_jid"],          # required by normalize_payload
+        # Prefer the server's agent-facing copy (`agent_text`) — it carries the
+        # data-framing directive + the media fold (`[media] mime=.. url=<bot
+        # media proxy>` for file messages). `text` is the raw ROUTING body
+        # (may be empty for captionless media); the server intends agent_text
+        # as "the copy the agent receives" (v4.2 INJ-08 / CR-01).
+        "text": (env.get("agent_text") or env.get("text", "")) if text is None else text,
+        "senderId": env.get("sender_jid"),
+        # #5 review: no bare "dm" default here — normalize_payload's
+        # derive_chat_type decides from the chat JID first (a @g.us chat is a
+        # group whatever chat_type says), then this declared value.
+        "chatType": (
+            "channel"
+            if env.get("chat_type") == "newsletter"
+            else env.get("chat_type")
+        ),
+        "session": env.get("session_id"),
+    }
+
+
+def webhook_body(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """``payload`` with the camelCase fields added when it is a bot's own envelope (chatlytics-hermes#59).
+
+    A bot with a ``webhook_url`` gets the same snake_case envelope the bot stream carries, without
+    ``chatId``. Three other deliveries look like it and must never become a turn, so they are left
+    alone and refused for the missing ``chatId``: a webhook rule's copy (``rule_id``), which also covers
+    messages the bot was not asked to answer, the bot's own sends (``direction``), which would make it
+    answer itself, and any event that is not a message.
+    """
+    dispatch = payload.get("dispatch")
+    if (
+        payload.get("chatId")
+        or not payload.get("entity_jid")
+        or not isinstance(dispatch, dict)
+        or dispatch.get("reason") in ("webhook-rule", "bot-send")
+        or "rule_id" in payload
+        or "direction" in payload
+        or payload.get("event", "message") != "message"
+        or payload.get("kind") not in (None, "message")
+    ):
+        return payload
+    return {**payload, **envelope_to_body(payload), "messageId": payload.get("message_id")}
+
+
 # WhatsApp's address forms: a number (a group's or a device's can have a second part), or "status" for the
 # status feed, then a known domain. A bare number is accepted too. ``\Z``, not ``$``, which lets a final
 # newline through.
@@ -443,6 +503,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
             return web.json_response(
                 {"error": "payload must be a JSON object"}, status=400
             )
+        payload = webhook_body(payload)
 
         if not secret:
             bad = bad_unsigned_id(payload)
@@ -683,7 +744,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
             ):
                 peeked = await request.json()
                 if isinstance(peeked, dict):
-                    chat_id = _gate_key(peeked.get("chatId"))
+                    chat_id = _gate_key(webhook_body(peeked).get("chatId"))
         except Exception:  # noqa: BLE001 -- _process owns every error response
             chat_id = None
         state: Dict[str, Any] = {}
