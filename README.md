@@ -289,6 +289,8 @@ See [docs/features.md](docs/features.md) for the full behavior contracts.
   must be stripped is refused, with an ERROR naming chatlytics#952, on a host that can't
   strip memory or when its prompt lost its read limit line. Not covered: compaction's summary
   call and MoA's reference calls, which skip the middleware (chatlytics-hermes#49).
+  A turn without memory that runs out of steps replies with a fixed sentence instead of the host's
+  summary, which skips it too.
 - **Tools work everywhere (v4.5.2/v4.5.3)** — a module-level live-adapter
   registry fixed "adapter is not connected" on hermes 0.16 longpoll
   gateways, and host-injected kwargs (e.g. `task_id`) are now filtered to

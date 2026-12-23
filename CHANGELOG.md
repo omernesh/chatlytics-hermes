@@ -2,6 +2,10 @@
 
 ### Fixed
 
+- **A turn that is answered without the owner's memory stays without it when it runs out of steps.** The
+  host then asks the model for a closing summary, past the point where this plugin removes the memory.
+  Such a turn now replies "I ran out of steps before I could finish this. Send another message and I'll
+  continue." and the summary is not requested. Turns that keep their memory still get the summary.
 - **Scheduled messages reach their chat again (#67).** A cron job that delivers without an agent, and
   any other send made while no gateway runs, failed with `_standalone_send() takes 1 positional
   argument but 3 were given`. The message now goes to the chat the job names, or to

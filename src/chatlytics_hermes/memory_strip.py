@@ -16,7 +16,8 @@ rewrite happens here, and only when the request itself says whose turn it is: a 
 ``channel_prompt`` into the system prompt, after the frozen part, and carries a token random per
 process (``SUMMON_TOKEN`` for a summon, ``CHAT_SCOPE_TOKEN`` for any other chat, below). Compaction's
 summary call and MoA's reference calls don't go through that middleware, so they are NOT covered:
-chatlytics-hermes#49.
+chatlytics-hermes#49. The summary the host asks for when a turn runs out of steps skips it too, and its text
+is the reply, so a turn that loses its memory gets a fixed sentence instead (:func:`guard_step_limit`).
 
 Detection is that token anywhere in the system strings, and no length is read to decide
 it, so a forged block length can only make the cut bigger. A line without the current
@@ -657,6 +658,60 @@ def _note_read_scope(request: Mapping[str, Any], evidence: Optional[str], sessio
         logger.exception("chatlytics#956: could not note the read scope of a provider request")
 
 
+# --- the reply of a turn that ran out of steps ---------------------------------------
+STEP_LIMIT_REPLY = "I ran out of steps before I could finish this. Send another message and I'll continue."
+_step_limit_guarded = False
+
+
+def _keeps_memory_out(agent: Any) -> bool:
+    """Must this agent's current turn run without memory? The middleware's rule (:func:`_summon_evidence`), read
+    from the two prompt parts the host joins for the summary. A turn that can't be judged counts as one."""
+    try:
+        parts = (getattr(agent, "_cached_system_prompt", None), getattr(agent, "ephemeral_system_prompt", None))
+        system = "\n\n".join(part for part in parts if part)
+        evidence = _summon_evidence({"messages": [{"role": "system", "content": system}]})
+    except Exception:  # noqa: BLE001 -- the summary would carry the owner's memory
+        logger.exception("chatlytics#952: could not tell whose turn ran out of steps; its summary is withheld")
+        return True
+    return evidence is not None and evidence != _LINE_SHARED
+
+
+def guard_step_limit() -> Optional[str]:
+    """Withhold the host's out-of-steps summary on a turn without memory. None once it works, else why not.
+
+    ``AIAgent._handle_max_iterations`` calls the model directly, past every middleware, with the whole system
+    prompt, and what it returns is the chat reply. Wrapped, such a turn returns :data:`STEP_LIMIT_REPLY` with no
+    model call. Every other turn gets the host's own method unchanged. DO NOT remove, and DO NOT import
+    run_agent when this module loads: the host may be half imported then (chatlytics-hermes#42).
+    """
+    global _step_limit_guarded
+    with _tracking_lock:
+        if _step_limit_guarded:
+            return None
+        try:
+            from run_agent import AIAgent
+        except Exception as exc:  # noqa: BLE001 -- any drift means the summary can't be withheld
+            return f"run_agent can't be imported: {type(exc).__name__}"
+        original = getattr(AIAgent, "_handle_max_iterations", None)
+        if not callable(original):
+            return "AIAgent has no _handle_max_iterations"
+        # A reloaded plugin replaces the wrapper of the module before it, whose tokens are no longer current.
+        original = getattr(original, "_chatlytics_original", original)
+
+        @functools.wraps(original)
+        def _handle_max_iterations(self: Any, *args: Any, **kwargs: Any) -> Any:
+            if not _keeps_memory_out(self):
+                return original(self, *args, **kwargs)
+            logger.warning("chatlytics#952: a turn without the owner's memory ran out of steps; replied with a fixed "
+                           "sentence instead of the host's summary, which would carry that memory.")
+            return STEP_LIMIT_REPLY
+
+        _handle_max_iterations._chatlytics_original = original  # type: ignore[attr-defined]
+        AIAgent._handle_max_iterations = _handle_max_iterations
+        _step_limit_guarded = True
+        return None
+
+
 def _summon_evidence(request: Mapping[str, Any]) -> Optional[str]:
     """What says this request is summoned, or None for every other turn.
 
@@ -905,6 +960,10 @@ def strip_summoned_request(request: Mapping[str, Any]) -> Tuple[dict, StripRepor
 
     names = _tool_names(request)
     providers = provider_tool_names()
+    # Here too, not only in the probe: a synthetic turn after a restart is not checked before dispatch.
+    unguarded = guard_step_limit()
+    if unguarded:
+        raise MemoryShapeError(f"the out-of-steps summary can't be withheld: {unguarded}")
 
     def tool_part(part: Mapping[str, Any]) -> Any:
         return _scrub_tool_row(part, names, report, providers)
@@ -1107,6 +1166,9 @@ def _probe_host() -> Optional[str]:
     tracking = track_memory_managers()
     if tracking:
         return f"memory-provider tools can't be listed: {tracking}"
+    unguarded = guard_step_limit()
+    if unguarded:
+        return f"the out-of-steps summary can't be withheld: {unguarded}"
     request = _probe_request()
     if _summon_evidence(request) != _LINE:
         return "the context line is not recognised in a system prompt"
