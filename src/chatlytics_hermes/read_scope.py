@@ -877,6 +877,21 @@ def first_delivery(env: Mapping[str, Any]) -> bool:
     return True
 
 
+def forget_delivery(env: Mapping[str, Any]) -> None:
+    """Take back :func:`first_delivery` for a summon that never became a turn, so its re-sent copy runs."""
+    identity = _delivery_id(env)
+    if identity is None:
+        return
+    with _lock:
+        try:
+            path = _seen_path()
+        except Exception:  # noqa: BLE001 -- first_delivery logged it
+            path = Path(_SEEN_FILE)
+        table = _seen_table(path)
+        if table.pop(identity, None) is not None:
+            _save_seen(path, table)
+
+
 def _save_seen(path: Path, table: Mapping[str, float]) -> None:
     tmp = None
     try:
