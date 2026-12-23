@@ -501,6 +501,9 @@ def test_a_short_hermes_command_logs_no_import_failure(real_host, tmp_path, comm
         "[hermes_agent.plugins]\nchatlytics = chatlytics_hermes\n", encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CHATLYTICS_", "HERMES_"))}
     env.update(HOME=str(tmp_path), HERMES_HOME=str(home), PYTHONIOENCODING="utf-8")
+    # The command would first bring an installed checkout's dependencies up to date, with `uv sync`, and
+    # its processes outlive the test.
+    env["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
     env["PYTHONPATH"] = os.pathsep.join(
         filter(None, [str(dist.parent), str(SRC_DIR), env.get("PYTHONPATH")]))
     done = subprocess.run(
