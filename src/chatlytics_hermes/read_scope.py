@@ -374,8 +374,8 @@ def tool_turn_profile() -> Optional[str]:
 
     The host binds ``source.profile or ""``, so on a turn of the primary the profile is empty and the
     platform is what shows a turn is bound. DO NOT read an empty profile alone as the primary: a cron job
-    binds no platform and may belong to any profile. A surface with no platform (TUI, desktop) names its
-    profile.
+    binds no platform and may belong to any profile, so its profile comes from its secret scope. A surface
+    with no platform (TUI, desktop) names its profile.
     """
     try:
         from gateway.session_context import get_session_env
@@ -384,7 +384,31 @@ def tool_turn_profile() -> Optional[str]:
     profile = profile_key(get_session_env("HERMES_SESSION_PROFILE", ""))
     if profile:
         return profile
-    return "" if (get_session_env("HERMES_SESSION_PLATFORM", "") or "").strip() else None
+    if (get_session_env("HERMES_SESSION_PLATFORM", "") or "").strip():
+        return ""
+    return _secret_scope_profile()
+
+
+def _secret_scope_profile() -> Optional[str]:
+    """The :func:`profile_key` of the profile whose secrets are bound here, or None when it isn't clear.
+
+    The host binds a cron job's secret scope with the home of the job's profile. The primary's home is the
+    gateway's own, which may itself be a named profile's; any other is ``<root>/profiles/<name>``.
+    DO NOT read anything else as the primary: the job would run on the default bot.
+    """
+    try:
+        from agent.secret_scope import current_secret_scope_home
+        from hermes_constants import get_routing_process_hermes_home, hermes_home_key
+    except ImportError:
+        return None
+    home = current_secret_scope_home()
+    if not home:
+        return None
+    if hermes_home_key(home) == hermes_home_key(get_routing_process_hermes_home()):
+        return ""
+    # Not the resolved path: a profile's directory can be a symlink to one with another name.
+    path = Path(os.path.normpath(home))
+    return (profile_key(path.name) or None) if path.parent.name == "profiles" else None
 
 
 def _norm(value: Any) -> Optional[str]:

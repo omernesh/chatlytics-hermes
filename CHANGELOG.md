@@ -20,6 +20,11 @@
   upload is refused. The inbound mode, transport, session, status bubble, sender id, media marker and media wait
   settings follow the same rule. **Check before upgrading:** an extra profile that relied on the default profile's
   `CHATLYTICS_INBOUND_MODE=longpoll` must set it itself, or it waits for webhooks and receives nothing.
+- **A cron job of an extra profile uses its own bot and upload folders (#85).** With
+  `gateway.multiplex_profiles: true` and several bots connected, its `chatlytics_*` tools ran on the default
+  profile's bot, with the default profile's upload folders. They now run on the bot of the job's profile. If
+  that bot isn't connected, or the host doesn't say whose job it is, the tool answers "not connected" and
+  nothing is sent.
 - **A turn that is answered without the owner's memory stays without it when it runs out of steps.** The
   host then asks the model for a closing summary, past the point where this plugin removes the memory.
   Such a turn now replies "I ran out of steps before I could finish this. Send another message and I'll

@@ -37,7 +37,9 @@ first):
 
 With `gateway.multiplex_profiles: true` every profile has its own settings: its own `.env`, then its own
 `config.yaml`, then the default. An extra profile never uses the default profile's values.
-`CHATLYTICS_OWNER_TAGGING` is the exception: it is read from the gateway's environment.
+Its cron jobs use its own bot too. There are two exceptions. While only one Chatlytics bot is connected,
+every profile's `chatlytics_*` tools run on that bot, with its settings. And `CHATLYTICS_OWNER_TAGGING` is
+read from the gateway's environment.
 
 | Variable | Required | Description |
 | -------- | -------- | ----------- |

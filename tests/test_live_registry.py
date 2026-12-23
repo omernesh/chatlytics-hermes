@@ -319,7 +319,7 @@ async def test_an_ordinary_turns_tool_uses_its_profiles_adapter(platform: str, p
 # A turn with no adapter of its own, on a gateway with several, doesn't take the one that connected last.
 NO_PROFILE = [
     {},  # no session context at all: it was lost
-    {"platform": "", "profile": ""},  # a cron job binds neither, and may be any profile's
+    {"platform": "", "profile": ""},  # as a cron job binds them, with no secret scope to say whose it is
 ]
 
 
@@ -382,34 +382,22 @@ async def test_a_lone_adapter_serves_any_turn_and_says_nothing(
     assert _misses(caplog) == []
 
 
+@pytest.mark.parametrize("default_live", [True, False])
 @pytest.mark.parametrize("bound", NO_PROFILE)
-async def test_no_profile_uses_the_default_adapter_when_another_connected_last(
-    bound: Dict[str, str], caplog: Any
+async def test_no_profile_is_not_connected_among_several(
+    bound: Dict[str, str], default_live: bool, caplog: Any
 ) -> None:
-    _, primary_hub, _ = _profile_bot(None, "33333333_primary")
-    _, alpha_hub, _ = _profile_bot("alpha", ALPHA_SESSION)
-    _, last_hub, _ = _profile_bot("bravo", BRAVO_SESSION)
+    hubs = [_profile_bot("alpha", ALPHA_SESSION)[1], _profile_bot("bravo", BRAVO_SESSION)[1]]
+    if default_live:  # #85: it isn't the turn's own adapter either
+        hubs.append(_profile_bot(None, "33333333_primary")[1])
     tool = _send_tool()
     caplog.set_level(logging.WARNING)
-    await _in_session(lambda: tool({"chatId": PEER, "text": "a-private-argument"}), **bound)
-    assert primary_hub.left == [("33333333_primary", PEER, "a-private-argument")]
-    assert alpha_hub.bodies == [] and last_hub.bodies == []
-    misses = _misses(caplog)
-    assert len(misses) == 1 and "chatlytics_send" in misses[0]
-    assert "a-private-argument" not in caplog.text and PEER not in caplog.text
-
-
-@pytest.mark.parametrize("bound", NO_PROFILE)
-async def test_no_profile_and_no_default_is_not_connected_among_several(bound: Dict[str, str], caplog: Any) -> None:
-    _, alpha_hub, _ = _profile_bot("alpha", ALPHA_SESSION)
-    _, bravo_hub, _ = _profile_bot("bravo", BRAVO_SESSION)
-    tool = _send_tool()
-    caplog.set_level(logging.WARNING)
-    out = await _in_session(lambda: tool({"chatId": PEER, "text": "x"}), **bound)
+    out = await _in_session(lambda: tool({"chatId": PEER, "text": "a-private-argument"}), **bound)
     assert "not connected" in json.loads(out)["error"]
-    assert alpha_hub.bodies == [] and bravo_hub.bodies == []
+    assert [hub.bodies for hub in hubs] == [[] for _ in hubs]
     misses = _misses(caplog)
     assert len(misses) == 1 and "chatlytics_send" in misses[0] and "not connected" in misses[0]
+    assert "a-private-argument" not in caplog.text and PEER not in caplog.text
 
 
 async def test_the_lookup_through_a_ctx_entry_borrows_nothing_either() -> None:
@@ -625,7 +613,8 @@ async def test_two_connected_gateways_send_on_the_bearer_of_the_turns_profile(
 async def test_a_cron_job_sends_on_the_default_bearer_when_another_connected_last(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A cron job binds platform and profile to "". Read at the request's Authorization header."""
+    """A cron job binds platform and profile to "", and its secret scope to the home of its profile (#85).
+    Read at the request's Authorization header."""
     token_default, token_b = "sk_bot_" + "A" * 43, "sk_bot_" + "B" * 43
 
     async def _idle(_self: Any, _conn: Any) -> None:
@@ -647,7 +636,15 @@ async def test_a_cron_job_sends_on_the_default_bearer_when_another_connected_las
         send = router.post("/api/v1/send").mock(return_value=httpx.Response(200, json={"success": True}))
         assert await primary.connect() is True
         assert await bravo.connect() is True
-        await _in_session(lambda: tool({"chatId": PEER, "text": "x"}), platform="", profile="")
+
+        async def _job() -> Any:
+            from agent.secret_scope import set_secret_scope
+            from hermes_constants import get_hermes_home
+
+            set_secret_scope({}, profile_home=str(get_hermes_home()))
+            return await tool({"chatId": PEER, "text": "x"})
+
+        await _in_session(_job, platform="", profile="")
         assert send.calls[-1].request.headers["authorization"] == f"Bearer {token_default}"
         await bravo.disconnect()
         await primary.disconnect()
