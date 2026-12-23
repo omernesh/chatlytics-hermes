@@ -629,6 +629,23 @@ def _coerce_success_payload(
     return True, None
 
 
+# The server's refusal when a session sent too much in its rolling window (issue #41):
+# ``[mimicry] Send blocked: Burst cap reached (5/5 in 60s)``, HTTP 403.
+_BURST_CAP = re.compile(r"Send blocked: Burst cap reached \(\d+/\d+ in (\d+)s\)")
+# The host sleeps at most this long itself; a longer wait makes it give the send up.
+_BURST_CAP_MAX_WAIT_S = 60.0
+
+
+def _burst_cap_wait(status_code: int, error: Optional[str]) -> Optional[float]:
+    """Seconds until a send refused by the burst cap can pass, ``None`` for any other failure.
+
+    The window is rolling, so its full length is the longest the wait can be. The hourly, daily
+    and quiet-hours refusals are not matched: waiting a minute doesn't help those.
+    """
+    match = _BURST_CAP.search(error or "") if status_code == 403 else None
+    return min(float(match.group(1)), _BURST_CAP_MAX_WAIT_S) if match else None
+
+
 # chatlytics#451: default media + follow-up text coalescing window.
 _DEFAULT_MEDIA_COALESCE_MS = 1500
 
@@ -4785,12 +4802,19 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 raw_response=payload,
             )
 
-        return SendResult(
+        result = SendResult(
             success=False,
             error=error_msg,
             raw_response=payload,
             retryable=response.status_code >= 500,
         )
+        wait = _burst_cap_wait(response.status_code, error_msg)
+        if wait is not None and "retry_after" in getattr(SendResult, "__dataclass_fields__", {}):
+            # Issue #41: without this the host resends at once as plain text, which the same cap
+            # refuses, and the reply is lost. A refused send never left the server, so sending
+            # it again can't duplicate it. Hosts before retry_after keep the old behaviour.
+            result.retry_after = wait
+        return result
 
     async def send_typing(
         self,
