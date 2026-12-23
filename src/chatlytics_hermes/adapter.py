@@ -1069,7 +1069,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         #      DEPRECATED (v4.5.8): CHATLYTICS_SESSION is a no-op when
         #      CHATLYTICS_BOT_TOKEN is set — bot tokens pin the session
         #      server-side.  The env var will be removed in v5.0.
-        _session_env: Optional[str] = os.getenv("CHATLYTICS_SESSION")
+        _session_env: Optional[str] = _host_secret("CHATLYTICS_SESSION")
         self.session_name: Optional[str] = _session_env or extra.get("session")
         # Per-chat session map populated by inbound (webhook / stream).
         # Bounded growth: each chat_id is a WhatsApp JID (under ~50 chars),
@@ -1094,7 +1094,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # "longpoll" value keeps its old name and means PULL MODE: inbound
         # over the bot stream. Live configs use it; do not rename it.
         self.inbound_mode: str = (
-            os.getenv("CHATLYTICS_INBOUND_MODE")
+            _host_secret("CHATLYTICS_INBOUND_MODE")
             or extra.get("inbound_mode")
             or "webhook"
         ).strip().lower()
@@ -1104,7 +1104,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # ``longpoll`` value must not stop inbound: warn and use the stream.
         # Env CHATLYTICS_TRANSPORT > extra.transport.
         _transport_raw = str(
-            os.getenv("CHATLYTICS_TRANSPORT") or extra.get("transport") or "auto"
+            _host_secret("CHATLYTICS_TRANSPORT") or extra.get("transport") or "auto"
         ).strip().lower()
         if _transport_raw == "longpoll":
             logger.warning(
@@ -1136,14 +1136,14 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # byte-identical to v4.3.0. Env wins over the extra block (matches
         # the inbound_mode precedence pattern above); env values like
         # "false"/"0"/"off" disable.
-        _seip_raw: Any = os.getenv("CHATLYTICS_STATUS_EDIT_IN_PLACE")
+        _seip_raw: Any = _host_secret("CHATLYTICS_STATUS_EDIT_IN_PLACE")
         if _seip_raw is None:
             _seip_raw = extra.get("status_edit_in_place")
         self.status_edit_in_place: bool = _coerce_flag(_seip_raw, default=True)
         # Threshold (seconds) before the ONE "working…" bubble fires; <= 0
         # disables the bubble. Parsed defensively — a bad value falls back
         # to _STATUS_BUBBLE_AFTER_DEFAULT_S instead of raising at gateway boot.
-        _bubble_after_raw: Any = os.getenv("CHATLYTICS_STATUS_BUBBLE_AFTER_S")
+        _bubble_after_raw: Any = _host_secret("CHATLYTICS_STATUS_BUBBLE_AFTER_S")
         if _bubble_after_raw is None:
             _bubble_after_raw = extra.get("status_bubble_after_s")
         try:
@@ -1155,7 +1155,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         except (TypeError, ValueError):
             self.status_bubble_after_s = _STATUS_BUBBLE_AFTER_DEFAULT_S
         self.status_bubble_text: str = str(
-            os.getenv("CHATLYTICS_STATUS_BUBBLE_TEXT")
+            _host_secret("CHATLYTICS_STATUS_BUBBLE_TEXT")
             or extra.get("status_bubble_text")
             or "⏳ working…"
         )
@@ -1215,7 +1215,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # Default-deny — when unset, ALL local-file uploads are rejected.
         # Use OS pathsep separator (``:`` on POSIX, ``;`` on Windows).
         _roots_raw: str = (
-            os.getenv("CHATLYTICS_UPLOAD_ALLOWED_ROOTS")
+            _host_secret("CHATLYTICS_UPLOAD_ALLOWED_ROOTS")
             or str(extra.get("upload_allowed_roots") or "")
         )
         self.upload_allowed_roots: List[Path] = []
@@ -1242,7 +1242,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # sender_jid is the platform truth). Env CHATLYTICS_INJECT_SENDER_IDS
         # or extra.inject_sender_ids.
         _ids_raw = (
-            os.getenv("CHATLYTICS_INJECT_SENDER_IDS")
+            _host_secret("CHATLYTICS_INJECT_SENDER_IDS")
             or str(extra.get("inject_sender_ids") or "")
         ).strip().lower()
         self.inject_sender_ids: bool = _ids_raw in ("1", "true", "yes", "on")
@@ -1252,7 +1252,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # agent sessions know a file arrived (the envelope carries has_media /
         # media_type / message_id; the media itself is fetched out-of-band).
         _markers_raw = (
-            os.getenv("CHATLYTICS_INJECT_MEDIA_MARKERS")
+            _host_secret("CHATLYTICS_INJECT_MEDIA_MARKERS")
             or str(extra.get("inject_media_markers") or "")
         ).strip().lower()
         self.inject_media_markers: bool = _markers_raw in ("1", "true", "yes", "on")
@@ -1260,7 +1260,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # chatlytics#451 — media + follow-up text coalescing window (seconds).
         # See _handle_or_coalesce. CHATLYTICS_MEDIA_COALESCE_MS /
         # extra.media_coalesce_ms; 0 turns it off; clamped to 10 s.
-        _coalesce_raw = os.getenv("CHATLYTICS_MEDIA_COALESCE_MS")
+        _coalesce_raw = _host_secret("CHATLYTICS_MEDIA_COALESCE_MS")
         if _coalesce_raw is None or not _coalesce_raw.strip():
             _coalesce_raw = extra.get("media_coalesce_ms")
         try:
@@ -5614,7 +5614,7 @@ async def _standalone_send(*args: Any, **kwargs: Any) -> Dict[str, Any]:
 
     body: Dict[str, Any] = {"chatId": target, "text": _rtl_align(text)}
     # P-19: /api/v1/send refuses an operator key that names no session. A bot token is pinned to one.
-    session = None if auth_token.startswith("sk_bot_") else os.getenv("CHATLYTICS_SESSION") or extra.get("session")
+    session = None if auth_token.startswith("sk_bot_") else _host_secret("CHATLYTICS_SESSION") or extra.get("session")
     if session:
         body["session"] = session
     account_id = _host_secret("CHATLYTICS_ACCOUNT_ID") or extra.get("account_id")
