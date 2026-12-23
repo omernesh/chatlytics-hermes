@@ -190,6 +190,50 @@ async def test_an_edited_envelope_is_still_a_turn(mock_health) -> None:
         await adapter.disconnect()
 
 
+async def test_an_edit_sent_again_is_one_turn_and_a_second_edit_is_another(mock_health) -> None:
+    """chatlytics-hermes#57: the copy repeats the server's routing time, the next edit has its own."""
+    adapter = _adapter()
+    events = _record(adapter)
+    await adapter.connect()
+    try:
+        await adapter._dispatch_envelope(_env("meet at 5", "WAMID-G", ts=1000))
+        for _ in range(3):
+            await adapter._dispatch_envelope(_env("meet at 6", "WAMID-G", edited=True, ts=2000))
+        await adapter._dispatch_envelope(_env("meet at 7", "WAMID-G", edited=True, ts=3000))
+        await adapter._dispatch_envelope(_env("meet at 5", "WAMID-G", ts=1000))
+        assert [e.text for e in events] == ["meet at 5", "meet at 6", "meet at 7"]
+    finally:
+        await adapter.disconnect()
+
+
+@pytest.mark.parametrize("ts", [None, True, "2000"])
+async def test_an_edit_without_a_usable_time_is_never_dropped(mock_health, ts: Any) -> None:
+    adapter = _adapter()
+    events = _record(adapter)
+    await adapter.connect()
+    try:
+        for text in ("meet at 6", "meet at 7"):
+            await adapter._dispatch_envelope(_env(text, "WAMID-H", edited=True, ts=ts))
+        assert len(events) == 2
+    finally:
+        await adapter.disconnect()
+
+
+async def test_an_edit_sent_again_to_a_rebuilt_adapter_is_one_turn(mock_health) -> None:
+    """After a fatal error hermes-agent builds a new adapter and carries over its message-id cache only."""
+    helpers = pytest.importorskip("gateway.platforms.helpers")
+    carry_over = getattr(helpers, "carry_inbound_dedup", None)
+    old, new = _adapter(), _adapter()
+    if carry_over is None:
+        pytest.skip("this host carries nothing over")
+    before, after = _record(old), _record(new)
+    edit = _env("meet at 6", "WAMID-I", edited=True, ts=2000)
+    await old._dispatch_envelope(edit)
+    carry_over(old, new)
+    await new._dispatch_envelope(edit)
+    assert len(before) == 1 and not after
+
+
 async def test_one_group_message_seen_by_two_sessions_is_two_turns_a_retry_is_one(mock_health) -> None:
     adapter = _adapter()
     events = _record(adapter)

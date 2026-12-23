@@ -291,6 +291,7 @@ def delivery_key(
     conn_index: int = 0,
     edited: Any = False,
     session: Any = None,
+    ts: Any = None,
 ) -> Optional[str]:
     """Dedup key of one inbound message, or None when it must not be deduped here.
 
@@ -304,11 +305,15 @@ def delivery_key(
     if trigger_source == FROM_ME:
         return None
     if edited:
-        # An edit carries the id of the message it edits; it is a new turn, never a retry.
-        return None
+        # An edit carries the id of the message it edits and is a new turn. ``ts`` is the server's routing
+        # time in ms: a re-sent copy repeats it and the next edit has another (chatlytics-hermes#57).
+        # Without one, a retry can't be told from a second edit, so it is never dropped.
+        if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+            return None
     if not (isinstance(message_id, str) and message_id and isinstance(chat_id, str) and chat_id):
         return None
-    return f"{conn_index}|{session if isinstance(session, str) else ''}|{chat_id}|{message_id}"
+    edit = f"|edit:{ts}" if edited else ""
+    return f"{conn_index}|{session if isinstance(session, str) else ''}|{chat_id}|{message_id}{edit}"
 
 
 def is_duplicate_delivery(adapter: Any, key: Optional[str]) -> bool:
@@ -429,6 +434,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
             payload.get("messageId"),
             payload.get("trigger_source"),
             edited=payload.get("edited"),
+            ts=payload.get("ts"),
             session=payload.get("session") or payload.get("sessionName") or payload.get("waha_session"),
         )
         if is_duplicate_delivery(adapter, _dkey):

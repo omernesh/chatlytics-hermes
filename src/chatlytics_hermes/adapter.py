@@ -2586,6 +2586,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             env.get("trigger_source"),
             0 if conn is None or conn.index == 0 else conn.index,
             edited=env.get("edited"),
+            ts=env.get("ts"),
             session=env.get("session_id"),
         )
         if not replay and is_duplicate_delivery(self, dkey):

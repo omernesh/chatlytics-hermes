@@ -2,6 +2,8 @@
 
 ### Fixed
 
+- **An edited message that is sent again is one turn (#57).** Edits skipped the duplicate check, because
+  they carry the id of the message they edit. The server's routing time now tells a copy from a new edit.
 - **A summon is no longer lost when the connection drops while it opens (#61).** The plugin had already
   noted the message as delivered, so when the server sent it again it was dropped as a duplicate. A message
   that hermes-agent has already received is still not run twice.
