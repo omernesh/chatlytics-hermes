@@ -12,7 +12,7 @@ import pytest
 
 from chatlytics_hermes.inbound import make_webhook_handler, webhook_body
 from tests.test_owner_tagging import _FakeRequest, _dispatch, _lp_adapter, _post, _wh_adapter
-from tests.test_trigger_context import ENVELOPES
+from tests.test_trigger_context import ENVELOPES, OWNER
 
 DM = ENVELOPES["third_party_dm"]
 PEER = DM["entity_jid"]
@@ -23,15 +23,17 @@ def _sent(env: Dict[str, Any] = DM, **more: Any) -> Dict[str, Any]:
     return {**env, "message_id": "WAMID-1", "ts": 1713484800000, "event": "message", **more}
 
 
-async def _refused(body: Dict[str, Any]) -> None:
-    adapter, events = _wh_adapter(secret=False), []  # type: ignore[var-annotated]
+async def _refused(body: Dict[str, Any], times: int = 1) -> Any:
+    adapter, events = _wh_adapter(secret=False, allow_admin_from=[OWNER]), []  # type: ignore[var-annotated]
 
     async def record(event: Any) -> None:
         events.append(event)
 
     adapter.handle_message = record  # type: ignore[assignment]
-    answer = await make_webhook_handler(adapter)(_FakeRequest(body, None))
-    assert (answer.status, events) == (400, [])
+    for _ in range(times):
+        answer = await make_webhook_handler(adapter)(_FakeRequest(body, None))
+        assert (answer.status, events) == (400, [])
+    return adapter
 
 
 NOT_A_TURN = {
@@ -92,6 +94,18 @@ async def test_what_only_looks_like_it_never_starts_a_turn(more: Dict[str, Any])
     body = _sent(**more)
     assert webhook_body(body) is body
     await _refused(body)
+
+
+@pytest.mark.parametrize("name", [k for k, v in ENVELOPES.items() if v.get("trigger_source") == "from_me"])
+async def test_an_unsigned_summon_is_refused_each_time_it_comes(name: str) -> None:
+    adapter = await _refused(_sent(ENVELOPES[name]), times=2)
+    assert adapter._chat_session_map == {}  # nothing else in the chat moves to the owner's session
+
+
+async def test_an_unsigned_body_that_claims_a_summon_is_one_turn_when_sent_twice() -> None:
+    body = {"chatId": PEER, "senderId": PEER, "text": "hi", "messageId": "WAMID-2", "trigger_source": "from_me"}
+    adapter = _wh_adapter(secret=False)
+    assert [len(await _post(adapter, body, sign=False)) for _ in range(2)] == [1, 0]
 
 
 async def test_a_typed_id_in_the_envelope_is_refused_when_unsigned() -> None:

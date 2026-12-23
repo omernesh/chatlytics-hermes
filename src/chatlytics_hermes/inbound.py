@@ -503,9 +503,21 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
             return web.json_response(
                 {"error": "payload must be a JSON object"}, status=400
             )
-        payload = webhook_body(payload)
+        body = webhook_body(payload)
+        is_bot_envelope = body is not payload
+        payload = body
 
         if not secret:
+            if is_bot_envelope and payload.get("trigger_source") == FROM_ME:
+                # chatlytics-hermes#59: the server's own summon. Unsigned it can't be believed, and as an
+                # ordinary turn its answer would leave on the owner's session, not the bot's.
+                # DO NOT let it run. 400: the server doesn't retry it.
+                logger.warning(
+                    "Rejecting unsigned webhook: it says the owner summoned this turn, which can't be verified "
+                    "without CHATLYTICS_WEBHOOK_SECRET. Set the secret or use pull mode "
+                    "(CHATLYTICS_INBOUND_MODE=longpoll)."
+                )
+                return web.json_response({"error": "a summon needs a signed webhook"}, status=400)
             bad = bad_unsigned_id(payload)
             if bad:
                 # The value itself is not logged: it is whatever the poster typed.
@@ -527,7 +539,8 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
         _dkey = delivery_key(
             event.source.chat_id,
             payload.get("messageId"),
-            payload.get("trigger_source"),
+            # Unsigned it isn't a summon, and has no ledger of its own, so it is deduplicated here.
+            payload.get("trigger_source") if secret else None,
             edited=payload.get("edited"),
             ts=payload.get("ts"),
             session=payload.get("session") or payload.get("sessionName") or payload.get("waha_session"),

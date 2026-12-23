@@ -4,7 +4,8 @@
 
 - **A bot whose own `webhook_url` points at the plugin gets its messages (#59).** The server sends that address
   the bot stream's envelope, which has no `chatId`, so every message got a 400. Webhook rules and the bot's own
-  sent messages have a similar body and are still refused, so they can't start a turn.
+  sent messages have a similar body and are still refused, so they can't start a turn. So is a summon on an
+  unsigned webhook.
 - **An unsigned webhook can no longer put its own text into the system prompt (#60).** hermes-agent writes the
   raw chat and sender ids there. Without `CHATLYTICS_WEBHOOK_SECRET`, a webhook whose `chatId` or `senderId` isn't
   a WhatsApp id now gets a 400, and its `channel_prompt` is ignored. `channel_prompts` from `config.yaml` still apply.
