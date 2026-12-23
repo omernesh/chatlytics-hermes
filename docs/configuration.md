@@ -35,6 +35,10 @@ first):
 
 ## Environment variables
 
+With `gateway.multiplex_profiles: true` every profile has its own settings: its own `.env`, then its own
+`config.yaml`, then the default. An extra profile never uses the default profile's values.
+`CHATLYTICS_OWNER_TAGGING` is the exception: it is read from the gateway's environment.
+
 | Variable | Required | Description |
 | -------- | -------- | ----------- |
 | `CHATLYTICS_BOT_TOKEN` | yes\* | Per-bot bearer (`sk_bot_...`). **Preferred auth.** |
@@ -227,6 +231,8 @@ export CHATLYTICS_UPLOAD_ALLOWED_ROOTS="/var/lib/chatlytics/uploads:/tmp/chatlyt
 # Windows PowerShell
 $env:CHATLYTICS_UPLOAD_ALLOWED_ROOTS = "C:\Users\Public\Documents\chatlytics;C:\Temp\chatlytics"
 ```
+
+With several profiles in one gateway, set it for each profile that uploads files.
 
 When unset, every `filePath` upload returns
 `{"success": false, "error": "Permission denied: Local file uploads are disabled; ..."}`.

@@ -21,6 +21,11 @@
 - **A second profile no longer takes the default profile's address, account, home channel or webhook settings
   (#63).** With `gateway.multiplex_profiles: true` each profile now uses its own environment, then its own
   `config.yaml`, then the built-in default. A profile that relied on the default profile's value must set its own.
+- **The other settings are per profile too, the upload folders first.** An extra profile could upload files from the
+  folders allowed for the default profile (`CHATLYTICS_UPLOAD_ALLOWED_ROOTS`). Now, with none of its own, every
+  upload is refused. The inbound mode, transport, session, status bubble, sender id, media marker and media wait
+  settings follow the same rule. **Check before upgrading:** an extra profile that relied on the default profile's
+  `CHATLYTICS_INBOUND_MODE=longpoll` must set it itself, or it waits for webhooks and receives nothing.
 - **A turn that is answered without the owner's memory stays without it when it runs out of steps.** The
   host then asks the model for a closing summary, past the point where this plugin removes the memory.
   Such a turn now replies "I ran out of steps before I could finish this. Send another message and I'll
