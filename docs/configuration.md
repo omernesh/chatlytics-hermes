@@ -102,7 +102,9 @@ The plugin runs an aiohttp server inside `connect()` (same event loop as
 outbound — no threads) that chatlytics POSTs inbound messages to. Configure
 the bot/session's webhook URL on the chatlytics side to point at
 `http://<gateway-host>:<CHATLYTICS_WEBHOOK_PORT><CHATLYTICS_WEBHOOK_PATH>`.
-Optionally set `CHATLYTICS_WEBHOOK_SECRET` to enable HMAC verification.
+Set `CHATLYTICS_WEBHOOK_SECRET` to the secret the webhook is signed with, and a post without a valid
+`X-Chatlytics-Signature` gets a 401. Without it anyone who can reach the port can post, so the ids must be
+WhatsApp ids, the chat type a known one and a media address http(s), or the post gets a 400.
 Requires the gateway host to be reachable from chatlytics.
 
 The server posts one of two bodies there, and the plugin reads both:

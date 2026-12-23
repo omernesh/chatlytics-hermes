@@ -16,7 +16,7 @@ import respx
 from aiohttp.test_utils import unused_port
 
 from chatlytics_hermes.adapter import ChatlyticsAdapter
-from chatlytics_hermes.inbound import bad_unsigned_id
+from chatlytics_hermes.inbound import bad_unsigned_field
 from tests._fixtures import FakePlatformConfig
 
 BASE_URL = "https://gateway.test.chatlytics.ai"
@@ -38,18 +38,18 @@ NOT_IDS = [
 
 @pytest.mark.parametrize("value", IDS)
 def test_every_whatsapp_id_passes(value: str) -> None:
-    assert bad_unsigned_id({"chatId": value, "senderId": value}) is None
+    assert bad_unsigned_field({"chatId": value, "senderId": value}) is None
 
 
 @pytest.mark.parametrize("value", NOT_IDS)
 def test_anything_else_is_named(value: Any) -> None:
-    assert bad_unsigned_id({"chatId": value, "senderId": SENDER}) == "chatId"
-    assert bad_unsigned_id({"chatId": CHAT, "senderId": value}) == "senderId"
+    assert bad_unsigned_field({"chatId": value, "senderId": SENDER}) == "'chatId' is not a WhatsApp id"
+    assert bad_unsigned_field({"chatId": CHAT, "senderId": value}) == "'senderId' is not a WhatsApp id"
 
 
 @pytest.mark.parametrize("body", [{"chatId": CHAT}, {"chatId": CHAT, "senderId": None}, {"chatId": CHAT, "senderId": ""}, {}])
 def test_a_missing_id_is_not_a_bad_one(body: Dict[str, Any]) -> None:
-    assert bad_unsigned_id(body) is None
+    assert bad_unsigned_field(body) is None
 
 
 async def _posted(body: Dict[str, Any], *, secret: Optional[str] = None, **extra: Any) -> Tuple[int, List[Any]]:
@@ -67,7 +67,7 @@ async def _posted(body: Dict[str, Any], *, secret: Optional[str] = None, **extra
     raw = json.dumps(body).encode()
     headers = {"Content-Type": "application/json"}
     if secret:
-        headers["X-Chatlytics-Signature"] = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+        headers["X-Chatlytics-Signature"] = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
     with respx.mock(assert_all_called=False) as router:
         router.get(f"{BASE_URL}/health").mock(return_value=httpx.Response(200, json={}))
         router.route().pass_through()
