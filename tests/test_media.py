@@ -428,6 +428,15 @@ class TestResourceAutoDetection:
 
 # --- AC-7: _keep_typing heartbeats every interval --------------------
 
+
+async def _calls(route: respx.Route, count: int) -> None:
+    """Wait until ``route`` has ``count`` calls: on a busy machine the first one alone can take a while."""
+    deadline = asyncio.get_running_loop().time() + 10
+    while route.call_count < count:
+        assert asyncio.get_running_loop().time() < deadline, f"{route.call_count} of {count} calls"
+        await asyncio.sleep(0.01)
+
+
 async def test_keep_typing_heartbeats_every_30s(
     adapter: ChatlyticsAdapter, mock_router: respx.MockRouter
 ) -> None:
@@ -437,13 +446,10 @@ async def test_keep_typing_heartbeats_every_30s(
 
     1. At least one typing call lands immediately on __aenter__
        (the initial fire).
-    2. At least one additional typing call lands during a 0.12s body
-       sleep (>= 2 intervals worth), proving the heartbeat loop fires.
+    2. At least one additional typing call lands while the body runs,
+       proving the heartbeat loop fires.
     3. After __aexit__, no further typing calls land for at least
        0.15s, proving the background task was cancelled cleanly.
-
-    The lower bound is ``>= 2`` (initial + 1 beat) rather than ``>= 3``
-    to tolerate scheduling jitter on busy CI runners.
     """
     mock_router.get("/health").mock(return_value=httpx.Response(200, json={}))
     typing_route = mock_router.post("/api/v1/typing").mock(
@@ -456,12 +462,7 @@ async def test_keep_typing_heartbeats_every_30s(
     # base contract (called by ``asyncio.create_task`` in
     # gateway.platforms.base._process_message_background).
     async with adapter._typing_scope(CHAT_ID, interval=0.05):
-        await asyncio.sleep(0.12)
-        in_block = typing_route.call_count
-
-    assert in_block >= 2, (
-        f"Expected initial fire + at least one heartbeat, got {in_block} calls"
-    )
+        await _calls(typing_route, 2)  # the initial fire and one heartbeat
 
     # After __aexit__, the background task must be cancelled -- no
     # further typing calls land even if we wait a few intervals.
@@ -490,13 +491,13 @@ async def test_keep_typing_swallows_send_typing_errors(
     exceptions would otherwise be silently dropped.
     """
     mock_router.get("/health").mock(return_value=httpx.Response(200, json={}))
-    mock_router.post("/api/v1/typing").mock(
+    typing_route = mock_router.post("/api/v1/typing").mock(
         return_value=httpx.Response(500, text="upstream broken")
     )
     await adapter.connect()
     body_ran = False
     async with adapter._typing_scope(CHAT_ID, interval=0.05):
-        await asyncio.sleep(0.06)
+        await _calls(typing_route, 2)  # and the first failure doesn't stop the heartbeat
         body_ran = True
     assert body_ran, "_typing_scope must not abort the wrapped body on typing errors"
     await adapter.disconnect()
