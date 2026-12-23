@@ -12,6 +12,9 @@
   provider's notes and stored text from memory tool results. Turns in the owner's own DM, chats where the owner
   shares their memory, and other platforms' sessions are unchanged. `/compress` and compaction from an app
   leave memory text out of the summary in every Chatlytics chat. Summaries written earlier are not rewritten.
+- **A second profile no longer takes the default profile's address, account, home channel or webhook settings
+  (#63).** With `gateway.multiplex_profiles: true` each profile now uses its own environment, then its own
+  `config.yaml`, then the built-in default. A profile that relied on the default profile's value must set its own.
 - **A turn that is answered without the owner's memory stays without it when it runs out of steps.** The
   host then asks the model for a closing summary, past the point where this plugin removes the memory.
   Such a turn now replies "I ran out of steps before I could finish this. Send another message and I'll

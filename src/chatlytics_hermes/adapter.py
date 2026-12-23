@@ -990,7 +990,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # DNS default. An explicit empty value in either source still falls
         # through to the default.
         self.base_url: str = (
-            os.getenv("CHATLYTICS_BASE_URL")
+            _host_secret("CHATLYTICS_BASE_URL")
             or extra.get("base_url")
             or "https://node.chatlytics.ai"
         )
@@ -1050,7 +1050,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # the existing path is byte-for-byte unchanged when a token IS present.
         self._no_credential: bool = False
         self.account_id: Optional[str] = (
-            os.getenv("CHATLYTICS_ACCOUNT_ID") or extra.get("account_id")
+            _host_secret("CHATLYTICS_ACCOUNT_ID") or extra.get("account_id")
         )
         # P-19 fix (carried forward from hpg6's running tree): Chatlytics
         # gateway's /api/v1/send REQUIRES `session` (the WAHA session name,
@@ -1187,16 +1187,16 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         # Webhook server settings (HERMES-03).
         self.webhook_host: str = (
-            os.getenv("CHATLYTICS_WEBHOOK_HOST") or extra.get("webhook_host", "0.0.0.0")
+            _host_secret("CHATLYTICS_WEBHOOK_HOST") or extra.get("webhook_host", "0.0.0.0")
         )
         try:
             self.webhook_port: int = int(
-                os.getenv("CHATLYTICS_WEBHOOK_PORT") or extra.get("webhook_port", 8765)
+                _host_secret("CHATLYTICS_WEBHOOK_PORT") or extra.get("webhook_port", 8765)
             )
         except (TypeError, ValueError):
             self.webhook_port = 8765
         self.webhook_path: str = (
-            os.getenv("CHATLYTICS_WEBHOOK_PATH") or extra.get("webhook_path", "/webhook")
+            _host_secret("CHATLYTICS_WEBHOOK_PATH") or extra.get("webhook_path", "/webhook")
         )
         # HERMES-10 (03-LOW-01 + PR-MED-01): validate the resolved value so
         # invalid configs raise at gateway startup instead of failing silently
@@ -1208,7 +1208,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         # Cron / notification default channel (used by HERMES-04).
         self.home_channel: Optional[str] = (
-            os.getenv("CHATLYTICS_HOME_CHANNEL") or extra.get("home_channel")
+            _host_secret("CHATLYTICS_HOME_CHANNEL") or extra.get("home_channel")
         )
 
         # HI-01 fix (HERMES-08): path allowlist for ``filePath`` uploads.
@@ -5458,7 +5458,7 @@ def _is_unscoped(exc: BaseException) -> bool:
 
 
 def _host_secret(name: str) -> Optional[str]:
-    """A secret by name, the host's answer when it gives one.
+    """A secret or a per-profile setting (chatlytics-hermes#63) by name, the host's answer when it gives one.
 
     ``gateway.platforms._shared.get_scoped_secret`` returns a value OR None; None is deliberate for a
     secondary profile's missing key (it must never read another profile's env, which under
@@ -5492,13 +5492,13 @@ def _env_enablement() -> Optional[Dict[str, Any]]:
     Mirrors the IRC pattern at
     ``/tmp/hermes-ref-v0.14.0/plugins/platforms/irc/adapter.py:651``.
     """
-    home = (os.getenv("CHATLYTICS_HOME_CHANNEL") or "").strip()
+    home = (_host_secret("CHATLYTICS_HOME_CHANNEL") or "").strip()
     if not home:
         return None
     return {
         "home_channel": {
             "chat_id": home,
-            "name": os.getenv("CHATLYTICS_HOME_CHANNEL_NAME", home),
+            "name": _host_secret("CHATLYTICS_HOME_CHANNEL_NAME") or home,
         }
     }
 
@@ -5585,7 +5585,7 @@ async def _standalone_send(*args: Any, **kwargs: Any) -> Dict[str, Any]:
 
     # v4.1.0: base_url defaults to the public DNS name (token-only onboarding).
     base_url = (
-        str(os.getenv("CHATLYTICS_BASE_URL") or extra.get("base_url") or "").strip()
+        str(_host_secret("CHATLYTICS_BASE_URL") or extra.get("base_url") or "").strip()
         or "https://node.chatlytics.ai"
     )
     # v4.1.3 (MD-01 close): prefer the per-bot CHATLYTICS_BOT_TOKEN (sk_bot_*)
@@ -5599,7 +5599,9 @@ async def _standalone_send(*args: Any, **kwargs: Any) -> Dict[str, Any]:
         or str(_host_secret("CHATLYTICS_API_KEY") or extra.get("api_key") or "").strip()
     )
     if not target:
-        target = (os.getenv("CHATLYTICS_HOME_CHANNEL") or "").strip()
+        # As the adapter does. Only a plain id is a target.
+        own_home = extra.get("home_channel")
+        target = str(_host_secret("CHATLYTICS_HOME_CHANNEL") or (own_home if isinstance(own_home, str) else "")).strip()
 
     if not (auth_token and target):
         return {
@@ -5615,7 +5617,7 @@ async def _standalone_send(*args: Any, **kwargs: Any) -> Dict[str, Any]:
     session = None if auth_token.startswith("sk_bot_") else os.getenv("CHATLYTICS_SESSION") or extra.get("session")
     if session:
         body["session"] = session
-    account_id = os.getenv("CHATLYTICS_ACCOUNT_ID") or extra.get("account_id")
+    account_id = _host_secret("CHATLYTICS_ACCOUNT_ID") or extra.get("account_id")
     if account_id:
         body["accountId"] = account_id
 
