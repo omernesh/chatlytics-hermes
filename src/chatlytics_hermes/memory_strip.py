@@ -1474,14 +1474,36 @@ def _operator_prompts(config: Mapping[str, Any], overrides: Any) -> List[Tuple[s
 
 
 def _profile_config(profile: Optional[str]) -> Mapping[str, Any]:
-    from gateway.run import _load_gateway_config
+    from gateway import run
 
     name = (profile or "").strip()
     if not name or name == "default":
-        return _load_gateway_config()
+        home = getattr(run, "_gateway_config_home", None)
+        _require_readable(Path(home() if callable(home) else run._hermes_home) / "config.yaml")
+        return run._load_gateway_config()
     from hermes_cli.profiles import get_profile_dir
 
-    return _load_gateway_config(get_profile_dir(name) / "config.yaml")
+    path = get_profile_dir(name) / "config.yaml"
+    _require_readable(path)
+    return run._load_gateway_config(path)
+
+
+def _require_readable(path: Path) -> None:
+    """Raise when config.yaml is there but broken: the host's loader answers ``{}`` for that, silently, and the
+    check then finds nothing wrong (chatlytics-hermes#50). DO NOT put the parser's own text in the error: it
+    quotes the line, which can hold a secret, and this goes to the log."""
+    import yaml
+
+    if not path.exists():
+        return
+    try:
+        loaded = yaml.safe_load(path.read_text("utf-8"))
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}" if mark is not None else ""
+        raise ValueError(f"config.yaml is not valid YAML{where}") from None
+    if loaded is not None and not isinstance(loaded, dict):
+        raise ValueError("config.yaml is not a mapping of settings")
 
 
 def operator_prompt_problems(
