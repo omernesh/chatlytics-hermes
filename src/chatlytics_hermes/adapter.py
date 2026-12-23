@@ -822,14 +822,31 @@ def _hermes_is_absent(exc: Optional[Exception]) -> bool:
     return isinstance(exc, ModuleNotFoundError) and exc.name == "gateway"
 
 
-_host_import_error = _HERMES_IMPORT_ERROR or _inbound_module._HERMES_IMPORT_ERROR
-if _host_import_error is not None and not _hermes_is_absent(_host_import_error):
+def _log_host_import() -> None:
+    """Log each distinct host import failure once per process, and its recovery once (issue #42).
+
+    The host creates the adapter again on every reconnect, and each attempt re-runs the import.
+    The last text logged is kept on the process-wide logger, because this module can be reloaded.
+    """
+    error = _HERMES_IMPORT_ERROR or _inbound_module._HERMES_IMPORT_ERROR
+    logged = getattr(logger, "_chatlytics_host_import_error", None)
+    if error is None:
+        if logged is not None:
+            logger.info("importing hermes-agent's modules succeeds now, after the earlier failure.")
+            logger._chatlytics_host_import_error = None  # type: ignore[attr-defined]
+        return
+    text = f"{type(error).__name__}: {error}"
+    if _hermes_is_absent(error) or text == logged:
+        return
+    logger._chatlytics_host_import_error = text  # type: ignore[attr-defined]
     logger.warning(
         "importing hermes-agent's modules failed while the chatlytics plugin "
-        "loaded: %s: %s. The import will be retried when the adapter is created.",
-        type(_host_import_error).__name__,
-        _host_import_error,
+        "loaded: %s. The import will be retried when the adapter is created.",
+        text,
     )
+
+
+_log_host_import()
 
 
 class ChatlyticsConnectError(RuntimeError):
@@ -6308,6 +6325,7 @@ def _retry_host_imports() -> None:
         # class, so force the degraded state and let __init__ report the cause.
         _HERMES_AVAILABLE = False
         _HERMES_IMPORT_ERROR = exc
+    _log_host_import()
 
 
 def _create_adapter(cfg: Any) -> "ChatlyticsAdapter":

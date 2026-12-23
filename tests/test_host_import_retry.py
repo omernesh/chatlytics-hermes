@@ -406,3 +406,109 @@ print("SCENARIO OK")
 """,
         tmp_path,
     )
+
+
+FAIL_WITH = r"""
+
+
+class FailWith:
+    text = None
+
+    def find_spec(self, name, path=None, target=None):
+        if self.text and name == BASE:
+            raise ImportError(self.text)
+        return None
+
+
+fail = FailWith()
+sys.meta_path.insert(0, fail)
+"""
+
+
+def test_each_distinct_failure_is_logged_once_and_the_recovery_once(real_host, tmp_path) -> None:
+    # Issue #42: the host asks for the adapter again on every reconnect.
+    _run(
+        FAIL_WITH + r"""
+fail.text = "first cause"
+from chatlytics_hermes import adapter, inbound
+
+ctx = Recorder()
+adapter.register(ctx)
+factory = ctx.platform["adapter_factory"]
+
+
+def recovered():
+    return [r for r in records.seen if "succeeds now" in r.getMessage()]
+
+
+logging.getLogger("chatlytics_hermes").setLevel(logging.INFO)
+for _ in range(3):
+    expect_runtime_error(lambda: factory(CFG))
+assert len(records.warnings()) == 1 and "first cause" in records.warnings()[0], records.warnings()
+
+fail.text = "second cause"
+for _ in range(3):
+    expect_runtime_error(lambda: factory(CFG))
+assert len(records.warnings()) == 2 and "second cause" in records.warnings()[1], records.warnings()
+assert not recovered()
+
+fail.text = None
+register_host_platform()
+assert_healed(adapter, inbound, factory(CFG))
+factory(CFG)
+assert len(recovered()) == 1 and len(records.warnings()) == 2
+print("SCENARIO OK")
+""",
+        tmp_path,
+    )
+
+
+def test_loading_the_entry_point_does_not_import_the_adapter(real_host, tmp_path) -> None:
+    # Issue #42: the host's model-provider scan loads this package while the host itself is half
+    # imported. An adapter import there failed and logged a warning in every new process.
+    _run(
+        r"""
+obstruct()
+import chatlytics_hermes
+
+assert "chatlytics_hermes.adapter" not in sys.modules
+assert records.warnings() == []
+
+clear_obstruction()
+register_host_platform()
+ctx = Recorder()
+chatlytics_hermes.register(ctx)
+assert len(ctx.tools) == 24
+from chatlytics_hermes import adapter
+assert adapter._HERMES_AVAILABLE is True
+assert records.warnings() == [] and reloads == []
+print("SCENARIO OK")
+""",
+        tmp_path,
+    )
+
+
+@pytest.mark.parametrize("command", [["status"], ["gateway", "status"]])
+def test_a_short_hermes_command_logs_no_import_failure(real_host, tmp_path, command) -> None:
+    pytest.importorskip("providers")
+    home = tmp_path / "hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text("plugins:\n  enabled: [chatlytics]\n", encoding="utf-8")
+    dist = tmp_path / "site" / "chatlytics_hermes-0.dist-info"
+    dist.mkdir(parents=True)
+    (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: chatlytics-hermes\nVersion: 0\n", encoding="utf-8")
+    (dist / "entry_points.txt").write_text(
+        "[hermes_agent.plugins]\nchatlytics = chatlytics_hermes\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CHATLYTICS_", "HERMES_"))}
+    env.update(HOME=str(tmp_path), HERMES_HOME=str(home), PYTHONIOENCODING="utf-8")
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(dist.parent), str(SRC_DIR), env.get("PYTHONPATH")]))
+    done = subprocess.run(
+        [sys.executable, "-m", "hermes_cli.main", *command], stdin=subprocess.DEVNULL,
+        capture_output=True, encoding="utf-8", errors="replace", timeout=180, env=env, cwd=tmp_path,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    logs = "".join(p.read_text(encoding="utf-8") for p in (home / "logs").glob("*.log"))
+    if not logs:
+        pytest.skip("this host's command writes no log")  # hermes-agent 0.14
+    assert "modules failed while the chatlytics plugin" not in logs + done.stderr, logs[-2000:]
