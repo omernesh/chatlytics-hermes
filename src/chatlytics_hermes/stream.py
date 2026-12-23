@@ -64,6 +64,8 @@ GATEWAY_INSTANCE_ID: str = secrets.token_hex(16)
 #: the bot (not a 4409 close code -- the refusal happens before the 101).
 REJECT_REASON_HEADER: str = "X-Chatlytics-Reject-Reason"
 REJECT_DUPLICATE_CONSUMER: str = "duplicate_consumer"
+#: How long a dropped connection waits for the dispatch it is in the middle of before cancelling it.
+DRAIN_TIMEOUT_S: float = 30.0
 #: duplicate_consumer backoff (3.7): at least Retry-After (60 s), doubling per
 #: consecutive refusal up to 10 min, jittered. Never counts toward giving up.
 DUPLICATE_BACKOFF_S: float = 60.0
@@ -129,8 +131,16 @@ class DedupeCache:
         while len(self._items) > self._max:
             self._items.popitem(last=False)
 
+    def forget(self, env_id: str) -> None:
+        self._items.pop(env_id, None)
+
     def __len__(self) -> int:
         return len(self._items)
+
+
+def mark_not_delivered(exc: BaseException) -> None:
+    """Tell the stream that this cancel came before the message reached the gateway, so its re-sent copy must run."""
+    exc.chatlytics_not_delivered = True  # type: ignore[attr-defined]
 
 
 @dataclass
@@ -357,7 +367,11 @@ async def run_stream_once(
                         outcome.envelopes += 1
                         try:
                             await on_envelope(envelope)
-                        except asyncio.CancelledError:
+                        except asyncio.CancelledError as exc:
+                            # chatlytics-hermes#61: never acked, so the server sends it again. Without
+                            # the mark it may have run: keep the id, or it would be a second turn.
+                            if isinstance(env_id, str) and getattr(exc, "chatlytics_not_delivered", False):
+                                dedupe.forget(env_id)
                             raise
                         except Exception:  # noqa: BLE001 -- one bad envelope must not stall the stream
                             logger.exception("%sstream: failed to dispatch one envelope (seq=%s); acking and continuing", log_tag, frame.get("seq"))
@@ -460,7 +474,7 @@ async def run_stream_once(
                         queue.get_nowait()
                 queue.put_nowait(None)
                 try:
-                    await asyncio.wait_for(asyncio.shield(worker), timeout=30.0)
+                    await asyncio.wait_for(asyncio.shield(worker), timeout=DRAIN_TIMEOUT_S)
                 except asyncio.TimeoutError:
                     worker.cancel()
                     with contextlib.suppress(BaseException):

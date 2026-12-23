@@ -86,6 +86,7 @@ from . import inbound as _inbound_module
 from .inbound import (
     ChatOrder,
     delivery_key,
+    forget_delivery,
     is_duplicate_delivery,
     make_deduplicator,
     make_health_handler,
@@ -98,6 +99,7 @@ from .stream import (
     HEALTHY_RESET_S,
     DedupeCache,
     StreamOutcome,
+    mark_not_delivered,
     reconnect_delay,
     run_stream_once,
 )
@@ -1774,7 +1776,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         ))
         if scope is None:
             return None, "the read scope could not be opened"
-        await self._learn_own_session(conn)
+        try:
+            await self._learn_own_session(conn)
+        except BaseException:
+            # chatlytics-hermes#61: cancelled here (a lost connection), the summon never ran.
+            if not replay:
+                read_scope.forget_delivery(env)
+            raise
         self._summon_turns[scope.key] = _SummonTurn(
             key=scope.key, chat_id=scope.chat_id, session=scope.session, conn=conn,
             owner=self._owner_of_summon(env, scope), chat_name=clean_chat_name(env.get("chat_name")),
@@ -2294,7 +2302,18 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 )
 
         async def _on_envelope(env: Dict[str, Any]) -> None:
-            await self._dispatch_envelope(env, conn)
+            progress: Dict[str, Any] = {}
+            try:
+                await self._dispatch_envelope(env, conn, progress=progress)
+            except BaseException as exc:
+                # chatlytics-hermes#61: as inbound._handle does for a webhook. Once handle_message has the
+                # event the host may hold it, so forgetting it from there on would run it twice.
+                if progress.get("message") and not progress.get("dispatched"):
+                    if progress.get("key"):
+                        forget_delivery(self, progress["key"])
+                    if isinstance(exc, asyncio.CancelledError):
+                        mark_not_delivered(exc)
+                raise
 
         conn.down_from, conn.down_alerted = time.monotonic(), None
         while self._running:
@@ -2466,7 +2485,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         return out
 
     async def _dispatch_envelope(
-        self, env: Dict[str, Any], conn: Optional["_BotConn"] = None, *, replay: bool = False
+        self, env: Dict[str, Any], conn: Optional["_BotConn"] = None, *, replay: bool = False,
+        progress: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Translate one InboundEnvelope -> MessageEvent and dispatch it.
 
@@ -2541,6 +2561,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 )
             return
 
+        # How far this message got, for a caller that is cancelled (chatlytics-hermes#61).
+        progress = {} if progress is None else progress
+        progress["message"] = True
         # v4.3.0: record the last normal message per chat so a subsequent
         # ``retry_last`` control envelope can re-dispatch it. Recorded
         # BEFORE dispatch on purpose: a turn that crashes mid-dispatch is
@@ -2557,23 +2580,22 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         event = normalize_payload(body, self.platform, build_source=self.build_source)
         # chatlytics-hermes#51: the same message from the webhook and the stream
         # is one turn. A /retry replay re-runs a message on purpose, so it is never a duplicate.
-        if not replay and is_duplicate_delivery(
-            self,
-            delivery_key(
-                env.get("entity_jid"),
-                env.get("message_id"),
-                env.get("trigger_source"),
-                0 if conn is None or conn.index == 0 else conn.index,
-                edited=env.get("edited"),
-                session=env.get("session_id"),
-            ),
-        ):
+        dkey = delivery_key(
+            env.get("entity_jid"),
+            env.get("message_id"),
+            env.get("trigger_source"),
+            0 if conn is None or conn.index == 0 else conn.index,
+            edited=env.get("edited"),
+            session=env.get("session_id"),
+        )
+        if not replay and is_duplicate_delivery(self, dkey):
             logger.info(
                 "envelope: duplicate message id %r in chat %s -- not dispatched",
                 env.get("message_id"),
                 env.get("entity_jid"),
             )
             return
+        progress["key"] = None if replay else dkey
         # #3 OWNER TAGGING step 1 — cut typed lookalike markers from the RAW
         # text NOW, before the "[<sender id>] " prefix below is added (after
         # it, a typed marker is no longer at the start of line 1 and the
@@ -2741,6 +2763,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             sender_authenticated=True,
             pinned=_owner_pinned,
         )
+        progress["dispatched"] = True
         await self._handle_or_coalesce(event, env, conn)
 
     # --- Media + follow-up text coalescing (chatlytics#451) ----------------

@@ -110,7 +110,7 @@ class FakeServer:
             protocols=("chatlytics.bot.v1",), heartbeat=self.heartbeat, autoping=True
         )
         await ws.prepare(request)
-        conn: Dict[str, Any] = {"token": token, "ready": None, "at": time.monotonic(), "protocol": ws.ws_protocol}
+        conn: Dict[str, Any] = {"token": token, "ready": None, "at": time.monotonic(), "protocol": ws.ws_protocol, "ws": ws}
         self.ws_conns.append(conn)
         await ws.send_json(
             {

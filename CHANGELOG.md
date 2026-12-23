@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- **A summon is no longer lost when the connection drops while it opens (#61).** The plugin had already
+  noted the message as delivered, so when the server sent it again it was dropped as a duplicate. A message
+  that hermes-agent has already received is still not run twice.
 - **MoA and compaction no longer see the owner's memory in a chat that runs without it (#49).** MoA's
   reference and aggregator models got the whole prompt, and a compaction summary could keep a memory
   provider's notes and stored text from memory tool results. Turns in the owner's own DM, chats where the owner
