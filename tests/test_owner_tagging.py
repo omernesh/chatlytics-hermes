@@ -7,7 +7,7 @@ and text unchanged. chatlytics derives "owner" from the gateway's own admin
 lists (``allow_admin_from`` / ``group_allow_admin_from``) matched against the
 hub-delivered sender identity — never from message text.
 
-Covers both dispatch paths (longpoll ``_dispatch_envelope`` and the webhook
+Covers both dispatch paths (pull-mode ``_dispatch_envelope`` and the webhook
 handler), JID/LID forms, spoofed lookalikes, replay idempotence, fail-closed.
 """
 
@@ -32,11 +32,10 @@ from chatlytics_hermes.owner import (
     neutralize_owner_markers,
 )
 from tests._fixtures import FakePlatformConfig
-from tests.test_longpoll import (
+from tests.test_dispatch import (
     BASE_URL,
     BOT_TOKEN,
     SESSION_ID,
-    FakeClient,
     _install_recorders,
 )
 
@@ -274,17 +273,8 @@ async def test_retry_last_replay_does_not_double_tag() -> None:
         "sender_jid": OWNER_PN,
         "ts": 1700000001,
     }
-    fake = FakeClient(
-        adapter,
-        get_responses=[
-            (200, {"envelopes": [_env("run it", OWNER_PN)], "cursor": "c1"}),
-            (200, {"envelopes": [control], "cursor": "c2"}),
-            (200, {"envelopes": [control], "cursor": "c3"}),
-        ],
-    )
-    adapter._client = fake  # type: ignore[assignment]
-    adapter._running = True
-    await adapter._poll_loop()
+    for env in (_env("run it", OWNER_PN), control, control):
+        await adapter._dispatch_envelope(env)
     assert [ev.text for ev in events] == ["[owner reply] run it"] * 3
     assert all(_md(ev).get(WHATSAPP_FROM_OWNER_KEY) is True for ev in events)
 

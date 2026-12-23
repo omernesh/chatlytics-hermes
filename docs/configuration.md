@@ -39,9 +39,9 @@ first):
 | -------- | -------- | ----------- |
 | `CHATLYTICS_BOT_TOKEN` | yes\* | Per-bot bearer (`sk_bot_...`). **Preferred auth.** |
 | `CHATLYTICS_API_KEY` | yes\* | Legacy operator bearer. Fallback when `CHATLYTICS_BOT_TOKEN` is unset; removed in plugin v5.0. |
-| `CHATLYTICS_BASE_URL` | no | Chatlytics gateway base URL. Default `https://node.chatlytics.ai`. Override to self-host or target a non-default node. **On-prem gateways should use the LAN URL** (e.g. `http://192.168.1.133:8050`) — the Cloudflare tunnel in front of the public DNS name caps concurrent longpolls and 502s past the limit. |
-| `CHATLYTICS_INBOUND_MODE` | no | `webhook` (default — aiohttp PUSH server) or `longpoll` (PULL via `GET /api/v1/bot/updates`). |
-| `CHATLYTICS_TRANSPORT` | no | Pull-mode transport (v5.0): `auto` (default — WebSocket stream, long-poll only when the server has no stream route, re-probed every 10 min), `stream`, or `longpoll`. Config: `extra.transport`. Re-probe interval: `extra.stream_reprobe_s` / `CHATLYTICS_STREAM_REPROBE_S` (default 600). |
+| `CHATLYTICS_BASE_URL` | no | Chatlytics gateway base URL. Default `https://node.chatlytics.ai`. Override to self-host or target a non-default node. **On-prem gateways should use the LAN URL** (e.g. `http://192.168.1.133:8050`). |
+| `CHATLYTICS_INBOUND_MODE` | no | `webhook` (default — aiohttp PUSH server) or `longpoll` (pull mode over the bot stream; the value keeps its old name). |
+| `CHATLYTICS_TRANSPORT` | no | Pull-mode transport. `auto` (default) and `stream` both mean the WebSocket bot stream. Config: `extra.transport`. An old `longpoll` value is ignored with one WARNING: the server retired long-poll. Remove it. |
 | `CHATLYTICS_SESSION` | no | **Deprecated (v4.5.8).** Default WAHA session name (e.g. `3cf11776_logan`) used for outbound `/api/v1/send` in **legacy webhook mode only** (no `CHATLYTICS_BOT_TOKEN`). A no-op when bot-token auth is active — bot tokens pin the session server-side. Will be removed in v5.0. |
 | `CHATLYTICS_ACCOUNT_ID` | no | Default session/account ID for outbound sends. |
 | `CHATLYTICS_HOME_CHANNEL` | no | Default chat_id for cron / notification delivery. |
@@ -105,20 +105,22 @@ operator-key mode (`CHATLYTICS_API_KEY`), set `CHATLYTICS_SESSION` (or
 replies. When using bot-token auth (`CHATLYTICS_BOT_TOKEN`), the session
 is pinned server-side and no `CHATLYTICS_SESSION` is needed.
 
-### `longpoll`
+### `longpoll` (pull mode)
 
 ```bash
 export CHATLYTICS_INBOUND_MODE=longpoll
 export CHATLYTICS_BOT_TOKEN=sk_bot_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-The plugin does **not** start the webhook server. Instead it PULLs inbound
-messages by long-polling
-`GET /api/v1/bot/updates?cursor=<opaque>&timeout_ms=25000&caps=control` and
-acks each processed batch via `POST /api/v1/bot/updates/ack {cursor}`. The
-GET does not advance the per-bot read pointer — the consumer acks only after
-dispatching every envelope in a batch, so unprocessed envelopes re-deliver
-on a crash/restart (at-least-once).
+The value `longpoll` keeps its old name. It means **pull mode over the bot
+stream**: the server retired long-poll, and existing configs stay valid.
+
+The plugin does **not** start the webhook server. Instead it opens one
+WebSocket per bot to `GET /api/v1/bot/stream` and acks each envelope after
+dispatching it, so anything unprocessed is delivered again after a
+crash/restart (at-least-once). The stream must be enabled on the server; if it
+isn't, the bot receives nothing and says so (see
+[features.md](features.md)).
 
 **The bot's `webhook_url` must be `null`** on the chatlytics side —
 otherwise chatlytics will POST AND queue, double-delivering every message.
@@ -129,10 +131,9 @@ operator-key mode the session is threaded automatically from each inbound
 envelope's `session_id`; `CHATLYTICS_SESSION` remains a useful fallback for
 proactive sends to chats with no inbound history.
 
-Longpoll is the transport that carries **control envelopes** (`/new` `/stop`
-`/retry` conversation commands) and **owner-DM question resolutions** — see
-[features.md](features.md) and [approvals.md](approvals.md). It is also
-self-healing: see "Durable longpoll" in [features.md](features.md).
+The stream carries **control envelopes** (`/new` `/stop` `/retry`
+conversation commands) and **owner-DM question resolutions** — see
+[features.md](features.md) and [approvals.md](approvals.md).
 
 ## Owner tagging
 
@@ -165,7 +166,7 @@ so an owner WhatsApp may deliver as a LID must be listed in **both** forms.
 resolved phone on the envelope.)
 
 **Spoof resistance**: the decision uses only the sender id the hub
-delivered on an authenticated transport: longpoll (bot bearer) or a webhook
+delivered on an authenticated transport: the bot stream (bot bearer) or a webhook
 whose `X-Chatlytics-Signature` verified. **Without
 `CHATLYTICS_WEBHOOK_SECRET`, webhook senders are unauthenticated and never
 tagged** (a warning is logged once). Message text never sets the flag. On

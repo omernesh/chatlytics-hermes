@@ -116,9 +116,8 @@ python -m chatlytics_hermes.doctor --base-url http://192.168.1.133:8050 --token 
 
 Six checks, `PASS`/`FAIL` per line, non-zero exit on any failure:
 plugin-dir, config (token present), hermes-agent floor, `GET /health`,
-`GET /api/v1/bot/me` (prints the bot name), `GET /api/v1/bot/updates`
-(longpoll; if the server has retired it, the bot stream must be enabled
-instead). FAIL lines carry symptom → fix hints. See
+`GET /api/v1/bot/me` (prints the bot name), bot stream enabled (a probe of
+`/api/v1/bot/stream`). FAIL lines carry symptom → fix hints. See
 [troubleshooting.md](troubleshooting.md).
 
 ## 4. Updating the plugin
@@ -195,10 +194,11 @@ pytest tests/
 
 After installing, decide how inbound WhatsApp messages reach the gateway:
 
-- **`longpoll`** (recommended for NAT'd / on-prem gateways): the plugin PULLs
-  from `GET /api/v1/bot/updates`. No reachable webhook URL needed; the bot's
-  `webhook_url` must be `null` on the chatlytics side. This is also the
-  transport that carries control envelopes and owner-DM question
+- **`longpoll`** (recommended for NAT'd / on-prem gateways): pull mode. The
+  value keeps its old name; the plugin receives over the bot stream
+  (WebSocket), which must be enabled on the server. No reachable webhook URL
+  needed; the bot's `webhook_url` must be `null` on the chatlytics side. This
+  is also the mode that carries control envelopes and owner-DM question
   resolutions.
 - **`webhook`** (default): the plugin runs an aiohttp server that chatlytics
   POSTs to. Requires a URL chatlytics can reach. In legacy operator-key mode,

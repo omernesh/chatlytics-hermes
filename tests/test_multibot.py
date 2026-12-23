@@ -53,10 +53,10 @@ class RecordingClient:
 
     Every method awaits ``asyncio.sleep(0)`` before doing anything. That is
     NOT decoration: an ``async def`` whose body contains no ``await`` never
-    suspends, so a poll loop driving such a fake spins without yielding and
+    suspends, so a loop driving such a fake spins without yielding and
     starves the event loop — which means ``asyncio.wait_for`` timers never
     fire and a routing regression HANGS the suite instead of failing it.
-    Measured: a mutation that pointed the poll loop at the shared client was
+    Measured: a mutation that pointed the inbound loop at the shared client was
     caught only by the 180s outer process timeout until these were added.
 
     ``label`` identifies WHICH bot's client this is, so a routing assertion
@@ -144,7 +144,7 @@ def test_extra_tokens_from_env_overrides_config(monkeypatch) -> None:
 
 
 def test_primary_token_repeated_in_extras_is_dropped() -> None:
-    """Two long-polls on ONE token would contend for the same server cursor."""
+    """Two streams on ONE token would contend for the same server cursor."""
     adapter = _make_adapter(extra_bot_tokens=[PRIMARY_TOKEN, EXTRA_TOKEN])
     assert adapter.extra_bot_tokens == [EXTRA_TOKEN]
 
@@ -192,7 +192,7 @@ async def test_reply_uses_the_bearer_the_message_arrived_on() -> None:
     adapter = _make_adapter(extra_bot_tokens=[EXTRA_TOKEN])
     primary, extra, econn = _wire_two_bots(adapter)
 
-    # Inbound arrives on the EXTRA bot's poll loop.
+    # Inbound arrives on the EXTRA bot's stream.
     await adapter._dispatch_envelope(
         {
             "session_id": SESSION_EXTRA,
@@ -402,7 +402,7 @@ async def test_rejected_extra_token_is_not_served_and_primary_survives(caplog) -
         adapter_mod.ChatlyticsClient = orig  # type: ignore[assignment]
 
     rejected = adapter._conns[1]
-    assert rejected.task is None, "a rejected bot must not get a poll loop"
+    assert rejected.task is None, "a rejected bot must not get an inbound loop"
     assert "REJECTED" in caplog.text
     assert EXTRA_TOKEN not in caplog.text  # fingerprint only
     # The primary is untouched.
@@ -440,104 +440,8 @@ async def test_extra_bots_refused_in_webhook_mode(caplog) -> None:
     adapter = _make_adapter(inbound_mode="webhook", extra_bot_tokens=[EXTRA_TOKEN])
     with caplog.at_level(logging.ERROR):
         await adapter._start_extra_bots()
-    assert "served ONLY in longpoll mode" in caplog.text
+    assert "served ONLY in pull mode" in caplog.text
     assert len(adapter._conns) == 0
-
-
-async def test_poll_loops_have_independent_backoff_state() -> None:
-    """One bot's degraded loop must not slow or silence another's.
-
-    Drives the extra bot's loop against a client that only ever errors and
-    asserts the primary's loop still processes a normal batch — the failure
-    isolation the design promises, exercised rather than asserted.
-    """
-    adapter = _make_adapter(extra_bot_tokens=[EXTRA_TOKEN])
-    _primary, _extra, econn = _wire_two_bots(adapter)
-    pconn = adapter._conns[0]
-    delivered: List[Any] = []
-
-    async def _recorder(event: Any) -> None:
-        delivered.append(event)
-
-    adapter.handle_message = _recorder  # type: ignore[assignment]
-    adapter._running = True
-
-    class _AlwaysFailing:
-        base_url = BASE_URL
-
-        async def get(self, path: str, *, params: Any = None, timeout: Any = None):
-            await asyncio.sleep(0)
-            raise httpx.ConnectError("refused")
-
-        async def post(self, path: str, *, json: Any = None, timeout: Any = None):
-            raise httpx.ConnectError("refused")
-
-        async def aclose(self) -> None:
-            return None
-
-    class _HealthyOnce:
-        base_url = BASE_URL
-
-        def __init__(self) -> None:
-            self.served = False
-
-        async def get(self, path: str, *, params: Any = None, timeout: Any = None):
-            await asyncio.sleep(0)
-            if not self.served:
-                self.served = True
-                body = {
-                    "envelopes": [
-                        {
-                            "session_id": SESSION_PRIMARY,
-                            "chat_type": "group",
-                            "entity_jid": PRIMARY_CHAT,
-                            "sender_jid": "972544329000@c.us",
-                            "text": "primary still works",
-                            "dispatch": {"reason": "trigger-single", "god_mode": False},
-                            "ts": 1700000000,
-                        }
-                    ],
-                    "cursor": "c1",
-                }
-            else:
-                adapter._running = False
-                body = {"envelopes": [], "cursor": "c1"}
-            return httpx.Response(
-                200, json=body, request=httpx.Request("GET", BASE_URL + path)
-            )
-
-        async def post(self, path: str, *, json: Any = None, timeout: Any = None):
-            return httpx.Response(
-                200, json={"acked": 1}, request=httpx.Request("POST", BASE_URL + path)
-            )
-
-        async def aclose(self) -> None:
-            return None
-
-    econn.client = _AlwaysFailing()  # type: ignore[assignment]
-    pconn.client = _HealthyOnce()  # type: ignore[assignment]
-
-    failing = asyncio.create_task(adapter._poll_loop(econn))
-    try:
-        # HARD BOUND, deliberately: the healthy loop terminates itself by
-        # flipping _running once its scripted batches are consumed. If a
-        # regression makes this loop read the SHARED client instead of its
-        # own conn's, it never sees those batches, never stops, and the test
-        # would HANG rather than fail. A hang is a useless detector — this
-        # wait_for turns that regression into a fast, named failure.
-        await asyncio.wait_for(adapter._poll_loop(pconn), timeout=5)
-    except asyncio.TimeoutError:  # pragma: no cover - regression guard
-        adapter._running = False
-        pytest.fail(
-            "the healthy bot's poll loop never consumed its own scripted "
-            "batches — it is reading a client other than its own _BotConn's"
-        )
-    finally:
-        failing.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await failing
-
-    assert len(delivered) == 1, "the healthy bot's inbound was blocked by the sick one"
 
 
 async def test_disconnect_closes_every_extra_client_and_clears_bindings() -> None:

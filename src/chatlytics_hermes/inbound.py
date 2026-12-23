@@ -483,7 +483,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
                 "group_allow_admin_from) but CHATLYTICS_WEBHOOK_SECRET is "
                 "unset — webhook sender ids are unauthenticated, so NO "
                 "message will be tagged as from the owner. Set the secret or "
-                "use CHATLYTICS_INBOUND_MODE=longpoll",
+                "use pull mode (CHATLYTICS_INBOUND_MODE=longpoll)",
             )
         event = apply_owner_tagging(
             event, _owner_extra, sender_authenticated=bool(secret)
@@ -519,7 +519,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
                 "chatlytics#952: an unsigned webhook says the owner summoned this turn in chat %r. "
                 "Without CHATLYTICS_WEBHOOK_SECRET that can't be verified, so it runs as an ordinary "
                 "turn with no summon context line. Set "
-                "the secret or use CHATLYTICS_INBOUND_MODE=longpoll.",
+                "the secret or use pull mode (CHATLYTICS_INBOUND_MODE=longpoll).",
                 event.source.chat_id,
             )
 

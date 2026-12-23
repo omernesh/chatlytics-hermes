@@ -24,10 +24,9 @@ from chatlytics_hermes.stream import (
     StreamOutcome,
     reconnect_delay,
 )
-from tests.test_stream import (  # noqa: F401  (server fixture + autouse env)
+from tests.test_stream import (  # noqa: F401  (server fixture)
     TOKEN_A,
     _adapter,
-    _stream_env,
     _until,
     server,
 )
@@ -114,7 +113,6 @@ async def test_409_duplicate_backs_off_doubling_warns_once_and_recovers(
             if r.levelno >= logging.WARNING and "already consuming this bot token" in r.getMessage()
         ]
         assert len(loud) == 1  # one loud line per episode, not per refusal
-        assert server.lp_gets == []  # no long-poll fallback on a duplicate
     finally:
         await a.disconnect()
 

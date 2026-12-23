@@ -14,7 +14,7 @@ A first-class platform plugin for [Hermes Agent](https://github.com/NousResearch
 One install hands your agent a fully-stocked WhatsApp toolbox -- a
 `BasePlatformAdapter` subclass implementing all required methods plus all six
 media variants, 24 Hermes tools auto-registered through `ctx.register_tool()`,
-a durable long-poll inbound consumer (or an aiohttp webhook server living
+a self-reconnecting inbound bot stream (or an aiohttp webhook server living
 *inside* `connect()`), native exec-approval / clarify routing to the bot
 owner's DM, and a cron-delivery hook for scheduled sends.
 
@@ -33,7 +33,7 @@ channel (see [Install](#install)). PyPI hosts the 3.x line only.
 |------|----------|
 | [docs/install.md](docs/install.md) | Directory-plugin install (the durable channel), per-profile installs, updating, the no-downgrade rule, the `.bak`-shadow-load gotcha |
 | [docs/configuration.md](docs/configuration.md) | Every env var / `extra` config key, auth precedence, inbound modes, progress-bubble knobs, upload allowlist |
-| [docs/features.md](docs/features.md) | Durable longpoll, control envelopes (`/new` `/stop` `/retry`), per-channel prompts, progress-bubble edit-in-place |
+| [docs/features.md](docs/features.md) | Inbound bot stream, control envelopes (`/new` `/stop` `/retry`), per-channel prompts, progress-bubble edit-in-place |
 | [docs/approvals.md](docs/approvals.md) | Owner-DM exec approvals + clarify questions (`send_exec_approval`, `send_clarify`, `ask_approval`, `ask_clarify`) |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Doctor CLI, "adapter is not connected", `task_id` TypeError, silent-bot diagnosis, symptom → fix table |
 
@@ -47,7 +47,7 @@ channel (see [Install](#install)). PyPI hosts the 3.x line only.
   `$HERMES_HOME/plugins/`, so a hermes-agent update (`setup-hermes.sh`'s
   `rm -rf venv`) cannot wipe it. A no-downgrade guard at `register()` time
   catches venvs where a careless install dragged hermes-agent backwards.
-- **Survives the network** -- the longpoll inbound loop reconnects through
+- **Survives the network** -- the inbound bot stream reconnects through
   chatlytics restarts with a bounded jittered backoff ladder (1s → 30s cap,
   never gives up). Gateways auto-recover; no manual restart needed.
 - **Conversation-command native** -- WhatsApp users can type `/new`, `/stop`,
@@ -150,7 +150,7 @@ It prints `PASS`/`FAIL` per check and exits non-zero on any failure:
 | `hermes-agent`| installed hermes-agent meets the plugin floor (no-downgrade guard)             |
 | `health`      | base_url reachable — `GET /health`                                             |
 | `bot-me`      | token valid — `GET /api/v1/bot/me` (prints the bot name)                       |
-| `longpoll`    | `GET /api/v1/bot/updates` reachable, or retired by the server (410 `longpoll_retired`) with the bot stream enabled |
+| `stream`      | the bot stream is enabled on the server (probe of `/api/v1/bot/stream`)        |
 
 Every partial load failure also emits one ERROR line prefixed
 `CHATLYTICS PLUGIN FAILED TO LOAD:` — a stable grep target in the gateway
@@ -175,9 +175,9 @@ Quick reference (full table + per-profile YAML examples in
 | `CHATLYTICS_BOT_TOKEN` | yes\* | Per-bot bearer (`sk_bot_...`). **Preferred auth.** |
 | `CHATLYTICS_API_KEY` | yes\* | Legacy operator bearer. Fallback; removed in plugin v5.0. |
 | `CHATLYTICS_BASE_URL` | no | Gateway base URL. Default `https://node.chatlytics.ai`. On-prem gateways should use the LAN URL. |
-| `CHATLYTICS_INBOUND_MODE` | no | `webhook` (default) or `longpoll` (PULL via `GET /api/v1/bot/updates` — use behind NAT). |
+| `CHATLYTICS_INBOUND_MODE` | no | `webhook` (default) or `longpoll` (pull mode over the bot stream — use behind NAT; the value keeps its old name). |
 | `CHATLYTICS_SESSION` | no | **Deprecated (v4.5.8).** Legacy webhook mode only; no-op when `CHATLYTICS_BOT_TOKEN` is set. Will be removed in v5.0. |
-| `CHATLYTICS_EXTRA_BOT_TOKENS` | no | **v4.6.0.** Additional `sk_bot_...` bearers this one platform instance also serves, comma-separated (config: `extra.extra_bot_tokens`, a YAML list). Requires `longpoll` inbound mode. |
+| `CHATLYTICS_EXTRA_BOT_TOKENS` | no | **v4.6.0.** Additional `sk_bot_...` bearers this one platform instance also serves, comma-separated (config: `extra.extra_bot_tokens`, a YAML list). Requires pull mode (`longpoll` inbound mode). |
 | `CHATLYTICS_STATUS_EDIT_IN_PLACE` | no | Progress-bubble edit-in-place (default `true`). |
 | `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` | no | Default-deny allowlist for local-file media uploads. |
 | `CHATLYTICS_OWNER_TAGGING` | no | Owner tagging (default on when `allow_admin_from` / `group_allow_admin_from` is set); `false` disables. |
@@ -198,7 +198,7 @@ platforms:
   chatlytics:
     extra:
       bot_token: sk_bot_...        # primary
-      extra_bot_tokens:            # each gets its own long-poll loop
+      extra_bot_tokens:            # each gets its own bot stream
         - sk_bot_...               # e.g. a proxy bot on another account
       inbound_mode: longpoll       # required for extra bots
 ```
@@ -218,14 +218,11 @@ keeps a reply from egressing on the wrong account.
 
 See [docs/features.md](docs/features.md) for the full behavior contracts.
 
-- **Durable longpoll (v4.2.0)** — connection refused/reset/timeout, non-200s,
-  and the chatlytics graceful-shutdown signal are all NORMAL retry events on a
-  bounded jittered backoff ladder (1s → 2s → 5s → 15s → 30s cap, never gives
-  up). One WARNING on healthy→degraded, one INFO on recovery. Since v4.5.1
-  the loop exits **only** on `CancelledError` — any unexpected exception is
-  logged with a traceback and retried.
-- **Control envelopes (v4.3.0)** — every longpoll GET advertises
-  `caps=control`; the server then delivers `/new` `/stop` `/retry` typed by
+- **Inbound bot stream (v5.0.0)** — pull mode holds one WebSocket per bot and
+  reconnects by itself with jittered backoff. If the server has no stream route,
+  the bot is `stopped`, one ERROR says so, and it retries every 60 s.
+- **Control envelopes (v4.3.0)** — every stream connection advertises the
+  `control` capability; the server then delivers `/new` `/stop` `/retry` typed by
   WhatsApp users as `kind:"control"` envelopes (`new_conversation`, `stop`,
   `retry_last`). Unknown kinds/actions are warn-once ignored, never
   dispatched as message text.
@@ -241,7 +238,7 @@ See [docs/features.md](docs/features.md) for the full behavior contracts.
   approvals time out to DENY (fail-closed). Awaitable `ask_approval` /
   `ask_clarify` primitives are exposed for tooling.
   See [docs/approvals.md](docs/approvals.md).
-- **Per-channel prompts (v4.5.0)** — inbound envelopes (longpoll AND webhook)
+- **Per-channel prompts (v4.5.0)** — inbound envelopes (stream AND webhook)
   may carry an additive `channel_prompt` field, applied per-turn via
   `MessageEvent.channel_prompt` (never persisted to transcript); falls back
   to the local `channel_prompts` config map.
@@ -290,7 +287,7 @@ See [docs/features.md](docs/features.md) for the full behavior contracts.
   strip memory or when its prompt lost its read limit line. Not covered: compaction's summary
   call and MoA's reference calls, which skip the middleware (chatlytics-hermes#49).
 - **Tools work everywhere (v4.5.2/v4.5.3)** — a module-level live-adapter
-  registry fixed "adapter is not connected" on hermes 0.16 longpoll
+  registry fixed "adapter is not connected" on hermes 0.16 pull-mode
   gateways, and host-injected kwargs (e.g. `task_id`) are now filtered to
   each handler's signature. If you see either symptom, you are on an older
   plugin — update. See [docs/troubleshooting.md](docs/troubleshooting.md).
@@ -408,13 +405,12 @@ contributors:
 
 - **Inbound transport lives inside `connect()`.** In webhook mode the aiohttp
   server starts when `adapter.connect()` is called and stops on
-  `disconnect()`; in longpoll mode `connect()` spawns the poll task instead.
+  `disconnect()`; in pull mode `connect()` spawns the stream task instead.
   Either way inbound handling runs on the same event loop as outbound sends —
   deterministic ordering, no cross-thread state, no leaked threads on plugin
   reload.
 - **Outbound transport is `httpx.AsyncClient`** with a 30 s default timeout
-  (the longpoll GET uses an explicit per-request timeout with read = server
-  hold + 15s). The client is created at `connect()` and torn down at
+  The client is created at `connect()` and torn down at
   `disconnect()`.
 - **Tool handlers resolve the adapter at call time**, through
   `ctx.get_platform` / `ctx.platforms` when the host exposes them, falling

@@ -57,7 +57,7 @@ It has to be its own process. The Lextrove MCP binary sends the one key it was s
 
 **Why the plugin checks the key itself.** A stdio server's unset `${VAR}` in `env` is dropped by the host, and the process starts anyway (`_build_safe_env`). The Lextrove binary then reads a `.env` from where it runs, which can hold the unlimited key under the name it wants. So the host connecting says nothing, and on every summon read `limited_key_problem` looks at the server's entry in the raw config and at the key for this profile. The value is only tested for being there, and never kept or logged.
 
-**Why the hook checks the key, and the context line doesn't.** The line is written at dispatch, on the adapter's poll task. Under `gateway.multiplex_profiles` the host connects the primary bot with no profile bound, so that task can't read any profile's key: the host's `get_secret` raises there. A secondary bot's task has its profile bound, and the turn itself always does. A check at dispatch would say the archive can't be read on every summon of a primary bot, while the hook allowed the read. So the line looks only at names and `config.yaml`, and the hook, which sees the key the turn would use, is what decides about the key.
+**Why the hook checks the key, and the context line doesn't.** The line is written at dispatch, on the adapter's inbound task. Under `gateway.multiplex_profiles` the host connects the primary bot with no profile bound, so that task can't read any profile's key: the host's `get_secret` raises there. A secondary bot's task has its profile bound, and the turn itself always does. A check at dispatch would say the archive can't be read on every summon of a primary bot, while the hook allowed the read. So the line looks only at names and `config.yaml`, and the hook, which sees the key the turn would use, is what decides about the key.
 
 | Code | Means |
 |---|---|
@@ -347,7 +347,7 @@ So:
 - `/stop` and `/new` from the summoned session stop every running summon of that chat. A `/stop` from
   the other person, on the bot's own session, doesn't.
 - A `/retry` of a summon starts clean again.
-- A summon delivered again, by a long poll that wasn't acked or after a restart, runs once. The host's
+- A summon delivered again, by a stream redelivery that wasn't acked or after a restart, runs once. The host's
   own ledger can't tell, because its identity includes the session key and each dispatch has a new
   one. So the plugin keeps hashes of delivered summons for 7 days, up to 2000, in
   `chatlytics-summons-seen.json` under the profile's home. A summon dropped this way logs a WARNING.

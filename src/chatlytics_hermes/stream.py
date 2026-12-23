@@ -1,10 +1,10 @@
 """WebSocket bot stream client — chatlytics ``chatlytics.bot.v1`` (v5.0.0).
 
 The chatlytics server delivers a bot's inbound envelopes over ONE persistent
-WebSocket (``GET /api/v1/bot/stream``) instead of long-poll. This module is
+WebSocket (``GET /api/v1/bot/stream``). This module is
 the transport only: it knows the wire protocol and the reconnect contract,
 and nothing about Hermes. The adapter (:meth:`ChatlyticsAdapter._inbound_loop`)
-owns the per-bot loop that chooses between this and long-poll.
+owns the per-bot reconnect loop.
 
 Wire contract (server: chatlytics.ai ``src/botstream/protocol.ts``; design
 ``docs/architecture/bot-update-delivery-v2.md`` §3):
@@ -98,8 +98,8 @@ CLOSE_FORBIDDEN = 4403
 CLOSE_SLOW_CONSUMER = 4408
 CLOSE_SUPERSEDED = 4409
 
-#: Handshake statuses that mean "this server has no stream route" — the ONLY
-#: answers that make ``transport: auto`` fall back to long-poll. 404 is the
+#: Handshake statuses that mean "this server has no stream route" — the bot
+#: cannot receive until the server has one. 404 is the
 #: server's flag-off answer (byte-identical to a missing route); 426 is an
 #: old server that predates the subprotocol. Everything else is transient
 #: (503/429/409/5xx/transport) or an auth verdict — retry the stream.
@@ -286,9 +286,9 @@ async def run_stream_once(
     ``on_envelope`` is awaited once per NEW ``env.id`` (duplicates are acked
     without dispatch); the cumulative ack for that envelope is sent after it
     returns or raises — a dispatch exception is logged and still acked, the
-    same contract as the long-poll consumer (a nack would re-run a turn that
+    so a nack is never sent (it would re-run a turn that
     may already have replied). ``on_cursor`` receives every acked cursor so
-    the caller can resume from it, on either transport.
+    the caller can resume from it.
     """
     outcome = StreamOutcome()
     headers = {

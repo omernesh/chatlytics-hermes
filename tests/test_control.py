@@ -1,20 +1,21 @@
 """v4.3.0 control-envelope tests (chatlytics v5.4 P6, gateway half).
 
-Covers the longpoll control-envelope wire contract:
+Covers the control-envelope wire contract:
 
-- ``caps=control`` advertised on EVERY longpoll GET (capability negotiation).
 - Message envelopes (absent ``kind`` / ``kind=="message"``) dispatch exactly
-  as before and are acked.
+  as before.
 - ``kind=="control"`` routing: new_conversation (gateway runner path +
   session-store fallback + no-API ignore), stop (gateway cancellation +
   adapter-side fallback), retry_last (memoized re-dispatch + no-memo ignore).
 - Forward-compat: unknown ``kind`` and unknown control ``action`` are
-  IGNORED — never dispatched as message text — and the batch still acks.
+  IGNORED — never dispatched as message text.
 - Last-message memo: recorded per normal dispatch, LRU-bounded at 128.
 
-Test strategy mirrors tests/test_longpoll.py: a scripted FakeClient drives
-``ChatlyticsAdapter._poll_loop``; recorders replace ``handle_message`` /
-``register_chat_session``. Gateway-runner-dependent paths install a
+Test strategy mirrors tests/test_dispatch.py: envelopes go straight into
+``ChatlyticsAdapter._dispatch_envelope``; recorders replace ``handle_message`` /
+``register_chat_session``. ``caps:["control"]`` and the ack of control/unknown
+envelopes are stream behaviour, covered in tests/test_stream.py.
+Gateway-runner-dependent paths install a
 FakeGateway whose BOUND method is set as ``adapter._message_handler`` so
 ``_gateway_runner()`` resolves it via ``__self__`` exactly like production
 (gateway/run.py ``adapter.set_message_handler(self._handle_message)``).
@@ -30,12 +31,10 @@ from chatlytics_hermes.adapter import (
     _LAST_MESSAGE_MEMO_MAX,
     ChatlyticsAdapter,
 )
-from tests.test_longpoll import (
+from tests.test_dispatch import (
     BOT_TOKEN,
     CHAT_ID,
-    CURSOR_1,
     SESSION_ID,
-    FakeClient,
     _install_recorders,
     _make_adapter,
 )
@@ -148,55 +147,18 @@ def _wire_gateway(adapter: ChatlyticsAdapter) -> FakeGateway:
     return gw
 
 
-# --- caps negotiation -------------------------------------------------------
-
-
-async def test_every_longpoll_get_advertises_caps_control() -> None:
-    adapter = _make_adapter()
-    _install_recorders(adapter)
-
-    fake = FakeClient(
-        adapter,
-        get_responses=[
-            (200, {"envelopes": [], "cursor": "c1"}),
-            (200, {"envelopes": [_msg_envelope()], "cursor": CURSOR_1}),
-        ],
-    )
-    adapter._client = fake  # type: ignore[assignment]
-    adapter._running = True
-
-    await adapter._poll_loop()
-
-    assert len(fake.get_calls) >= 2
-    for call in fake.get_calls:
-        assert call["params"].get("caps") == "control", (
-            "caps=control must be advertised on EVERY longpoll GET"
-        )
-    # Existing params preserved alongside caps.
-    assert fake.get_calls[0]["params"].get("cursor") == ""
-    assert fake.get_calls[0]["params"].get("timeout_ms") == 25000
-
-
 # --- message envelopes unchanged --------------------------------------------
 
 
-async def test_message_envelope_without_kind_dispatches_and_acks() -> None:
+async def test_message_envelope_without_kind_dispatches() -> None:
     adapter = _make_adapter()
     events, sessions = _install_recorders(adapter)
 
-    fake = FakeClient(
-        adapter,
-        get_responses=[(200, {"envelopes": [_msg_envelope("no kind")], "cursor": CURSOR_1})],
-    )
-    adapter._client = fake  # type: ignore[assignment]
-    adapter._running = True
-
-    await adapter._poll_loop()
+    await adapter._dispatch_envelope(_msg_envelope("no kind"))
 
     assert len(events) == 1
     assert events[0].text == "no kind"
     assert (CHAT_ID, SESSION_ID) in sessions
-    assert fake.post_calls and fake.post_calls[0]["json"]["cursor"] == CURSOR_1
     # Memo recorded for retry_last.
     assert adapter._last_message_memo[CHAT_ID]["text"] == "no kind"
 
@@ -205,16 +167,7 @@ async def test_message_envelope_with_explicit_kind_message_dispatches() -> None:
     adapter = _make_adapter()
     events, _ = _install_recorders(adapter)
 
-    fake = FakeClient(
-        adapter,
-        get_responses=[
-            (200, {"envelopes": [_msg_envelope("explicit", kind="message")], "cursor": CURSOR_1})
-        ],
-    )
-    adapter._client = fake  # type: ignore[assignment]
-    adapter._running = True
-
-    await adapter._poll_loop()
+    await adapter._dispatch_envelope(_msg_envelope("explicit", kind="message"))
 
     assert len(events) == 1
     assert events[0].text == "explicit"
@@ -329,26 +282,15 @@ async def test_control_retry_last_redispatches_memoized_message() -> None:
     adapter = _make_adapter()
     events, sessions = _install_recorders(adapter)
 
-    # Batch 1: a normal message (populates the memo). Batch 2: retry_last.
-    fake = FakeClient(
-        adapter,
-        get_responses=[
-            (200, {"envelopes": [_msg_envelope("retry me")], "cursor": "c1"}),
-            (200, {"envelopes": [_control_envelope("retry_last")], "cursor": "c2"}),
-        ],
-    )
-    adapter._client = fake  # type: ignore[assignment]
-    adapter._running = True
-
-    await adapter._poll_loop()
+    # A normal message populates the memo; retry_last replays it.
+    await adapter._dispatch_envelope(_msg_envelope("retry me"))
+    await adapter._dispatch_envelope(_control_envelope("retry_last"))
 
     # Original dispatch + the retry re-dispatch, identical text.
     assert [ev.text for ev in events] == ["retry me", "retry me"]
     assert [ev.source.chat_id for ev in events] == [CHAT_ID, CHAT_ID]
     # Session threading happened on both dispatches.
     assert sessions.count((CHAT_ID, SESSION_ID)) >= 2
-    # Both batches acked (control envelopes ride the same seq space).
-    assert [p["json"]["cursor"] for p in fake.post_calls] == ["c1", "c2"]
 
 
 async def test_control_retry_last_without_memo_is_ignored(
@@ -395,39 +337,20 @@ async def test_memo_keeps_only_last_message_per_chat() -> None:
 # --- forward-compat ignores ----------------------------------------------------
 
 
-async def test_unknown_kind_is_ignored_not_dispatched_and_still_acks(
+async def test_unknown_kind_is_ignored_not_dispatched(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     adapter = _make_adapter()
     events, _ = _install_recorders(adapter)
 
-    fake = FakeClient(
-        adapter,
-        get_responses=[
-            (
-                200,
-                {
-                    "envelopes": [
-                        _msg_envelope("real", kind="message"),
-                        {**_msg_envelope("phantom"), "kind": "telemetry_v9"},
-                    ],
-                    "cursor": CURSOR_1,
-                },
-            )
-        ],
-    )
-    adapter._client = fake  # type: ignore[assignment]
-    adapter._running = True
-
     with caplog.at_level("WARNING", logger="chatlytics_hermes.adapter"):
-        await adapter._poll_loop()
+        await adapter._dispatch_envelope(_msg_envelope("real", kind="message"))
+        await adapter._dispatch_envelope({**_msg_envelope("phantom"), "kind": "telemetry_v9"})
 
     # Only the real message dispatched — the unknown kind NEVER reaches the
     # agent as message text.
     assert [ev.text for ev in events] == ["real"]
     assert any("unknown kind" in rec.getMessage() for rec in caplog.records)
-    # Cursor still advances + acks (unknown envelopes ride the seq space).
-    assert fake.post_calls and fake.post_calls[0]["json"]["cursor"] == CURSOR_1
 
 
 async def test_unknown_control_action_is_ignored(

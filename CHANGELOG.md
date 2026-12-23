@@ -61,9 +61,26 @@
 
 ### Fixed
 
-- **The doctor no longer fails on servers that retired long-poll.** A 410 `longpoll_retired`
-  from `GET /api/v1/bot/updates` passes when the bot stream probe reports it enabled, and fails
-  when it doesn't. Any other 410 still fails.
+- **The doctor no longer fails on servers that retired long-poll.** It no longer calls the
+  long-poll route at all. See "Removed" below.
+
+### Removed
+
+- **Long-poll (omernesh/chatlytics.ai#1821).** The server retired it:
+  `GET /api/v1/bot/updates` and `POST /api/v1/bot/updates/ack` always answer 410
+  `longpoll_retired`. The plugin never calls them now. Pull mode receives over the WebSocket
+  bot stream only.
+  - `inbound_mode: longpoll` / `CHATLYTICS_INBOUND_MODE=longpoll` keeps working. The value
+    keeps its old name and means "pull mode over the bot stream".
+  - `transport: longpoll` / `CHATLYTICS_TRANSPORT=longpoll` is ignored. The adapter logs one
+    WARNING when it starts and uses the stream. Remove the setting.
+  - If the server has no stream route (404 or 426), `transport: auto` no longer falls back to
+    long-poll. The bot's state is `stopped`, one ERROR says it is not receiving, and it retries
+    every 60 s until the stream is enabled on the server.
+  - `extra.stream_reprobe_s` / `CHATLYTICS_STREAM_REPROBE_S` no longer do anything. An old
+    config that has them still loads.
+  - The doctor's `longpoll` check is now a `stream` check: it passes when the bot stream is
+    enabled (426) and fails when it isn't (404).
 
 ### Known gap
 

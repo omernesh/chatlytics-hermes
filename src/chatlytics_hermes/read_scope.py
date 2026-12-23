@@ -806,7 +806,7 @@ def _scope_for(session_id: Any, task_id: Any) -> Optional[SummonScope]:
 #
 # DO NOT REMOVE. The host's admission ledger drops a redelivered message by (chat identity, message
 # id), and the identity includes source.thread_id, which here is random per dispatch. So a redelivery
-# (longpoll unacked, a restart before the ack) would run a second summon and post a second public
+# (envelope unacked, a restart before the ack) would run a second summon and post a second public
 # reply from the owner's number. A key derived from the message would not do: after a restart
 # SUMMON_TOKEN has rotated, the channel prompt differs, and the ledger raises admission_conflict,
 # which the host turns into a turn-error notice in that chat. So this is decided before the host: on
@@ -1004,7 +1004,7 @@ def _configured_name(env_name: str, default: str) -> Optional[str]:
     try:
         value = (_host_secret_strict(env_name) or "").strip()
     except Exception:  # noqa: BLE001 -- see below
-        # No profile bound: a multiplexed primary's poll task, where the host connected it with none. That is
+        # No profile bound: a multiplexed primary's inbound task, where the host connected it with none. That is
         # the launch profile, whose env file the host loaded into the process. Only a name, never the key: the
         # key's own read has no such fallback. DO NOT use the default here: the prompt would name a server that
         # the turn's hook, which does see the profile's name, then refuses.
@@ -1071,7 +1071,7 @@ def _mcp_component(name: str) -> str:
 def summon_read_prefix() -> Optional[str]:
     """How the tools a summon may read with are named; None with no such server. For the context line.
 
-    DO NOT check the key here. This runs at dispatch, on the poll task, and a multiplexed primary's poll task
+    DO NOT check the key here. This runs at dispatch, on the inbound task, and a multiplexed primary's inbound task
     has no profile bound (the host's ``_start_connect_pending``), so reading the key raises there. Every summon
     of that bot was told the archive can't be read while the hook, inside the turn's scope, allowed the read
     (chatlytics-hermes#38 review). The hook is the one place that sees the key the turn would use, so it alone

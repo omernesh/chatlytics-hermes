@@ -21,7 +21,7 @@
 #
 # Usage from the repo root:
 #   bash scripts/test.sh                       # docker if available, else host
-#   bash scripts/test.sh -k longpoll           # extra pytest args pass through
+#   bash scripts/test.sh -k stream             # extra pytest args pass through
 #   TEST_SH_NO_DOCKER=1 bash scripts/test.sh   # force host path
 
 set -euo pipefail
