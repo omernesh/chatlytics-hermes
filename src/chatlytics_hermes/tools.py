@@ -630,7 +630,7 @@ def _media_schema(title: str, description: str, extra_props: Optional[Dict[str, 
         "properties": {
             # HERMES-14 (v3.0 BREAKING): strict JID validation via _chat_id_field().
             "chatId": _chat_id_field(),
-            "file": {"type": "string", "description": "Media to send: an https:// URL or a local file path (preferred — URL vs path auto-detected). A local file can be at most 764 KB; a URL can be larger."},
+            "file": {"type": "string", "description": "Media to send: an https:// URL or a local file path (preferred — URL vs path auto-detected). If it is too large, the error says how large it may be."},
             "mediaUrl": {"type": "string", "format": "uri", "description": "https:// URL of the media (alias of file)."},
             "filePath": {"type": "string", "description": "Local file path (alias of file)."},
             "caption": {"type": "string"},

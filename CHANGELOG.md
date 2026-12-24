@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Added
+
+- **Local files over 764 KB can be sent** once the server takes uploads. The plugin uploads the file first and then sends
+  it. This covers files in a reply and the media tools. The server sets the limits. Nothing needs to be set here, and
+  until the server takes uploads everything stays as it is.
+
 ### Changed
 
 - **Files that the burst cap refuses wait in a queue (#41)** and are sent when there is room, while the chat goes on. In
