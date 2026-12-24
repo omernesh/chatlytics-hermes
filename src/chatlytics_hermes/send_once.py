@@ -89,7 +89,8 @@ async def post_send(
     ``request_id`` is only for a second try after ``upload_not_found``, where the server wants the same id.
     """
     request_id = request_id or uuid.uuid4().hex
-    in_progress_waits = _IN_PROGRESS_WAITS_UPLOAD if "upload_id" in (body.get("file") or {}) else _IN_PROGRESS_WAITS
+    uploaded = "upload_id" in (body.get("file") or {})
+    in_progress_waits = _IN_PROGRESS_WAITS_UPLOAD if uploaded else _IN_PROGRESS_WAITS
     headers = {"Idempotency-Key": request_id}
     if timeout is None:
         timeout = VIDEO_TIMEOUT if body.get("type") == "video" else SEND_TIMEOUT
@@ -113,6 +114,13 @@ async def post_send(
         code = payload.get("code") if isinstance(payload, dict) else None
         if code == "send_outcome_unknown":
             raise DeliveryUnknown("WhatsApp did not answer")
+        if uploaded and payload is not None and response.status_code >= 500 and repeats < len(_BACKOFF_S):
+            # The upload contract: after any 5xx, the same body and id again. ``lost`` makes the last one be looked up.
+            lost = lost or f"HTTP {response.status_code}"
+            logger.warning("HTTP %d for an uploaded file; asking again with the same request id", response.status_code)
+            await _sleep(_BACKOFF_S[repeats])
+            repeats += 1
+            continue
         wait = _wait_of(response) if response.status_code == 409 and code == "idempotency_in_progress" else None
         # A proxy in front of the server replaces the body of a 502, and with it "outcome unknown". And after a
         # lost answer, a rate limit or server error can come before the server has looked at the id.

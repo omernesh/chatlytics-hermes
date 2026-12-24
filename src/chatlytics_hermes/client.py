@@ -36,10 +36,20 @@ class BodyTooLarge(Exception):
     """An answer of :meth:`ChatlyticsClient.get_limited` was longer than allowed."""
 
 
-async def _chunks(path: Path) -> AsyncIterator[bytes]:
+class FileChanged(OSError):
+    """A file no longer had the size the upload had announced."""
+
+
+async def _chunks(path: Path, size: int) -> AsyncIterator[bytes]:
+    left = size
     with await asyncio.to_thread(open, path, "rb") as file:
         while chunk := await asyncio.to_thread(file.read, _UPLOAD_CHUNK_BYTES):
+            left -= len(chunk)
+            if left < 0:
+                break
             yield chunk
+    if left:
+        raise FileChanged("the file changed during the upload")
 
 
 class ChatlyticsClient:
@@ -184,7 +194,7 @@ class ChatlyticsClient:
 
         DO NOT send the file's own type here: the server refuses types that mean something else than raw bytes.
         """
-        content: Any = _chunks(source) if isinstance(source, Path) else bytes(source)
+        content: Any = _chunks(source, size) if isinstance(source, Path) else bytes(source)
         headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size)}
         async with self._http() as client:
             return await client.post(path, params=params, content=content, headers=headers, timeout=_UPLOAD_TIMEOUT)

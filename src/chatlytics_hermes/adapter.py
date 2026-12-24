@@ -432,6 +432,7 @@ INLINE_FILE_MAX_BYTES = 1024 * 1024 * 3 // 4 - 4096
 # That leaves about 5 KB for the caption and the rest, so a long caption can still go over. 1 KB is kept spare.
 _BODY_MAX_BYTES = 1024 * 1024 - 1024
 _UPLOAD_WAIT_MAX_S = 30.0
+_TOOL_TIMEOUT_S = 420.0  # hermes-agent's default for one tool call
 _FILE_NAME_MAX = 200  # the server's limit
 _BODY_TOO_LARGE = (
     "Too large: the file and its caption are too long together. Nothing was sent. "
@@ -546,6 +547,29 @@ def _json_answer(response: httpx.Response) -> Dict[str, Any]:
     except Exception:  # noqa: BLE001 -- a proxy's error page
         return {}
     return answer if isinstance(answer, dict) else {}
+
+
+def _tool_times() -> Tuple[float, float]:
+    """Seconds a tool call may take for a file: until the upload must be done, and in all.
+
+    hermes-agent gives a tool call up (420 s by default) while it runs on. The agent then sees a timeout, may send the
+    file again, and it arrives twice. So the plugin answers first. The server allows an upload 285 s.
+    """
+    limits: List[float] = []
+    try:
+        from agent import tool_executor
+
+        for name in ("_resolve_sequential_tool_timeout", "_resolve_concurrent_tool_timeout"):
+            limits.append(float(getattr(tool_executor, name)() or 0))
+    except Exception:  # noqa: BLE001 -- hermes-agent 0.14 has no such limit
+        pass
+    total = 0.85 * min([limit for limit in limits if limit > 0], default=_TOOL_TIMEOUT_S)
+    return total * 0.8, total
+
+
+async def _until(end: Optional[float], work: Any) -> Any:
+    """Await ``work``, but not beyond ``end`` (``time.monotonic()``): then ``asyncio.TimeoutError``."""
+    return await (work if end is None else asyncio.wait_for(work, max(end - time.monotonic(), 0.0)))
 
 
 def _busy_wait(response: httpx.Response) -> Optional[float]:
@@ -5508,8 +5532,12 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # egress on the account bound to this chat, and an upload is only for the
         # bot that made it.
         client = self._client_for_turn(chat_id, summon_key)
+        # Only a tool call has a time limit. A file in a reply gets all the time it needs.
+        started, times = time.monotonic(), (None, None) if wait_for_cap else _tool_times()
+        upload_end, end = (None if t is None else started + t for t in times)
         if too_large or ("data" in file_field and _json_size(body) > _BODY_MAX_BYTES):
-            uploaded = await self._upload_file(client, send_type, resource, filename, content_type, too_large)
+            uploaded = await self._upload_file(
+                client, send_type, resource, filename, content_type, too_large, upload_end)
             if isinstance(uploaded, SendResult):
                 return uploaded
             body["file"] = uploaded
@@ -5529,14 +5557,15 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             _MEDIA_VIDEO_TIMEOUT if send_type == "video" else _MEDIA_DEFAULT_TIMEOUT
         )
         try:
-            response = await post_send(client, body, timeout=media_timeout, request_id=request_id)
+            response = await _until(end, post_send(client, body, timeout=media_timeout, request_id=request_id))
             if response.status_code == 410 and _json_answer(response).get("code") == "upload_not_found":
                 # A server update can remove an upload early. Nothing was sent. DO NOT use a new request id here.
-                uploaded = await self._upload_file(client, send_type, resource, filename, content_type, too_large)
+                uploaded = await self._upload_file(
+                    client, send_type, resource, filename, content_type, too_large, upload_end)
                 if isinstance(uploaded, SendResult):
                     return uploaded
                 body["file"] = uploaded
-                response = await post_send(client, body, timeout=media_timeout, request_id=request_id)
+                response = await _until(end, post_send(client, body, timeout=media_timeout, request_id=request_id))
             # Issue #41: the host sends a refused text again after the burst cap's window, but not a file.
             # A refused send never left the server, so this can't send the file twice.
             wait = _burst_cap_wait(response.status_code, response.text) if wait_for_cap else None
@@ -5548,6 +5577,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                         success=False, error=_ROUTE_CLOSED_ERROR, raw_response={"code": _ROUTE_EXPIRED}
                     )
                 response = await post_send(client, body, timeout=media_timeout)
+        except asyncio.TimeoutError:
+            return _transport_failure(DeliveryUnknown("still being sent"))
         except httpx.RequestError as exc:
             return _transport_failure(exc)
 
@@ -5566,16 +5597,17 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
     async def _upload_file(
         self, client: Any, send_type: str, resource: _Resource, filename: Optional[str], content_type: Optional[str],
-        too_large: Optional[FileTooLarge],
+        too_large: Optional[FileTooLarge], end: Optional[float] = None,
     ) -> Union[Dict[str, str], "SendResult"]:
         """Upload a file that doesn't fit in the send request: its ``file`` field, or why it can't be sent.
 
-        ``too_large`` is ``None`` when only the caption makes the request too long.
+        ``end`` is when it must be done, by ``time.monotonic()``. ``too_large`` is ``None`` when only the caption makes
+        the request too long.
         """
         try:
             # Asked each time: larger files are rare, and a server update needs no restart here.
-            me = await client.get("/api/v1/bot/me")
-            if me.status_code >= 500:
+            me = await _until(end, self._ask_limits(client))
+            if me.status_code == 429 or me.status_code >= 500:
                 return self._make_send_result(me)
             limit = _upload_limit(me, send_type)
             if limit is None:
@@ -5592,11 +5624,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 return SendResult(success=False, error=str(over), raw_response=over.answer)
             mimetype = content_type or _guess_content_type(name)
 
-            response = await self._try_upload(client, source, size, send_type)
+            response = await _until(end, self._try_upload(client, source, size, send_type))
+        except asyncio.TimeoutError:  # DO NOT move this below OSError, which it is a kind of since Python 3.11
+            return SendResult(success=False, error="The upload took too long. Nothing was sent.")
         except httpx.RequestError as exc:
             return _transport_failure(exc)
         except OSError as exc:
-            return SendResult(success=False, error=f"File read error: {exc}")
+            return SendResult(success=False, error=f"File read error: {exc}. Nothing was sent.")
         answer = _json_answer(response)
         upload_id = answer.get("upload_id")
         if response.status_code not in (200, 201) or not isinstance(upload_id, str) or not upload_id:
@@ -5609,6 +5643,16 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         logger.info("uploaded a file of %s", _shown_size(size))
         stem, ending = os.path.splitext(name)
         return {"upload_id": upload_id, "mimetype": mimetype, "filename": stem[:_FILE_NAME_MAX - len(ending)] + ending}
+
+    async def _ask_limits(self, client: Any) -> httpx.Response:
+        """``GET /api/v1/bot/me``. A busy server or one in trouble says nothing about uploads, so it is asked again."""
+        for tries_left in (2, 1, 0):
+            me = await client.get("/api/v1/bot/me")
+            wait = _busy_wait(me) if me.status_code == 429 or me.status_code >= 500 else None
+            if wait is None or not tries_left:
+                break
+            await asyncio.sleep(wait)
+        return me
 
     async def _try_upload(self, client: Any, source: Any, size: int, send_type: str) -> httpx.Response:
         """One upload, again when the server is busy or the answer got lost.
