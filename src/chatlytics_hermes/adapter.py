@@ -86,6 +86,7 @@ from . import inbound as _inbound_module
 from .inbound import (
     ChatOrder,
     delivery_key,
+    envelope_to_body,
     forget_delivery,
     is_duplicate_delivery,
     make_deduplicator,
@@ -670,42 +671,6 @@ def _merge_media_and_text(media_event: Any, text_event: Any) -> Any:
         for k, v in changes.items():
             setattr(text_event, k, v)
         return text_event
-
-
-def _envelope_to_body(
-    env: Dict[str, Any], *, text: Optional[str] = None
-) -> Dict[str, Any]:
-    """Translate one InboundEnvelope into a webhook-shaped body.
-
-    v4.5.1 (review-d3 X20): single implementation shared by
-    ``_dispatch_envelope`` (message dispatch) and ``_control_event``
-    (control-envelope SessionSource derivation) — previously two hand-kept
-    copies with a "keep in sync!" comment. The shape feeds
-    :func:`inbound.normalize_payload`, so the SessionSource (and therefore
-    the hermes session key) is identical on both paths by construction.
-
-    ``text`` overrides the envelope's text (control events pass a cosmetic
-    "/new" / "/stop" label; message dispatch uses the envelope's own text).
-    """
-    return {
-        "chatId": env["entity_jid"],          # required by normalize_payload
-        # Prefer the server's agent-facing copy (`agent_text`) — it carries the
-        # data-framing directive + the media fold (`[media] mime=.. url=<bot
-        # media proxy>` for file messages). `text` is the raw ROUTING body
-        # (may be empty for captionless media); the server intends agent_text
-        # as "the copy the agent receives" (v4.2 INJ-08 / CR-01).
-        "text": (env.get("agent_text") or env.get("text", "")) if text is None else text,
-        "senderId": env.get("sender_jid"),
-        # #5 review: no bare "dm" default here — normalize_payload's
-        # derive_chat_type decides from the chat JID first (a @g.us chat is a
-        # group whatever chat_type says), then this declared value.
-        "chatType": (
-            "channel"
-            if env.get("chat_type") == "newsletter"
-            else env.get("chat_type")
-        ),
-        "session": env.get("session_id"),
-    }
 
 
 # This guard does not only trip when hermes-agent is absent. The trip can be
@@ -2570,7 +2535,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # exactly what /retry exists to re-run.
         self._remember_last_message(env)
 
-        body = _envelope_to_body(env)
+        body = envelope_to_body(env)
         # Thread the WAHA session BEFORE dispatch so the reply path resolves
         # it. InboundEnvelope always carries session_id.
         # chatlytics#956: a summon names its own session (_build_send_body), so it must not change
@@ -2918,7 +2883,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
     def _control_event(self, env: Dict[str, Any], text: str) -> Any:
         """Build a MessageEvent (for its SessionSource) from a control envelope.
 
-        Shares :func:`_envelope_to_body` with :meth:`_dispatch_envelope`
+        Shares :func:`envelope_to_body` with :meth:`_dispatch_envelope`
         (v4.5.1 review-d3 X20 dedup — previously two hand-kept copies) so
         the SessionSource — and therefore the session key — derived for a
         control envelope is IDENTICAL to the one the chat's normal messages
@@ -2926,7 +2891,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         agent; it only feeds harness APIs that take an event/source).
         """
         return normalize_payload(
-            _envelope_to_body(env, text=text), self.platform, build_source=self.build_source
+            envelope_to_body(env, text=text), self.platform, build_source=self.build_source
         )
 
     def _control_session_key(self, source: Any) -> str:

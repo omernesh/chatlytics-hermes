@@ -57,9 +57,9 @@ With `gateway.multiplex_profiles: true` every profile has its own settings: its 
 | `CHATLYTICS_STATUS_BUBBLE_AFTER_S` | no | Seconds an agent turn must run before the "working…" bubble fires (default `8`). Values `<= 0` disable the bubble. |
 | `CHATLYTICS_STATUS_BUBBLE_TEXT` | no | Text of the progress bubble (default `⏳ working…`). |
 | `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` | no | OS-pathsep-separated absolute paths that media tools may read from disk. **Default-deny when unset.** See below. |
-| `CHATLYTICS_INJECT_SENDER_IDS` | no | When truthy (`1`/`true`/`yes`/`on`), prefixes every inbound message's text with the sender's platform id — `[15550001111@c.us] hello` — so agent sessions can identify WHO is speaking (display names are absent/spoofable on WhatsApp; the envelope `sender_jid` is the platform truth). Per-profile opt-in; `extra.inject_sender_ids` equivalent. |
-| `CHATLYTICS_INJECT_MEDIA_MARKERS` | no | When truthy, appends `[media: document \| id: <message_id>]` to inbound messages that carry media (`has_media` on the envelope), so agent sessions know a file arrived even though the envelope carries no media URL. Per-profile opt-in; `extra.inject_media_markers` equivalent. |
-| `CHATLYTICS_MEDIA_COALESCE_MS` | no | Default `1500`. A media message is held this many milliseconds. If the same sender then sends text in the same chat, the two reach the agent as **one** turn, so the agent answers once. Media with no follow-up goes alone when the time is up. `0` turns this off; the maximum is `10000`. `extra.media_coalesce_ms` equivalent. |
+| `CHATLYTICS_INJECT_SENDER_IDS` | no | When truthy (`1`/`true`/`yes`/`on`), prefixes every inbound message's text with the sender's platform id — `[15550001111@c.us] hello` — so agent sessions can identify WHO is speaking (display names are absent/spoofable on WhatsApp; the envelope `sender_jid` is the platform truth). Pull mode only. Per-profile opt-in; `extra.inject_sender_ids` equivalent. |
+| `CHATLYTICS_INJECT_MEDIA_MARKERS` | no | When truthy, appends `[media: document \| id: <message_id>]` to inbound messages that carry media (`has_media` on the envelope), so agent sessions know a file arrived even though the envelope carries no media URL. Pull mode only. Per-profile opt-in; `extra.inject_media_markers` equivalent. |
+| `CHATLYTICS_MEDIA_COALESCE_MS` | no | Default `1500`. A media message is held this many milliseconds. If the same sender then sends text in the same chat, the two reach the agent as **one** turn, so the agent answers once. Media with no follow-up goes alone when the time is up. `0` turns this off; the maximum is `10000`. Pull mode only. `extra.media_coalesce_ms` equivalent. |
 | `CHATLYTICS_OWNER_TAGGING` | no | Owner tagging (default **on** whenever `allow_admin_from` or `group_allow_admin_from` is configured). `0`/`false`/`no`/`off` disables; `extra.owner_tagging` equivalent. See [Owner tagging](#owner-tagging). |
 | `CHATLYTICS_LEXTROVE_LIMITED_SERVER` | no | The MCP server a summon reads through (default `lextrove_limited`). See [Two keys](summoned-turns.md#two-keys). A name that can't be one refuses a summon's reads rather than falling back. |
 | `CHATLYTICS_LEXTROVE_LIMITED_KEY_NAME` | no | The NAME of the variable holding that server's session-limited key, not the key (default `LEXTROVE_LIMITED_API_KEY`). The same on a bad name. |
@@ -103,7 +103,20 @@ outbound — no threads) that chatlytics POSTs inbound messages to. Configure
 the bot/session's webhook URL on the chatlytics side to point at
 `http://<gateway-host>:<CHATLYTICS_WEBHOOK_PORT><CHATLYTICS_WEBHOOK_PATH>`.
 Optionally set `CHATLYTICS_WEBHOOK_SECRET` to enable HMAC verification.
-Requires the gateway host to be reachable from chatlytics. In legacy
+Requires the gateway host to be reachable from chatlytics.
+
+The server posts one of two bodies there, and the plugin reads both:
+
+- The bot's own `webhook_url`: the bot stream's envelope. It has the session, edits, the channel prompt and
+  summons. An unsigned webhook's channel prompt is ignored, and its summons are refused.
+- A webhook subscription with the `hermes` transform: the message, chat and sender only. Edits are not sent.
+
+Use one of them per bot, not both, or a message can arrive as two turns. A webhook rule must not point here:
+its deliveries are refused. `/new`, `/stop`, `/retry` and question answers need pull mode. So do
+`CHATLYTICS_INJECT_SENDER_IDS`, `CHATLYTICS_INJECT_MEDIA_MARKERS` and `CHATLYTICS_MEDIA_COALESCE_MS`, which
+have no effect here.
+
+In legacy
 operator-key mode (`CHATLYTICS_API_KEY`), set `CHATLYTICS_SESSION` (or
 `extra.session`) so the adapter can resolve the WAHA session for outbound
 replies. When using bot-token auth (`CHATLYTICS_BOT_TOKEN`), the session
