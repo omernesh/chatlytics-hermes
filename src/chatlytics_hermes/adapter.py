@@ -109,7 +109,7 @@ from .stream import (
     reconnect_delay,
     run_stream_once,
 )
-from . import doctor, memory_strip, pictures, read_scope, unacked
+from . import doctor, loaded, memory_strip, pictures, read_scope, unacked
 from .lane import Lane
 from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_bubble, post_send
 from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
@@ -4242,6 +4242,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # tools.py per-tool guard + the send() guard below). When a token IS
         # present this branch is skipped and the existing connect() path runs
         # byte-for-byte unchanged.
+        # Only a gateway connects. "plugin registered" comes from every hermes command too, into the same log.
+        logger.info("chatlytics: this gateway runs the plugin %s", loaded.describe())
+        loaded.write_down()  # for the doctor
         # chatlytics#952 (#47 fix pass 3): an operator prompt line that imitates the prompt's tail locks every
         # non-owner turn down. Say so once per adapter, at boot, naming the line. Never raises.
         if not getattr(self, "_operator_prompts_checked", False):
@@ -6545,7 +6548,7 @@ def register(ctx: Any) -> None:
         raise
 
     logger.info(
-        "chatlytics plugin registered (chatlytics-hermes v%s): platform + "
+        "chatlytics plugin registered (chatlytics-hermes %s): platform + "
         "tool surface loaded",
-        _PLUGIN_VERSION,
+        loaded.describe(),
     )

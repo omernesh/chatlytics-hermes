@@ -8,9 +8,15 @@
 - **A message that comes just before a restart is no longer lost.** The plugin holds a text for 0.8 seconds, in case a
   second one follows, and a message with a file until the file is there. It was acknowledged before hermes-agent had it,
   so after a stop in that moment nobody answered it. It is now acknowledged once hermes-agent has it. Otherwise the
-  server sends it again after the start. If a message behind it was already answered, it isn't
-  answered again.
+  server sends it again after the start. If a message behind it was already answered, it isn't answered again.
 - **An approval or `/stop` that was cut off by a lost connection now runs again** when the server sends it again.
+
+### Added
+
+- **The doctor tells you when the gateway still runs old code.** hermes-agent can run a built copy of the plugin, which
+  a `git pull` doesn't change, and a gateway keeps the loaded code until its process restarts. The doctor now warns when
+  that code differs from the plugin folder, and says how to fix it. The log names the loaded code by a short checksum, and
+  its folder: "this gateway runs the plugin …".
 
 ## [5.8.0] - 2026-12-26
 

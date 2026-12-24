@@ -30,7 +30,30 @@ Six checks, `PASS`/`FAIL` per line, exits non-zero on any failure:
 | `stream` | the bot stream is enabled on the server: a probe of `/api/v1/bot/stream` answers 426. A 404 fails, because the bot cannot receive |
 
 A `WARN` line isn't a failure: `inbound` means the bot probably gets no messages (webhook mode without a
-webhook address), `owner` means `allow_admin_from` isn't set.
+webhook address), `owner` means `allow_admin_from` isn't set, and
+`code` means the gateway runs other code than the plugin folder has.
+
+### Did my update arrive?
+
+The version doesn't prove it. hermes-agent can run a built copy of the plugin, under
+`~/.hermes/installs/…/plugin-sources/`, which a `git pull` in the plugin folder doesn't change. And a running gateway keeps
+the code it loaded until its process restarts, also after a plugin reload. The doctor compares the two:
+
+```
+PASS — code: the running gateway has the code of the plugin folder: 1a2b3c4d5e6f (v5.9.0) from /…/chatlytics_hermes
+```
+
+On `WARN — code`, do what the line says. The gateway log names the loaded code too, when the bot connects:
+
+```
+chatlytics: this gateway runs the plugin v5.9.0, code 1a2b3c4d5e6f from /…/chatlytics_hermes
+```
+
+Go by this line, not by `chatlytics plugin registered`: each `hermes` command loads the plugin and writes that one, with
+its own code, into the same log.
+
+The checksum covers the plugin's `.py` files, so the same commit has the same one on every machine. A gateway that runs
+5.8.0 or older doesn't write it down. The doctor says so.
 
 Second move: grep the gateway log for the stable load-failure prefix —
 every partial load failure emits exactly one line:
