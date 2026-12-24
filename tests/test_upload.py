@@ -375,13 +375,14 @@ async def test_a_file_that_changes_during_the_upload_fails_cleanly(
     assert (await adapter.send_document(CHAT_ID, resource=file)).success  # the connection is still usable
 
 
-@pytest.mark.parametrize("before", ["in progress", "error", "no answer"])
+@pytest.mark.parametrize("before", ["in progress", "error", "error page", "no answer"])
 async def test_an_upload_that_is_gone_after_a_first_try_may_have_been_sent(
     adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_waits: None, before: str
 ) -> None:
     gone = web.json_response({"error": "upload_not_found", "code": "upload_not_found"}, status=410)
     first = {"in progress": web.json_response({"code": "idempotency_in_progress"}, status=409),
-             "error": web.json_response({"error": "internal"}, status=500), "no answer": web.json_response({})}[before]
+             "error": web.json_response({"error": "internal"}, status=500), "no answer": web.json_response({}),
+             "error page": web.Response(text="<h1>Internal Server Error</h1>", status=500)}[before]
     server.refusals = [first, gone]
     if before == "no answer":
         real, lost = adapter._client.post, [1]

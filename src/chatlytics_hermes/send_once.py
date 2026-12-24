@@ -142,7 +142,9 @@ async def post_send(
             elif status != "not_found":
                 # No word on what became of it. DO NOT return this while ``lost`` is set: the host would send
                 # the message again under a new id.
-                if payload is None and response.status_code in _LOST_BEHIND_PROXY:
+                # For an uploaded file, ``upload_not_found`` can come next, and only ``lost`` says that it isn't new then.
+                if payload is None and (response.status_code in _LOST_BEHIND_PROXY
+                                        or uploaded and response.status_code >= 500 and response.status_code != 503):
                     lost = lost or f"HTTP {response.status_code}"
                 if silent < len(_NO_WORD_BACKOFF_S) and (lost or response.status_code >= 500):
                     logger.warning("HTTP %d says nothing about a send; asking again with the same request id",
