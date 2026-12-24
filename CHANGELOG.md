@@ -75,9 +75,9 @@
   refusals fail at once, as before.
 - **Connection errors name the cloud address only (#9).** The log and the doctor told cloud gateways to try an
   address on a private network. The commands in the docs no longer use it either.
-- **A summoned agent can count a chat's messages (#35).** `get_volume_analytics` and `get_content_analytics` now work on
-  a summon and on limited chat turns, for that chat and session only: how many messages, when, and of what kind. The
-  other analytics tools stay refused; `docs/summoned-turns.md` says why.
+- **The agent can count a chat's messages in a limited chat (#35).** `get_volume_analytics` and `get_content_analytics`
+  now work on limited chat turns, for that chat and session only: how many messages, when, and of what kind. Not on a
+  summon, whose limited key gets no analytics from Lextrove. `docs/summoned-turns.md` says why the others stay refused.
 - **A bot whose stream stays down now says so (#41).** After the first WARNING a lasting outage was
   logged only at DEBUG. After 5 minutes without a stream the log now has an ERROR with the last failure,
   repeated every hour, and a WARNING when the bot receives again. `chatlytics_health` reports `down_s`,

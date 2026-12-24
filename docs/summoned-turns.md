@@ -98,11 +98,11 @@ only when the owner's message asks for them. It is an instruction, not a block: 
 | `resolve_entity` | Refused: returns `recent_messages` for whoever matches, on any account. |
 | `list_sessions` | Refused: the session is in the context line, and this lists every other account. |
 | `list_groups`, `list_newsletters`, `get_newsletter`, `get_contact`, `get_avatar`, `get_presence`, `get_entity_profile`, `list_entity_digests`, `list_calls`, `list_unavailable_polls` | Refused: no argument limits them to this chat and account. |
-| `get_volume_analytics` | `endpoint` = `counts`, `counts-daily`, `counts-weekly`, `counts-monthly`, `hourly`, `dow` or `heatmap`; `chat_id` = a form of this chat; `session`; `period` and `tz` if wanted. `dm-group-ratio` is refused: for a DM stored under its other id it can answer 0. |
+| `get_volume_analytics` | Refused on a summon: Lextrove gives a limited key no analytics (403). On [a limited chat turn](#the-chat-read-scope): `endpoint` = `counts`, `counts-daily`, `counts-weekly`, `counts-monthly`, `hourly`, `dow` or `heatmap`; `chat_id` = a form of this chat; `session`; `period` and `tz` if wanted. `dm-group-ratio` is refused: for a DM stored under its other id it can answer 0. |
 | `get_content_analytics` | The same, with `endpoint` = `distribution`, `over-time`, `trends` or `media-volume`. |
 | `get_analytics` | Refused: its totals cover the whole account and take no chat. |
-| `get_composite_analytics` | Refused: `dashboard` covers the whole account. `chat-report` lists people and hasn't been measured. |
-| `get_sender_analytics` | Refused: it lists people, with their ids and names. Not measured. |
+| `get_composite_analytics` | Refused: `dashboard` covers the whole account. `chat-report` names people (below), and its messages per day also depend on what another account saw in this chat. |
+| `get_sender_analytics` | Refused: `rankings` names people (below). `sender-counts` adds little to `counts`, which already has the number of people writing. The rest haven't been measured. |
 | `get_complex_analytics`, `get_domain_analytics` | Refused: some endpoints take other chats or a person instead of this chat, or no chat at all. The rest haven't been measured. |
 | Any other tool of a server with `lextrove` in its name | Refused. A server without that word isn't known to be Lextrove: see [How the main server is recognised](#two-keys). |
 
@@ -111,6 +111,10 @@ of its ids and for a group, with a time window and without. Then other chats got
 person in another group and the same chats on another session. All 66 answers stayed the same. Without the chat, or
 without the session, the same messages changed every answer. The results are counts and name no chat, so here the
 arguments are the only check.
+
+**Why reports that name people stay refused.** In the same kind of test, `rankings` and `chat-report` called a group
+member by the name saved in the account's address book, not the one the group shows. With none saved there, they used the
+name that another account had saved. That could show the group how the owner calls someone.
 
 An argument not listed for a tool is refused too: a filter this table doesn't know could widen the
 read. To allow more, measure what the tool returns for that call first.

@@ -1264,8 +1264,14 @@ def _refused(reason: str) -> Callable:
     return lambda _args, _scope: reason
 
 
+_ANALYTICS_LIMITED_KEY = "analytics_not_on_limited_key"
+
+
 def _analytics_read(endpoints: Iterable[str]) -> Callable:
-    """Counts of this chat. DO NOT add an endpoint without measuring it, as chatlytics-hermes#35 did for these.
+    """Counts of this chat, on a limited chat turn. Lextrove answers 403 on every analytics route to a key
+    limited to a session, the only key a summon may use, so a summon is told so here.
+
+    DO NOT add an endpoint without measuring it, as chatlytics-hermes#35 did for these.
 
     Their results name no chat, so the result check can't catch a wrong one: the chat and the session here are
     the whole limit. Each answer stayed the same, byte for byte, when other chats, the same person in another
@@ -1278,7 +1284,7 @@ def _analytics_read(endpoints: Iterable[str]) -> Callable:
         endpoint = args.get("endpoint")
         if not isinstance(endpoint, str) or endpoint not in names:
             return "analytics_not_scoped"
-        return chat_rule(args, scope)
+        return _ANALYTICS_LIMITED_KEY if scope.kind == KIND_SUMMON else chat_rule(args, scope)
 
     return rule
 
@@ -1796,6 +1802,11 @@ def _refusal_text(reason: str, scope: SummonScope) -> str:
             f"Refused ({reason}): on this turn this tool could send or act from the wrong account. Nothing was "
             "done. Use chatlytics_send to send a message, and chatlytics_react to react. If they can't do what "
             "was asked, say so. Do not try another tool."
+        )
+    if reason == _ANALYTICS_LIMITED_KEY:
+        return (
+            f"Refused ({reason}): message counts aren't available on this turn. Nothing was read. "
+            f"{_how_to_read(scope)} If that does not answer the request, say that you cannot get the counts here."
         )
     return (
         f"Refused ({reason}): on this turn you cannot read outside this chat and this account. "
