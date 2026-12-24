@@ -59,6 +59,8 @@
   `retry_after`. The host used to resend it at once, and the same cap refused that too. The reply now
   waits for the cap's window (at most 60 seconds) and is sent then. Hourly, daily and quiet-hours
   refusals fail at once, as before.
+- **Connection errors name the cloud address only (#9).** The log and the doctor told cloud gateways to try an
+  address on a private network. The commands in the docs no longer use it either.
 - **A bot whose stream stays down now says so (#41).** After the first WARNING a lasting outage was
   logged only at DEBUG. After 5 minutes without a stream the log now has an ERROR with the last failure,
   repeated every hour, and a WARNING when the bot receives again. `chatlytics_health` reports `down_s`,
