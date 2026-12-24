@@ -21,7 +21,6 @@ from tests.test_stream import FakeServer, _adapter, server  # noqa: F401
 def gateway(home: Path, monkeypatch: pytest.MonkeyPatch) -> List[Any]:  # noqa: F811
     """What hermes-agent says is the gateway's process, and a plugin folder with the code that runs here."""
     pid: List[Any] = [os.getpid()]
-    monkeypatch.setattr(loaded, "_path", lambda: home / loaded._FILE)
     monkeypatch.setattr(loaded, "_gateway_pid", lambda: pid[0])
     shutil.copytree(loaded.FOLDER, _folder(home), ignore=shutil.ignore_patterns("__pycache__"))
     return pid
@@ -75,8 +74,29 @@ def test_a_pull_without_a_restart(home: Path, gateway: List[Any], monkeypatch: p
 def test_a_gateway_with_an_older_version_says_nothing(home: Path, gateway: List[Any], wrote: bool) -> None:  # noqa: F811
     if wrote:
         loaded.write_down()  # an earlier process did
-    gateway[0] = 999_999_999
+    gateway[0] = 999_999
     assert _line(home).startswith("WARN — code: ") and "didn't say which code it runs" in _line(home)
+
+
+def test_two_gateways_that_share_a_home(home: Path, gateway: List[Any], monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    loaded.write_down()
+    with monkeypatch.context() as other:  # with other code, in another container
+        other.setattr(loaded.socket, "gethostname", lambda: "b.example")
+        other.setattr(loaded, "CHECKSUM", "0" * 12)
+        loaded.write_down()
+        assert _line(home).startswith("WARN — code: the running gateway has code 000000000000")
+    assert _line(home).startswith("PASS — code: the running gateway")
+
+
+def test_the_files_of_processes_that_are_gone_go_too(home: Path, gateway: List[Any], monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    monkeypatch.setattr(loaded, "_pid_exists", lambda pid: pid != 11)
+    gone, alive = home / loaded._name(11), home / loaded._name(12)
+    elsewhere, old = home / "chatlytics-running-c-11.json", home / "chatlytics-running-d-11.json"
+    for file in (gone, alive, elsewhere, old):
+        file.write_text("{}")
+    os.utime(old, (1, 1))
+    loaded.write_down()
+    assert [f.exists() for f in (gone, alive, elsewhere, old)] == [False, True, True, False]
 
 
 def test_no_gateway_runs(home: Path, gateway: List[Any]) -> None:  # noqa: F811
@@ -92,7 +112,7 @@ def test_without_the_files_there_is_nothing_to_say(home: Path) -> None:  # noqa:
 
 @pytest.mark.parametrize("content", ["", "[]", "{}", "[" * 100_000])
 def test_a_broken_file(home: Path, gateway: List[Any], content: str) -> None:  # noqa: F811
-    loaded._path().write_text(content, "utf-8")
+    (home / loaded._name(os.getpid())).write_text(content, "utf-8")
     assert _line(home).startswith("WARN — code: ")
 
 
@@ -117,7 +137,7 @@ async def test_the_gateway_writes_it_down_at_connect(
         await a.connect()
     assert f"this gateway runs the plugin {loaded.describe()}" in caplog.text
     await a.disconnect()
-    stored = json.loads((home / loaded._FILE).read_text("utf-8"))
+    stored = json.loads((home / loaded._name(os.getpid())).read_text("utf-8"))
     assert (stored["code"], stored["pid"], stored["folder"]) == (loaded.CHECKSUM, os.getpid(), str(loaded.FOLDER))
 
 

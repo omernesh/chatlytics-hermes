@@ -13,17 +13,19 @@ import json
 import logging
 import os
 import re
-import tempfile
+import socket
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from . import small_files
 from ._version import __version__
 
 logger = logging.getLogger("chatlytics_hermes.loaded")
 
-_FILE = "chatlytics-running.json"
+_PREFIX = "chatlytics-running-"
+_KEEP_S = 30 * 24 * 3600.0
 
 
 def checksum(folder: Path) -> Optional[str]:
@@ -51,33 +53,56 @@ def describe() -> str:
     return f"v{__version__}, code {CHECKSUM or 'unknown'} from {FOLDER}"
 
 
-def _path() -> Path:
+def _home() -> Path:
     from hermes_constants import get_hermes_home
 
-    return Path(get_hermes_home()) / _FILE
+    return Path(get_hermes_home())
+
+
+def _name(pid: Any) -> str:
+    """One file for each process: two gateways can share a home, also from two containers."""
+    host = re.sub(r"[^A-Za-z0-9-]", "_", socket.gethostname())[:40] or "host"
+    return f"{_PREFIX}{host}-{pid}.json"
+
+
+def _pid_exists(pid: int) -> bool:
+    try:
+        from gateway.status import _pid_exists as exists
+
+        return bool(exists(pid))
+    except Exception:  # noqa: BLE001 -- keep the file when in doubt
+        return True
+
+
+def _tidy(home: Path) -> None:
+    """Delete the files of processes that are gone, and those of another machine or container after a month."""
+    here = _name("")[: -len(".json")]
+    for file in home.glob(f"{_PREFIX}*.json"):
+        with contextlib.suppress(OSError):
+            pid = file.name[len(here): -len(".json")] if file.name.startswith(here) else ""
+            gone = not _pid_exists(int(pid)) if pid.isdigit() else time.time() - file.stat().st_mtime > _KEEP_S
+            if gone:
+                file.unlink()
 
 
 def write_down() -> None:
     """The gateway's side, at connect. Never raises."""
-    tmp = None
     try:
-        path = _path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f"{_FILE}.")
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump({"version": __version__, "code": CHECKSUM, "folder": str(FOLDER), "pid": os.getpid(),
-                       "at": int(time.time())}, handle)
-        os.replace(tmp, path)
+        path = _home() / _name(os.getpid())
+        small_files.sweep(path)
+        small_files.write_json(path, {"version": __version__, "code": CHECKSUM, "folder": str(FOLDER),
+                                      "pid": os.getpid(), "at": time.time()})
+        _tidy(path.parent)
     except Exception as exc:  # noqa: BLE001 -- only the doctor needs it
         logger.debug("could not write down the loaded code: %s", exc)
-        if tmp is not None:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
 
 
-def _written_down() -> Dict[str, Any]:
+def _written_down(pid: Optional[int]) -> Dict[str, Any]:
+    """What the gateway ``pid`` wrote, or the last one that connected."""
     try:
-        stored = json.loads(_path().read_text(encoding="utf-8"))
+        files = [_home() / _name(pid)] if pid is not None else sorted(
+            _home().glob(f"{_PREFIX}*.json"), key=lambda p: p.stat().st_mtime)
+        stored = json.loads(files[-1].read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001 -- no file, a broken one, or no host
         return {}
     return stored if isinstance(stored, dict) else {}
@@ -107,7 +132,8 @@ def compare(plugin_dir: Path) -> Optional[Finding]:
     with contextlib.suppress(OSError):
         match = re.search(r'__version__ = "([^"]+)"', (folder / "_version.py").read_text(encoding="utf-8"))
         code = f"{code} (v{match[1]})" if match else code
-    ran, pid = _written_down(), _gateway_pid()
+    pid = _gateway_pid()
+    ran = _written_down(pid)
     if pid is not None and ran.get("pid") != pid:
         return Finding(False, (
             f"the plugin folder has code {code}, but the running gateway didn't say which code it runs. It loaded an "
