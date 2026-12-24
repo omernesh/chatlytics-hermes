@@ -27,6 +27,8 @@ class Server:
     def __init__(self) -> None:
         self.max_bytes: Optional[Dict[str, Any]] = {"file": 5 * MB, "image": 3 * MB, "video": 9 * MB, "voice": 2 * MB}
         self.me_status = 200
+        self.me_answers: List[web.Response] = []
+        self.slow = 0.0  # seconds before /send answers
         self.uploads: List[Dict[str, Any]] = []
         self.sent: List[Dict[str, Any]] = []
         self.upload_answers: List[web.Response] = []
@@ -35,6 +37,8 @@ class Server:
         self.base_url = ""
 
     async def me(self, request: web.Request) -> web.Response:
+        if self.me_answers:
+            return self.me_answers.pop(0)
         limits = {"version": 1, **({"upload": {"expires_in_seconds": 3600, "max_bytes": self.max_bytes}} if self.max_bytes else {})}
         return web.json_response({"limits": limits}, status=self.me_status)
 
@@ -53,6 +57,7 @@ class Server:
     async def send(self, request: web.Request) -> web.Response:
         self.sent.append({**await request.json(), "token": request.headers["Authorization"]})
         self.keys.append(request.headers["Idempotency-Key"])
+        await asyncio.sleep(self.slow)
         if self.refusals:
             refusal = self.refusals.pop(0)
             return web.json_response({"error": refusal}, status=403) if isinstance(refusal, str) else refusal
@@ -138,12 +143,6 @@ async def test_without_uploads_everything_stays(
     server.max_bytes, server.me_status = max_bytes, status
     result = await adapter.send_document(CHAT_ID, resource=_file(tmp_path, "a.pdf", MB))
     assert "at most 764 KB" in result.error and server.uploads == server.sent == []
-
-
-async def test_a_server_in_trouble_is_not_read_as_no_uploads(adapter: ChatlyticsAdapter, server: Server, tmp_path: Path) -> None:
-    server.me_status = 503
-    result = await adapter.send_document(CHAT_ID, resource=_file(tmp_path, "a.pdf", MB))
-    assert not result.success and "764" not in result.error and server.uploads == []
 
 
 @pytest.mark.parametrize("answer", [
@@ -333,3 +332,95 @@ async def test_a_folder_that_is_not_allowed_is_not_uploaded(
     limited._client = adapter._client
     assert "Permission denied" in (await limited.send_document(CHAT_ID, resource=file)).error
     assert server.uploads == server.sent == []
+
+
+@pytest.mark.parametrize("status", [429, 503])
+async def test_a_server_in_trouble_is_not_read_as_no_uploads(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, quick: List[float], status: int
+) -> None:
+    file = _file(tmp_path, "a.pdf", MB)
+    server.me_answers = [web.json_response({"error": "Too many requests", "retryAfterMs": 2000}, status=status)]
+    assert (await adapter.send_document(CHAT_ID, resource=file)).success and quick == [2]
+    server.me_status = status
+    result = await adapter.send_document(CHAT_ID, resource=file)
+    assert not result.success and "764" not in result.error and len(server.uploads) == 1
+
+
+@pytest.fixture
+def no_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def sleep(_seconds: float) -> None:
+        pass
+
+    monkeypatch.setattr(send_once, "_sleep", sleep)
+
+
+async def test_a_server_error_repeats_the_same_send(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, no_waits: None
+) -> None:
+    file = _file(tmp_path, "a.pdf", MB)
+
+    def broken() -> web.Response:
+        return web.json_response({"error": "internal"}, status=500)
+
+    server.refusals = [broken(), broken()]
+    assert (await adapter.send_document(CHAT_ID, resource=file)).success
+    assert len(server.sent) == 3 and server.sent[0] == server.sent[1] == server.sent[2] and len(set(server.keys)) == 1
+    server.refusals = [broken() for _ in range(20)]  # and the server can't say what became of it
+    result = await adapter.send_document(CHAT_ID, resource=file)
+    assert result.raw_response == {"delivery_uncertain": True} and not result.retryable
+    assert len(set(server.keys)) == 2 and len(server.uploads) == 2
+
+
+async def test_an_unknown_outcome_is_final(adapter: ChatlyticsAdapter, server: Server, tmp_path: Path) -> None:
+    server.refusals = [web.json_response({"code": "send_outcome_unknown"}, status=502)]
+    result = await adapter.send_document(CHAT_ID, resource=_file(tmp_path, "a.pdf", MB))
+    assert result.raw_response == {"delivery_uncertain": True} and len(server.sent) == 1
+
+
+async def test_a_tool_answers_before_hermes_agent_gives_it_up(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = _file(tmp_path, "a.pdf", MB)
+    monkeypatch.setattr(adapter_module, "_tool_times", lambda: (5.0, 0.3))
+    server.slow = 1.0
+    result = await adapter.send_document(CHAT_ID, resource=file)
+    assert "still being sent" in result.error and "do not send it again" in result.error and not result.retryable
+    assert (await adapter.send_document(CHAT_ID, str(file))).success  # in a reply nothing times it out
+
+    async def never(*_a: Any, **_k: Any) -> None:
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(adapter_module, "_tool_times", lambda: (0.05, 0.3))
+    monkeypatch.setattr(adapter._client, "upload", never)
+    result = await adapter.send_document(CHAT_ID, resource=file)
+    assert result.error == "The upload took too long. Nothing was sent." and len(server.sent) == 2
+
+
+def test_the_time_for_a_tool_follows_the_hosts_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    upload, total = adapter_module._tool_times()
+    assert 285 < upload < total < 390  # the server allows an upload 285 s
+    tool_executor = pytest.importorskip("agent.tool_executor")
+    monkeypatch.setenv("HERMES_CONCURRENT_TOOL_TIMEOUT_S", "100")
+    assert tool_executor._resolve_concurrent_tool_timeout() == 100
+    assert adapter_module._tool_times() == pytest.approx((68, 85))
+    monkeypatch.setenv("HERMES_CONCURRENT_TOOL_TIMEOUT_S", "0")  # no limit
+    assert adapter_module._tool_times() == pytest.approx((285.6, 357))
+
+
+@pytest.mark.parametrize("change", [-1, 1, MB])
+async def test_a_file_that_changes_during_the_upload_fails_cleanly(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: int
+) -> None:
+    file = _file(tmp_path, "a.pdf", MB)
+    real = adapter._client.upload
+
+    async def upload(*args: Any, **options: Any) -> httpx.Response:
+        file.write_bytes(b"x" * (MB + change))
+        return await real(*args, **options)
+
+    monkeypatch.setattr(adapter._client, "upload", upload)
+    result = await adapter.send_document(CHAT_ID, resource=file)
+    assert result.error == "File read error: the file changed during the upload. Nothing was sent."
+    assert server.sent == []
+    monkeypatch.undo()
+    assert (await adapter.send_document(CHAT_ID, resource=file)).success  # the connection is still usable
