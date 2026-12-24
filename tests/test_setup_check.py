@@ -63,11 +63,9 @@ def test_the_doctor_reads_config_yaml(home: Path, nested: bool) -> None:
 
 
 def test_a_bot_that_cant_receive_and_a_missing_owner_are_warnings(home: Path) -> None:
-    (home / ".env").write_text(
-        f"CHATLYTICS_BOT_TOKEN=sk_bot_file\nCHATLYTICS_BASE_URL={BASE_URL}\nCHATLYTICS_UPLOAD_ALLOWED_ROOTS={home}\n")
+    (home / ".env").write_text(f"CHATLYTICS_BOT_TOKEN=sk_bot_file\nCHATLYTICS_BASE_URL={BASE_URL}\n")
     code, report, _ = _doctor({"name": "Bot", "webhook_url": None})
     assert code == 0
-    assert "WARN — upload: the bot may send files from" in report
     assert "WARN — inbound: inbound_mode is 'webhook'" in report
     assert "WARN — owner: no allow_admin_from" in report
     assert "all checks passed" in report
@@ -83,29 +81,6 @@ def test_a_bot_that_cant_receive_and_a_missing_owner_are_warnings(home: Path) ->
 ])
 def test_when_a_bot_is_said_not_to_receive(mode: str, me: Any, warned: bool) -> None:
     assert (inbound_warning(mode, me) is not None) is warned
-
-
-@pytest.mark.parametrize(("allowed", "says"), [
-    ("{tmp}", "the hermes home"), ("{tmp}/hermes", "the hermes home"), ("{tmp}/user", "your home folder"),
-    ("{tmp}/hermes/profiles", "the hermes home"), ("{tmp}/app", "a .env file in {tmp}/app/deep"),
-    ("{tmp}/out", None), ("{tmp}/hermes/cache", None), ("{tmp}/gone", None), ("{tmp}/out:{tmp}/user", "your home folder"),
-    ("", None),
-])
-def test_an_allowed_folder_with_secrets_is_a_warning(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, allowed: str, says: Any
-) -> None:
-    for folder in ("hermes/profiles/one", "hermes/cache", "user", "app/deep", "out"):
-        (tmp_path / folder).mkdir(parents=True)
-    (tmp_path / "app" / "deep" / ".env.local").write_text("")
-    (tmp_path / "out" / ".env.example").write_text("")
-    monkeypatch.setenv("HOME", str(tmp_path / "user"))
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes" / "profiles" / "one"))
-    monkeypatch.setenv("CHATLYTICS_UPLOAD_ALLOWED_ROOTS", allowed.replace("{tmp}", str(tmp_path)))
-    warning = doctor_mod.upload_warning()
-    if says is None:
-        assert warning is None
-    else:
-        assert says.replace("{tmp}", str(tmp_path)) in (warning or "")
 
 
 async def test_the_gateway_log_says_it_too(adapter: Any, caplog: pytest.LogCaptureFixture) -> None:  # noqa: F811

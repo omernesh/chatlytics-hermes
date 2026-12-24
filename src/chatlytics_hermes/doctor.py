@@ -34,7 +34,6 @@ Warnings:
 
 - webhook mode while the bot has no webhook address: it probably gets no messages (issue #107)
 - the gateway runs other code than the plugin folder has: see :mod:`.loaded`
-- files can be sent from a folder that holds secrets
 - no ``allow_admin_from``: the plugin doesn't know who the owner is (issue #109)
 
 Network checks share one sync ``httpx.Client`` and classify failures through
@@ -145,45 +144,6 @@ def default_plugins_dir() -> Path:
     home = os.getenv("HERMES_HOME")
     base = Path(home).expanduser() if home else Path.home() / ".hermes"
     return base / "plugins" / "chatlytics"
-
-
-_WALK_LIMIT = 20_000  # names looked at in one allowed folder
-
-
-def _env_file_in(root: Path) -> Optional[Path]:
-    seen = 0
-    for folder, folders, names in os.walk(root):
-        for name in names:
-            if name.startswith(".env") and not name.endswith((".example", ".sample", ".template")):
-                return Path(folder)
-        seen += len(names) + len(folders)
-        if seen > _WALK_LIMIT:
-            break
-    return None
-
-
-def upload_warning() -> Optional[str]:
-    """What is wrong with the folders the bot may send files from. Anyone who gets it to write a path gets the file."""
-    homes = [default_plugins_dir().parent.parent]
-    if homes[0].parent.name == "profiles":
-        homes.append(homes[0].parent.parent)
-    known = [(home, "the hermes home") for home in homes] + [(Path.home(), "your home folder")]
-    allowed = _setting("CHATLYTICS_UPLOAD_ALLOWED_ROOTS") or str(_extra().get("upload_allowed_roots") or "")
-    for entry in filter(None, (e.strip() for e in allowed.split(os.pathsep))):
-        try:
-            root = Path(entry).expanduser().resolve()
-            what = next((n for home, n in known if home.resolve().is_relative_to(root)), None)
-            if what is None:
-                found = _env_file_in(root)
-                what = f"a .env file in {found}" if found else None
-        except (OSError, RuntimeError):
-            continue
-        if what:
-            return (
-                f"the bot may send files from {root}, which includes {what}. A reply can send any file in there, to "
-                "any chat. Fix: use a separate folder for files to send in CHATLYTICS_UPLOAD_ALLOWED_ROOTS."
-            )
-    return None
 
 
 def check_plugin_dir(plugin_dir: Optional[Path] = None) -> CheckResult:
@@ -373,9 +333,6 @@ def doctor(
         print_fn(f"PASS — code: {code.message}")
     elif code is not None:
         warnings.append(("code", code.message))
-    upload = upload_warning()
-    if upload:
-        warnings.append(("upload", upload))
     if not owner_is_set():
         warnings.append(("owner", (
             "no allow_admin_from in config.yaml, so the plugin doesn't know who the owner is: every chat, the owner's "

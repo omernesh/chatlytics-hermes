@@ -225,13 +225,8 @@ Hermes still sees a command); the metadata flag is still set.
 made. For those to arrive, the folder they are written to must be in the list. Otherwise the chat gets hermes-agent's
 "couldn't deliver" notice, and the log says why.
 
-**Use a separate folder that holds only files meant to be sent.** Any reply can send any file in an allowed folder, in
-any chat, also when someone's message talked the agent into it. So never allow the hermes home, your home folder or a
-folder with `.env` files. `hermes chatlytics doctor` warns about those.
-
 - hermes-agent writes automatic voice replies to `hermes_voice` in the system's temp folder. For those to arrive,
   allow that folder too.
-- A file with more than one hard link is refused. Send a copy instead.
 - Speech arrives as a voice message, and other audio, such as an MP3, as a file.
 
 The 5 media tools (`chatlytics_send_image`, `chatlytics_send_voice`,
@@ -266,4 +261,6 @@ is gated.
 limits to 1 MB. A larger one isn't sent, and the agent is told so. A file sent as a link (`mediaUrl`) has the
 server's higher limit for its type.
 
-The folder should belong to the user hermes-agent runs as (mode `0700`).
+Recommended practice: point the allowlist at a dedicated upload directory
+that is OS-owned (mode `0700`), and pipe agent-produced files through that
+directory before invoking a media tool.

@@ -4,9 +4,6 @@
 
 - Restart the whole gateway. Until then the old code runs. Afterwards `hermes chatlytics doctor` shows whether the new
   code is running.
-- **Check `CHATLYTICS_UPLOAD_ALLOWED_ROOTS`.** Any reply can now send a file from these folders. Allow only a separate
-  folder for such files, never the hermes home, your home folder or a folder with `.env` files. The doctor warns
-  about those. A file with more than one hard link is now refused.
 - No setting is new or changed. The plugin now keeps up to two kinds of small files in the hermes home:
   `chatlytics-running-….json` and, while a message waits, `chatlytics-unacked-….json`. Don't delete them while the
   gateway runs. They hold no message text and no token.

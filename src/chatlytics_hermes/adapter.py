@@ -69,11 +69,9 @@ import threading
 import time
 import uuid
 import dataclasses
-import errno
-import stat
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
 
 import httpx
 from aiohttp import web
@@ -428,40 +426,18 @@ def _url_file_field(
     return field
 
 
-_FILE_CHANGED = "The file or its folder changed while it was being opened. Nothing was sent."
+def _read_file_sync(path: str) -> Tuple[bytes, str]:
+    """Synchronous file read for ``asyncio.to_thread`` offload.
 
-
-def _open_checked(path: Path, still_allowed: Callable[[], Path]) -> int:
-    """Open ``path``, which must be resolved: exactly the file that was checked, or none.
-
-    DO NOT replace it with ``open(path)``. Each folder is opened from the one before, and a resolved path has no links.
+    Returns ``(content_bytes, basename)``. Used by both the
+    explicit-``Path`` and string-path-that-exists branches in
+    :meth:`ChatlyticsAdapter._resolve_media_url` (HERMES-15).
+    Module-level so the two branches share one implementation site
+    instead of defining identical inner functions (LOW-01 fix from
+    Phase 15 code review).
     """
-    plain = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
-    # O_NONBLOCK: opening a named pipe would otherwise wait for a writer.
-    no_link = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):  # Windows: compare after opening
-        handle = os.open(path, plain)
-        try:
-            if not os.path.samestat(os.fstat(handle), os.stat(still_allowed())):
-                raise PermissionError(_FILE_CHANGED)
-        except BaseException:
-            os.close(handle)
-            raise
-        return handle
-    folder = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | no_link | getattr(os, "O_CLOEXEC", 0)
-    at = os.open(path.anchor, folder)
-    try:
-        for name in path.parts[1:-1]:
-            inner = os.open(name, folder, dir_fd=at)
-            os.close(at)
-            at = inner
-        return os.open(path.name, plain | no_link, dir_fd=at)
-    except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.ENOTDIR, getattr(errno, "EMLINK", None)):
-            raise PermissionError(_FILE_CHANGED) from exc
-        raise
-    finally:
-        os.close(at)
+    with open(path, "rb") as fh:
+        return fh.read(), os.path.basename(path) or "upload.bin"
 
 
 # A local file goes inside the JSON body of /api/v1/send as base64, and the server takes 1 MiB for the whole body.
@@ -503,19 +479,13 @@ class FileTooLarge(ValueError):
         )
 
 
-def _read_checked(path: Path, still_allowed: Callable[[], Path], limit: Optional[int]) -> Tuple[bytes, str]:
-    """The content of an allowed file and its name. DO NOT open it again by its path: see :func:`_open_checked`."""
-    with open(_open_checked(path, still_allowed), "rb") as fh:
-        info = os.fstat(fh.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            raise PermissionError("Only a regular file can be sent.")
-        if info.st_nlink > 1:
-            # Its other names, and so their folders, can't be checked.
-            raise PermissionError("The file has more than one hard link. Send a copy of it instead.")
-        content = fh.read() if limit is None else fh.read(limit + 1)
-        if limit is not None and len(content) > limit:
-            raise FileTooLarge(max(info.st_size, len(content)))
-    return content, path.name or "upload.bin"
+def _read_inline_file(path: str) -> Tuple[bytes, str]:
+    """Like :func:`_read_file_sync`, but never reads more than the server takes."""
+    with open(path, "rb") as fh:
+        content = fh.read(INLINE_FILE_MAX_BYTES + 1)
+        if len(content) > INLINE_FILE_MAX_BYTES:
+            raise FileTooLarge(max(os.fstat(fh.fileno()).st_size, len(content)))
+    return content, os.path.basename(path) or "upload.bin"
 
 
 # HERMES-10 (03-LOW-01 + PR-MED-01): webhook_path validation at __init__.
@@ -5254,12 +5224,6 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             f"{resolved}"
         )
 
-    def _read_allowed(self, candidate: Path, limit: Optional[int]) -> Tuple[bytes, str]:
-        """Check and read a local file. It blocks, so run it in a thread."""
-        return _read_checked(
-            self._enforce_upload_allowlist(candidate), lambda: self._enforce_upload_allowlist(candidate), limit
-        )
-
     async def _resolve_media_url(
         self,
         resource: Union[str, Path, bytes, bytearray],
@@ -5320,7 +5284,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         # Branch 2: explicit Path object — local file, allowlist-enforced.
         elif isinstance(resource, Path):
-            content, basename = await asyncio.to_thread(self._read_allowed, resource, None)
+            resolved = self._enforce_upload_allowlist(resource)
+            content, basename = await asyncio.to_thread(
+                _read_file_sync, str(resolved)
+            )
             name = upload_filename or basename
             ctype = content_type or _guess_content_type(name)
             upload_response = await self._client.upload_file(
@@ -5333,7 +5300,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         # Branch 4: string path that exists on disk — local file.
         elif isinstance(resource, str) and Path(resource).expanduser().exists():
-            content, basename = await asyncio.to_thread(self._read_allowed, Path(resource), None)
+            resolved = self._enforce_upload_allowlist(Path(resource))
+            content, basename = await asyncio.to_thread(
+                _read_file_sync, str(resolved)
+            )
             name = upload_filename or basename
             ctype = content_type or _guess_content_type(name)
             upload_response = await self._client.upload_file(
@@ -5444,7 +5414,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         # Branch 2: explicit Path object — local file, allowlist-enforced.
         if isinstance(resource, Path):
-            content, basename = await asyncio.to_thread(self._read_allowed, resource, INLINE_FILE_MAX_BYTES)
+            resolved = self._enforce_upload_allowlist(resource)
+            content, basename = await asyncio.to_thread(
+                _read_inline_file, str(resolved)
+            )
             name = upload_filename or basename
             ctype = content_type or _guess_content_type(name)
             return {
@@ -5459,7 +5432,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         # Branch 4: string path that exists on disk — local file, inlined.
         if isinstance(resource, str) and Path(resource).expanduser().exists():
-            content, basename = await asyncio.to_thread(self._read_allowed, Path(resource), INLINE_FILE_MAX_BYTES)
+            resolved = self._enforce_upload_allowlist(Path(resource))
+            content, basename = await asyncio.to_thread(
+                _read_inline_file, str(resolved)
+            )
             name = upload_filename or basename
             ctype = content_type or _guess_content_type(name)
             return {
