@@ -13,6 +13,12 @@
 - **A local file that is too large gets a clear error.** The server takes at most 764 KB for a file from disk. The
   plugin sent any size, and the agent only read "Request body too large". It now says the limit and what to do
   instead, before sending. A file sent as a link can be larger, as before.
+- **`hermes chatlytics doctor` (#108).** The documented start, `python -m chatlytics_hermes.doctor`, failed after the
+  recommended install. The check now runs as a hermes command and reads the profile's `.env` and `config.yaml`. The
+  bot token in `.env` was reported as missing.
+  `--token` now asks for the token. As an argument, it showed in the process list.
+- **A bot that can't receive is reported (#107).** In webhook mode, the default, a bot without a webhook address gets
+  no messages. The log and the check now say so. The check also says when `allow_admin_from` isn't set.
 - **A captured webhook can't be sent again later (#6).** With `CHATLYTICS_WEBHOOK_SECRET` set, the plugin checks
   `X-Chatlytics-Signature-V2`, which includes the time, and refuses a post signed more than 5 minutes ago.
   A post with only the older `X-Chatlytics-Signature` gets a 401.

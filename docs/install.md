@@ -109,15 +109,15 @@ failing the whole load.
 ## 3. Verify (doctor)
 
 ```bash
-python -m chatlytics_hermes.doctor
-# explicit overrides:
-python -m chatlytics_hermes.doctor --base-url https://node.chatlytics.ai --token sk_bot_... --plugins-dir ~/.hermes/plugins/chatlytics
+hermes chatlytics doctor
+hermes -p <profile> chatlytics doctor   # another profile
 ```
 
 Six checks, `PASS`/`FAIL` per line, non-zero exit on any failure:
 plugin-dir, config (token present), hermes-agent floor, `GET /health`,
 `GET /api/v1/bot/me` (prints the bot name), bot stream enabled (a probe of
-`/api/v1/bot/stream`). FAIL lines carry symptom → fix hints. See
+`/api/v1/bot/stream`). FAIL lines carry symptom → fix hints, and WARN lines name a
+setting to look at. If `hermes chatlytics` doesn't exist, the plugin didn't load: see
 [troubleshooting.md](troubleshooting.md).
 
 ## 4. Updating the plugin
