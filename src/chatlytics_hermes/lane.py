@@ -85,13 +85,13 @@ class Lane:
 
     def __init__(self) -> None:
         self._waiting: List[Frame] = []
-        self._early: Dict[int, "asyncio.Task[None]"] = {}
-        self._run: Optional[Callable[[Frame], Awaitable[None]]] = None
+        self._early: Dict[int, "asyncio.Task[Any]"] = {}
+        self._run: Optional[Callable[[Frame], Awaitable[Any]]] = None
         self._cut: Optional["asyncio.Future[None]"] = None
 
     # --- the stream's side ---
 
-    def open(self, run: Callable[[Frame], Awaitable[None]]) -> None:
+    def open(self, run: Callable[[Frame], Awaitable[Any]]) -> None:
         """A new connection. ``run`` hands on one frame, unless it was handed on before."""
         self._waiting, self._early, self._run = [], {}, run
 
@@ -99,17 +99,21 @@ class Lane:
         self._waiting.append(frame)
         self._look()
 
-    async def finish(self, frame: Frame) -> None:
-        """Hand ``frame`` on, or wait for it if it already runs. After this it can be acknowledged."""
+    async def finish(self, frame: Frame) -> Any:
+        """Hand ``frame`` on, or wait for it if it already runs. Returns what ``run`` returned."""
         try:
             early = self._early.get(id(frame))
             if early is not None:
-                await early
-            elif self._run is not None:
-                await self._run(frame)
+                return await early
+            if self._run is not None:
+                return await self._run(frame)
+            return None
         finally:
             self._early.pop(id(frame), None)
             self._waiting = [f for f in self._waiting if f is not frame]
+
+    def is_early(self, frame: Frame) -> bool:
+        return id(frame) in self._early
 
     async def close(self, timeout: float) -> None:
         """Let the commands that already run finish, then stop them."""
