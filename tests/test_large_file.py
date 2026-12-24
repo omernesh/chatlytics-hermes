@@ -55,6 +55,23 @@ async def test_a_larger_file_is_not_sent_and_the_agent_is_told_why(
     assert not route.called
 
 
+async def test_a_long_caption_counts_too(adapter: Any, mock_router: Any, tmp_path: Path) -> None:  # noqa: F811
+    mock_router.get("/health").mock(return_value=httpx.Response(200, json={}))
+    route = _route(mock_router)
+    await adapter.connect()
+    file = tmp_path / "report.pdf"
+    file.write_bytes(b"x" * INLINE_FILE_MAX_BYTES)
+    try:
+        refused = await adapter.send_document(CHAT_ID, file, caption="ש" * 4000)
+        assert refused.success is False and "Send the caption as a separate message" in refused.error
+        assert not route.called
+        file.write_bytes(b"x" * (INLINE_FILE_MAX_BYTES - 6000))
+        assert (await adapter.send_document(CHAT_ID, file, caption="ש" * 4000)).success is True
+        assert len(route.calls.last.request.content) <= SERVER_BODY_LIMIT
+    finally:
+        await adapter.disconnect()
+
+
 async def test_a_link_has_no_such_limit(adapter: Any, mock_router: Any) -> None:  # noqa: F811
     mock_router.get("/health").mock(return_value=httpx.Response(200, json={}))
     route = _route(mock_router)

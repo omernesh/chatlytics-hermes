@@ -434,6 +434,17 @@ def _read_file_sync(path: str) -> Tuple[bytes, str]:
 # A local file goes inside the JSON body of /api/v1/send as base64, and the server takes 1 MiB for the whole body.
 # The server's own number (chatlytics.ai src/media-limits.ts, inline_file_max_bytes). It has no upload route.
 INLINE_FILE_MAX_BYTES = 1024 * 1024 * 3 // 4 - 4096
+# That leaves about 5 KB for the caption and the rest, so a long caption can still go over. 1 KB is kept spare.
+_BODY_MAX_BYTES = 1024 * 1024 - 1024
+_BODY_TOO_LARGE = (
+    "Too large: the file and its caption are too long together. Nothing was sent. "
+    "Send the caption as a separate message, or make the file smaller."
+)
+
+
+def _json_size(body: Dict[str, Any]) -> int:
+    """Bytes of ``body`` as httpx sends it."""
+    return len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
 
 
 class FileTooLarge(ValueError):
@@ -5273,6 +5284,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # for documents (the recipient sees this name on the attachment).
         if filename and media_kind in {"document", "image_file"}:
             body["filename"] = filename
+        if "data" in file_field and _json_size(body) > _BODY_MAX_BYTES:
+            return SendResult(success=False, error=_BODY_TOO_LARGE)
 
         logger.debug(
             "send_media (%s -> type=%s) -> /api/v1/send chatId=%s",
