@@ -443,8 +443,8 @@ async def test_resolve_entity_unwraps_dispatch_envelope_ambiguous(
                 "query": "Example",
                 "searchedTypes": ["contact"],
                 "matches": [
-                    {"jid": "9725001@c.us", "name": "Nesher A", "type": "contact", "confidence": 0.8},
-                    {"jid": "9725002@c.us", "name": "Nesher B", "type": "contact", "confidence": 0.8},
+                    {"jid": "9725001@c.us", "name": "Example A", "type": "contact", "confidence": 0.8},
+                    {"jid": "9725002@c.us", "name": "Example B", "type": "contact", "confidence": 0.8},
                 ],
                 "best": None,
                 "ambiguous": True,
@@ -468,9 +468,9 @@ async def test_resolve_entity_unwraps_dispatch_envelope_best_match(
             {
                 "query": "Example",
                 "matches": [
-                    {"jid": "9725001@c.us", "name": "Nesher A", "type": "contact", "confidence": 0.95}
+                    {"jid": "9725001@c.us", "name": "Example A", "type": "contact", "confidence": 0.95}
                 ],
-                "best": {"jid": "9725001@c.us", "name": "Nesher A", "type": "contact", "confidence": 0.95},
+                "best": {"jid": "9725001@c.us", "name": "Example A", "type": "contact", "confidence": 0.95},
                 "ambiguous": False,
                 "reason": "single_best",
             }
@@ -478,8 +478,8 @@ async def test_resolve_entity_unwraps_dispatch_envelope_best_match(
     )
     result = await chatlytics_resolve_entity(client, query="Example")
     assert result["success"] is True
-    assert "Best match: Nesher A" in result["message"]
-    assert result["best"]["name"] == "Nesher A"
+    assert "Best match: Example A" in result["message"]
+    assert result["best"]["name"] == "Example A"
 
 
 async def test_resolve_entity_envelope_with_non_json_text_does_not_crash(
