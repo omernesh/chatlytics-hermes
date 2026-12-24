@@ -161,6 +161,16 @@ The server retired long-poll. Remove `CHATLYTICS_TRANSPORT` /
 Expected and self-healing: the bot reconnects with jittered backoff.
 **Do not restart the gateway.**
 
+### `hermes plugins validate` fails on "no core override"
+
+Known, and on purpose (#64). It doesn't stop the plugin from loading.
+
+`memory_strip.py` replaces seven hermes-agent functions, so that the owner's memory stays out of chats with other
+people. Three kinds of model call never pass through the plugin's `llm_request` middleware: the summary when a turn
+runs out of steps, MoA's models, and compaction. hermes-agent 1.0.8 has no hook that can change those, and its
+validator has no way to declare an exception. DO NOT remove these replacements to make the check pass: the owner's
+memory would reach those calls again. They can go once hermes-agent's middleware covers all three.
+
 ### WhatsApp-side errors
 
 | Symptom | Cause | Fix |
