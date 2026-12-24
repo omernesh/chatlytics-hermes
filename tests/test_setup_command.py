@@ -53,7 +53,7 @@ def new(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:  # noqa: F811
 
 
 def test_a_new_bot_gets_pull_mode_a_token_and_an_owner(new: Path) -> None:
-    code, said = _run(new, "+1 (555) 000-1111, 123456789012345@lid")
+    code, said = _run(new, "+1 (555) 000-1111, 123456789012345@lid", "y")
     assert code == 0, said
     assert "CHATLYTICS_BOT_TOKEN=sk_bot_new" in _env(new) and "CHATLYTICS_INBOUND_MODE=longpoll" in _env(new)
     extra = yaml.safe_load((new / "config.yaml").read_text())["platforms"]["chatlytics"]["extra"]
@@ -65,7 +65,7 @@ def test_a_new_bot_gets_pull_mode_a_token_and_an_owner(new: Path) -> None:
 
 
 def test_running_it_again_changes_nothing(new: Path) -> None:
-    _run(new, "15550001111")
+    _run(new, "15550001111", "yes")
     before = (_env(new), (new / "config.yaml").read_text())
     code, said = _run(new)  # it has nothing to ask
     assert code == 0 and said.count("already set") == 3
@@ -83,6 +83,27 @@ def test_a_bot_that_may_use_a_webhook_keeps_its_mode(new: Path, me: httpx.Respon
     assert "INBOUND_MODE" not in _env(new)
 
 
+def test_a_working_gateway_is_only_switched_after_a_yes(new: Path) -> None:
+    (new / ".env").write_text(f"CHATLYTICS_BASE_URL={BASE_URL}\nCHATLYTICS_BOT_TOKEN=sk_bot_old\n")
+    for no in ("", "n", "longpoll"):
+        code, said = _run(new, no, "")
+        assert code == 0 and "If it already receives messages, answer no" in said and "For a new bot, answer yes" in said
+        assert "INBOUND_MODE" not in _env(new)
+    _run(new, "y", "")
+    assert "CHATLYTICS_INBOUND_MODE=longpoll" in _env(new)
+
+
+def test_the_owner_is_shown_and_saved_only_after_a_yes(new: Path) -> None:
+    asked: List[str] = []
+    answers = iter(["5550001111", ""])
+    with respx.mock(base_url=BASE_URL, assert_all_called=False) as router:
+        router.route().mock(return_value=httpx.Response(200, json={"webhook_url": None}))
+        setup(lambda q: asked.append(q) or next(answers), lambda _p: "sk_bot_new", lambda _l: None)
+    assert "+5550001111 becomes the owner" in asked[1]  # no country code: the "+" shows the mistake
+    config = new / "config.yaml"
+    assert not config.exists() or "allow_admin_from" not in config.read_text()
+
+
 def test_what_isnt_a_bot_token_is_not_saved(new: Path) -> None:
     code, _ = _run(new, secret="my password")
     assert code == 1 and "password" not in _env(new) and "BOT_TOKEN" not in _env(new)
@@ -95,7 +116,7 @@ def test_without_a_terminal_it_stops_with_an_explanation(new: Path) -> None:
 
 @pytest.mark.parametrize(("typed", "ids"), [
     ("", []), ("15550001111", ["15550001111@c.us"]), ("+1 555-000-1111", ["15550001111@c.us"]),
-    ("123456789012345@LID", ["123456789012345@lid"]), ("0501234567", None), ("me", None), ("120363000000000000@g.us", None),
+    ("123456789012345@LID", ["123456789012345@lid"]), ("0501234567", None), ("5550001", None), ("1555000111122223", None), ("1234567@c.us", None), ("me", None), ("120363000000000000@g.us", None),
 ])
 def test_owner_ids(typed: str, ids: Any) -> None:
     assert owner_ids(typed) == ids

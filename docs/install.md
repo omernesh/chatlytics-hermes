@@ -90,9 +90,10 @@ It asks for what is missing and changes nothing that is already set:
 
 1. **The bot token**, saved in the profile's `.env`. The installer may have asked for it already.
 2. **How messages arrive.** It sets `CHATLYTICS_INBOUND_MODE=longpoll`, unless a mode is set or the bot has a
-   webhook address. The default, `webhook`, only works with an address that chatlytics can reach: without one the
+   webhook address. If the token was already there, it asks first: answer yes for a new bot, and no if the bot
+   already receives messages. The default, `webhook`, only works with an address that chatlytics can reach: without one the
    bot gets no messages (see [section 6](#6-inbound-transport-choice)).
-3. **Your number**, saved as `allow_admin_from` in `config.yaml`.
+3. **Your number** with country code, saved as `allow_admin_from` in `config.yaml` after you confirm it.
 
 To do it by hand, put this in the profile's `.env`. An `export` in a shell doesn't reach a gateway that runs as a
 service:
