@@ -4114,7 +4114,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             if body is None:
                 logger.warning("could not send a notice: %s", problem)
                 return
-            await asyncio.wait_for(post_send(self._client_for_turn(chat_id, None), body), _SAY_TIMEOUT_S)
+            response = await asyncio.wait_for(post_send(self._client_for_turn(chat_id, None), body), _SAY_TIMEOUT_S)
+            if response.status_code >= 300:
+                logger.warning("could not send a notice (HTTP %s)", response.status_code)
         except Exception as exc:  # noqa: BLE001
             logger.warning("could not send a notice (%s)", type(exc).__name__)
 

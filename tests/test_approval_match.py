@@ -9,6 +9,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List
 
+import httpx
 import pytest
 
 from chatlytics_hermes.host_names import APPROVAL, host_attr
@@ -173,13 +174,19 @@ async def test_a_request_the_host_never_queued_is_refused(queue: List[Any]) -> N
     assert other.result is None and len(_notices(fake)) == 1
 
 
-async def test_a_notice_that_fails_does_no_harm(ask: Any, queue: List[Any]) -> None:
+@pytest.mark.parametrize("answer, logged", [(None, "RuntimeError"), (403, "HTTP 403")])
+async def test_a_notice_that_fails_does_no_harm(
+    ask: Any, queue: List[Any], answer: Any, logged: str, caplog: pytest.LogCaptureFixture
+) -> None:
     first, question = await ask("rm -r /tmp/a")
     queue.remove(first)
 
     async def broken(*_a: Any, **_k: Any) -> Any:
-        raise RuntimeError("no server")
+        if answer is None:
+            raise RuntimeError("no server")
+        return httpx.Response(answer, json={"error": "refused"}, request=httpx.Request("POST", "http://x.example"))
 
     ask.fake.post = broken
     await ask.adapter._handle_control_envelope(_resolved_envelope(question, "approved"))
     assert question not in ask.adapter._pending_questions
+    assert f"could not send a notice ({logged})" in caplog.text
