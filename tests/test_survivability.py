@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -123,7 +124,6 @@ def test_register_logs_downgrade_error_but_still_registers(
 def test_map_timeout_points_at_dead_tailscale_ip() -> None:
     msg = map_connect_error(exc=httpx.ConnectTimeout("connect timed out after 30s"))
     assert "Tailscale" in msg
-    assert "http://192.168.1.133:8050" in msg
     assert "https://node.chatlytics.ai" in msg
 
 
@@ -148,7 +148,20 @@ def test_map_502_points_at_the_proxy_in_front_of_the_gateway() -> None:
     msg = map_connect_error(status_code=502)
     assert "proxy or tunnel" in msg
     assert "poll" not in msg
-    assert "http://192.168.1.133:8050" in msg
+
+
+@pytest.mark.parametrize(
+    "symptom",
+    [
+        {"status_code": 502}, {"status_code": 500}, {"status_code": 401},
+        {"exc": httpx.ReadError("")}, {"exc": httpx.ConnectTimeout("")}, {"exc": httpx.ConnectError("refused")},
+    ],
+)
+def test_no_hint_names_a_private_address(symptom: dict) -> None:
+    """Issue #9: a cloud gateway was told to use an address on a home network."""
+    msg = map_connect_error(**symptom)
+    assert not re.search(r"\b(?:10|127|192\.168|172\.(?:1[6-9]|2\d|3[01])|100)\.\d", msg)
+    assert "LAN" not in msg and "on-prem" not in msg
 
 
 def test_extract_bot_name_shapes() -> None:

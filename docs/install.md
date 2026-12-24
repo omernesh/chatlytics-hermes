@@ -91,8 +91,8 @@ export CHATLYTICS_BOT_TOKEN="sk_bot_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 Get one in the Web UI (https://app.chatlytics.ai → Bots → Create Bot — the
 token is shown exactly **once**) or via `chatlytics bots create`. Put it in
 the gateway profile's `.env` / `config.yaml`, not in a systemd unit. The
-gateway URL defaults to `https://node.chatlytics.ai`; on-prem gateways
-should set `CHATLYTICS_BASE_URL` to the LAN URL (see
+gateway URL defaults to `https://node.chatlytics.ai`; set
+`CHATLYTICS_BASE_URL` only if you host the gateway yourself (see
 [configuration.md](configuration.md)).
 
 Then restart the gateway:
@@ -111,7 +111,7 @@ failing the whole load.
 ```bash
 python -m chatlytics_hermes.doctor
 # explicit overrides:
-python -m chatlytics_hermes.doctor --base-url http://192.168.1.133:8050 --token sk_bot_... --plugins-dir ~/.hermes/plugins/chatlytics
+python -m chatlytics_hermes.doctor --base-url https://node.chatlytics.ai --token sk_bot_... --plugins-dir ~/.hermes/plugins/chatlytics
 ```
 
 Six checks, `PASS`/`FAIL` per line, non-zero exit on any failure:

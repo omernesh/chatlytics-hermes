@@ -43,7 +43,7 @@ With `gateway.multiplex_profiles: true` every profile has its own settings: its 
 | -------- | -------- | ----------- |
 | `CHATLYTICS_BOT_TOKEN` | yes\* | Per-bot bearer (`sk_bot_...`). **Preferred auth.** |
 | `CHATLYTICS_API_KEY` | yes\* | Legacy operator bearer. Fallback when `CHATLYTICS_BOT_TOKEN` is unset; removed in plugin v5.0. |
-| `CHATLYTICS_BASE_URL` | no | Chatlytics gateway base URL. Default `https://node.chatlytics.ai`. Override to self-host or target a non-default node. **On-prem gateways should use the LAN URL** (e.g. `http://192.168.1.133:8050`). |
+| `CHATLYTICS_BASE_URL` | no | Chatlytics gateway base URL. Default `https://node.chatlytics.ai`. Override to self-host or target a non-default node. If you host the gateway yourself, use its local address, e.g. `http://chatlytics.lan:8050`. |
 | `CHATLYTICS_INBOUND_MODE` | no | `webhook` (default — aiohttp PUSH server) or `longpoll` (pull mode over the bot stream; the value keeps its old name). |
 | `CHATLYTICS_TRANSPORT` | no | Pull-mode transport. `auto` (default) and `stream` both mean the WebSocket bot stream. Config: `extra.transport`. An old `longpoll` value is ignored with one WARNING: the server retired long-poll. Remove it. |
 | `CHATLYTICS_SESSION` | no | **Deprecated (v4.5.8).** Default WAHA session name (e.g. `3cf11776_logan`) used for outbound `/api/v1/send` in **legacy webhook mode only** (no `CHATLYTICS_BOT_TOKEN`). A no-op when bot-token auth is active — bot tokens pin the session server-side. Will be removed in v5.0. |
@@ -82,7 +82,7 @@ platforms:
       # bot_token is the preferred auth; base_url is optional and defaults
       # to https://node.chatlytics.ai when omitted.
       bot_token: ${CHATLYTICS_BOT_TOKEN}
-      # base_url: http://192.168.1.133:8050    # LAN URL for on-prem gateways
+      # base_url: http://chatlytics.lan:8050    # only if you host the gateway yourself
       # inbound_mode: longpoll                 # default: webhook
       # session: 3cf11776_logan                # WAHA session fallback (legacy mode only; deprecated)
       account_id: 3cf11776_logan

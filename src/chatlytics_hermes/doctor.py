@@ -3,7 +3,7 @@
 Run inside the gateway venv (or any env with this package importable)::
 
     python -m chatlytics_hermes.doctor
-    python -m chatlytics_hermes.doctor --base-url http://192.168.1.133:8050 --token sk_bot_...
+    python -m chatlytics_hermes.doctor --base-url https://node.chatlytics.ai --token sk_bot_...
 
 Prints one ``PASS — ...`` / ``FAIL — ...`` line per check and exits non-zero
 if ANY check fails. Designed for the "gateway boots with 2 platforms instead
@@ -57,13 +57,12 @@ _HTTP_TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=10.0, pool=10.0)
 
 
 def resolve_base_url(base_url: Optional[str] = None) -> str:
-    """CLI arg > env > DNS default (LAN URL preferred on-prem — see README)."""
+    """CLI arg > env > the cloud default."""
     return (
         (base_url or "").strip()
         or (os.getenv("CHATLYTICS_BASE_URL") or "").strip()
         # Default mirrors ChatlyticsAdapter / _standalone_send (v4.1.2
-        # token-only onboarding). On-prem gateways should override with the
-        # LAN URL.
+        # token-only onboarding). Override it only for a self-hosted gateway.
         or DNS_BASE_URL
     )
 
