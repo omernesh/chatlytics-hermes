@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Changed
+
+- **Files that the burst cap refuses wait in a queue (#41)** and are sent when there is room, while the chat goes on. In
+  5.9.0 such a file was tried once more after a minute. Messages and voice replies go first. `/stop` and `/new` empty the
+  chat's queue, and so does a restart of the gateway.
+
 ## [5.9.0] - date not set yet
 
 ### Before you upgrade from 5.8.0

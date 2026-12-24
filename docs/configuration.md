@@ -252,6 +252,12 @@ folder too.
 
 **Audio.** Speech arrives as a voice message, and other audio, such as an MP3, as a file.
 
+**Many files at once.** The server limits how many messages a bot's number sends in a minute (the burst cap). Files in a
+reply that it refuses wait in a queue and leave when there is room, while the chat goes on. Messages and voice replies go
+first: with a cap of 5 a minute, at most 2 waiting files leave per minute. At most 30 files wait per chat, each for up to
+30 minutes. If one still can't be sent, the chat is told. `/stop` and `/new` empty the chat's queue, and so does a restart
+of the gateway. The plugin's own tools don't queue: the agent gets the refusal at once.
+
 **Size limit.** A local file can be at most 764 KB, because it travels inside the send request, which the server
 limits to 1 MB. A larger one isn't sent. The agent is told so when it used a tool. For a file in a reply, the chat gets
 a message with the file's size and the limit, unless warnings are turned off in hermes-agent. If hermes-agent's language
