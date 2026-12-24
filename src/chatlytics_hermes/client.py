@@ -11,7 +11,9 @@ instance.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import threading
 from typing import Any, Dict, Optional
 
 import httpx
@@ -56,35 +58,15 @@ class ChatlyticsClient:
             "Accept": "application/json",
         }
 
-        # Loop-aware lazy construction (event-loop binding fix).
-        # ``httpx.AsyncClient`` binds an internal connection pool whose locks
-        # (and httpcore's anyio primitives) are tied to the event loop that
-        # is running when a request is first awaited. The Hermes gateway
-        # constructs this client on its OWN loop (connect() / inbound), but
-        # the MCP server later awaits the SAME instance on a DIFFERENT loop —
-        # which raised ``RuntimeError: <asyncio.locks.Event ...> is bound to a
-        # different event loop`` for every tool call (poll, directory,
-        # getChats, getChatMessages, getAllLids, getContacts, ...).
+        # One ``httpx.AsyncClient`` per event loop: its connection pool belongs to the loop that first
+        # uses it. The gateway runs on one loop and hermes-agent runs tools on others.
         #
-        # Fix: keep ONE shared inner client (built eagerly here, exactly as
-        # before — so the single-loop fast path is byte-for-byte unchanged)
-        # but record which loop it is bound to and rebuild it transparently in
-        # ``_get_client`` ONLY when a later request runs on a DIFFERENT loop.
-        # Working tools (send/read/health/login) and the gateway keep reusing
-        # the same client on their own loop with zero extra cost; the rebuild
-        # fires solely on the cross-loop reuse that triggered the RuntimeError.
-        #
-        # ``_bound_loop`` captures the loop running at construction time, if
-        # any (the gateway builds this client inside connect()/inbound, i.e.
-        # on a loop). Constructed with no running loop (tests / sync caller),
-        # it stays None and binds to the first loop that issues a request.
-        self._client: httpx.AsyncClient = self._build_client()
-        try:
-            self._bound_loop: Optional[asyncio.AbstractEventLoop] = (
-                asyncio.get_running_loop()
-            )
-        except RuntimeError:
-            self._bound_loop = None
+        # DO NOT go back to one shared client that is rebuilt when the loop changes. Every tool call then
+        # closed the gateway's client while its requests were waiting: a plain one failed with ReadError,
+        # and a slow send could end as "not known whether it arrived". See tests/test_client_loops.py.
+        self._clients: Dict[asyncio.AbstractEventLoop, httpx.AsyncClient] = {}
+        self._lock = threading.Lock()
+        self._closed = False
 
     # --- internal: loop-aware client accessor ------------------------
 
@@ -96,83 +78,31 @@ class ChatlyticsClient:
         )
 
     def _get_client(self) -> httpx.AsyncClient:
-        """Return the shared ``httpx.AsyncClient``, rebuilt only on loop change.
-
-        The common case (every request on the same loop) returns the
-        existing shared client immediately — identical to the pre-fix
-        single-client behavior, so concurrent requests still share one pool.
-
-        A rebuild fires only when:
-
-        - the client was closed (defensive; e.g. a prior aclose()), or
-        - the current running loop differs from the loop the client is bound
-          to AND the client has actually been bound to a real (different)
-          loop. This is the gateway-built-on-loop-A, MCP-awaits-on-loop-B
-          case that raised the cross-loop ``RuntimeError``.
-
-        When the client was constructed with no running loop (``_bound_loop``
-        is None — tests / sync construction), the FIRST request simply
-        ADOPTS its loop with no rebuild: the eager client has never touched a
-        loop, so it is safe to bind in place and keep the shared-pool fast
-        path for concurrent first requests.
-        """
-        try:
-            current = asyncio.get_running_loop()
-        except RuntimeError:
-            current = None
-
-        # Adopt-in-place: never used on a loop yet → bind to the first one.
-        if self._bound_loop is None and not self._client.is_closed:
-            self._bound_loop = current
-            return self._client
-
-        needs_rebuild = self._client.is_closed or (
-            current is not None and self._bound_loop is not current
-        )
-        if not needs_rebuild:
-            return self._client
-
-        stale = self._client
-        if (
-            not stale.is_closed
-            and self._bound_loop is not None
-            and self._bound_loop is not current
-            and not self._bound_loop.is_closed()
-        ):
-            # The stale client belongs to another (live) loop — closing it
-            # from here would itself cross loops. Schedule aclose() on its OWN
-            # loop; never let teardown of the old client raise into the fresh
-            # request path.
-            def _close_stale(c: httpx.AsyncClient = stale) -> None:
-                try:
-                    asyncio.ensure_future(c.aclose())
-                except Exception:  # noqa: BLE001 -- best-effort only
-                    logger.debug(
-                        "ChatlyticsClient: stale-client aclose schedule "
-                        "failed; relying on GC",
-                        exc_info=True,
-                    )
-
-            try:
-                self._bound_loop.call_soon_threadsafe(_close_stale)
-            except Exception:  # noqa: BLE001 -- best-effort cleanup only
-                logger.debug(
-                    "ChatlyticsClient: could not schedule stale-client close "
-                    "on its origin loop; relying on GC",
-                    exc_info=True,
-                )
-
-        self._client = self._build_client()
-        self._bound_loop = current
-        return self._client
+        """The client of the running loop, built on its first request."""
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            client = self._clients.get(loop)
+            if client is None or client.is_closed:
+                # A closed loop can't close its client any more: drop it, or every short-lived tool loop leaks one.
+                self._clients = {k: c for k, c in self._clients.items() if not k.is_closed()}
+                client = self._clients[loop] = self._build_client()
+            self._closed = False
+            return client
 
     # --- lifecycle ---------------------------------------------------
 
     async def aclose(self) -> None:
-        """Close the underlying httpx client (idempotent)."""
-        if self._client.is_closed:
-            return
-        await self._client.aclose()
+        """Close the clients of every loop (idempotent). Each one is closed on its own loop."""
+        current = asyncio.get_running_loop()
+        with self._lock:
+            clients, self._clients, self._closed = self._clients, {}, True
+        mine = clients.pop(current, None)
+        for loop, client in clients.items():
+            # A stopped loop never runs this, and a closed one refuses it: garbage collection is all that's left.
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(lambda c=client, on=loop: on.create_task(c.aclose()))
+        if mine is not None:
+            await mine.aclose()
 
     async def __aenter__(self) -> "ChatlyticsClient":
         return self
@@ -182,7 +112,7 @@ class ChatlyticsClient:
 
     @property
     def is_closed(self) -> bool:
-        return self._client.is_closed
+        return self._closed
 
     # --- verbs -------------------------------------------------------
 
