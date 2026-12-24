@@ -19,7 +19,7 @@ Future phases:
   ``_keep_typing`` heartbeat. HERMES-15 (v3.0 BREAKING) collapsed
   the v2.0 ``send_image`` / ``send_image_file`` split into one
   unified ``send_image(chat_id, resource: str | Path | bytes, ...)``;
-  ``send_image_file`` is gone.
+  ``send_image_file`` takes the same, for hermes-agent.
 - HERMES-05 -- full Chatlytics tool surface via ``ctx.register_tool``
 
 The upstream import block is wrapped in ``try/except ImportError`` so
@@ -476,31 +476,6 @@ def _read_inline_file(path: str) -> Tuple[bytes, str]:
     return content, os.path.basename(path) or "upload.bin"
 
 
-class _RemovedMethod:
-    """Descriptor that raises ``AttributeError`` on access.
-
-    Shadows an inherited base-class method so v3.0 BREAKING removals
-    surface as a clear migration error instead of silently inheriting
-    the base implementation. Used by :class:`ChatlyticsAdapter` to
-    block access to the removed ``send_image_file`` method (HERMES-15).
-
-    Compared to overriding ``__getattribute__``, the descriptor pays
-    its cost only at the removed-method's access site — all other
-    attribute lookups go through the normal C-level slot without
-    paying a per-access Python comparison.
-    """
-
-    def __init__(self, message: str) -> None:
-        self._message = message
-
-    def __get__(self, obj: Any, objtype: Any = None) -> Any:
-        raise AttributeError(self._message)
-
-    def __set_name__(self, owner: type, name: str) -> None:
-        # Stash the attribute name for nicer repr / introspection.
-        self._name = name
-
-
 # HERMES-10 (03-LOW-01 + PR-MED-01): webhook_path validation at __init__.
 # C0 + DEL control range; rejected so adapters fail fast on copy-paste glitches
 # and possible injection attempts. Module-level constant so the validator and
@@ -663,6 +638,9 @@ _BURST_CAP = re.compile(r"Send blocked: Burst cap reached \(\d+/\d+ in (\d+)s\)"
 _PARTIAL_ROUNDS = 3
 # The host sleeps at most this long itself; a longer wait makes it give the send up.
 _BURST_CAP_MAX_WAIT_S = 60.0
+
+
+_Resource = Union[str, Path, bytes, bytearray]
 
 
 def _burst_cap_wait(status_code: int, error: Optional[str]) -> Optional[float]:
@@ -5570,20 +5548,40 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             )
         return self._make_send_result(response)
 
+    async def _send_file(
+        self, chat_id: str, kind: str, from_host: Optional[_Resource], resource: Optional[_Resource], **options: Any
+    ) -> "SendResult":
+        """hermes-agent names the file by its own argument (``file_path``, ``image_url``, ...), the plugin's tools say
+        ``resource``. DO NOT rename the host's: it passes them by name, and a wrong one lost every attached file.
+        """
+        if resource is not None:
+            return await self._send_media_payload(chat_id, kind, resource, **options)
+        result = await self._send_media_payload(chat_id, kind, from_host, **options)
+        # Issue #41: the host sends a refused text again after the burst cap's window, but not a file.
+        # A refused send never left the server, so this can't send the file twice.
+        raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+        wait = None if result.success else _burst_cap_wait(403, result.error or str(raw.get("error") or ""))
+        if wait is None:
+            return result
+        logger.info("a file was refused by the burst cap; sending it again in %.0f s", wait)
+        await asyncio.sleep(wait)
+        return await self._send_media_payload(chat_id, kind, from_host, **options)
+
     async def send_image(
         self,
         chat_id: str,
-        resource: Union[str, Path, bytes, bytearray],
+        image_url: Optional[_Resource] = None,
         caption: Optional[str] = None,
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
         """Send an image as a native WhatsApp photo attachment.
 
         HERMES-15 (v3.0 BREAKING — library API): unified resource shape.
-        The v2.0/v2.1 ``send_image_file`` companion is GONE. Callers
-        pass ``resource`` in any of four forms; the adapter auto-detects
+        Callers pass ``resource`` in any of four forms; the adapter auto-detects
         which branch applies in :meth:`_resolve_media_url`:
 
         - ``http(s)://...`` ``str`` — used as ``mediaUrl`` directly.
@@ -5609,17 +5607,19 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         See CHANGELOG entry "BREAKING — adapter send_* unified resource
         shape" for migration guidance from v2.x callers.
         """
-        return await self._send_media_payload(
-            chat_id, "image", resource, caption=caption, metadata=metadata
+        return await self._send_file(
+            chat_id, "image", image_url, resource, caption=caption, metadata=metadata
         )
 
     async def send_animation(
         self,
         chat_id: str,
-        resource: Union[str, Path, bytes, bytearray],
+        animation_url: Optional[_Resource] = None,
         caption: Optional[str] = None,
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
         """Send an animated GIF / short MP4 as inline video.
@@ -5634,17 +5634,19 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         HERMES-15: ``resource`` accepts URL str, Path, string path, or
         bytes (auto-detected by :meth:`_resolve_media_url`).
         """
-        return await self._send_media_payload(
-            chat_id, "animation", resource, caption=caption, metadata=metadata
+        return await self._send_file(
+            chat_id, "animation", animation_url, resource, caption=caption, metadata=metadata
         )
 
     async def send_voice(
         self,
         chat_id: str,
-        resource: Union[str, Path, bytes, bytearray],
+        audio_path: Optional[_Resource] = None,
         caption: Optional[str] = None,
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
         """Send an audio file as a WhatsApp voice bubble (NOT media-player audio).
@@ -5662,17 +5664,19 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # caption is accepted for signature parity; voice bubbles
         # technically support it but the gateway hides captions in some
         # clients.  Pass it through anyway so the gateway can decide.
-        return await self._send_media_payload(
-            chat_id, "voice", resource, caption=caption, metadata=metadata
+        return await self._send_file(
+            chat_id, "voice", audio_path, resource, caption=caption, metadata=metadata
         )
 
     async def send_video(
         self,
         chat_id: str,
-        resource: Union[str, Path, bytes, bytearray],
+        video_path: Optional[_Resource] = None,
         caption: Optional[str] = None,
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
         """Send a video as inline playable media.
@@ -5680,18 +5684,20 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         HERMES-15: ``resource`` accepts URL str, Path, string path, or
         bytes (auto-detected by :meth:`_resolve_media_url`).
         """
-        return await self._send_media_payload(
-            chat_id, "video", resource, caption=caption, metadata=metadata
+        return await self._send_file(
+            chat_id, "video", video_path, resource, caption=caption, metadata=metadata
         )
 
     async def send_document(
         self,
         chat_id: str,
-        resource: Union[str, Path, bytes, bytearray],
+        file_path: Optional[_Resource] = None,
         caption: Optional[str] = None,
         file_name: Optional[str] = None,
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
         """Send a generic file as a downloadable WhatsApp document.
@@ -5709,39 +5715,19 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # shorter spelling.
         if file_name is None and "filename" in kwargs:
             file_name = kwargs.pop("filename")
-        return await self._send_media_payload(
+        return await self._send_file(
             chat_id,
             "document",
+            file_path,
             resource,
             caption=caption,
             filename=file_name,
             metadata=metadata,
         )
 
-    # HERMES-15 (v3.0 BREAKING): ``send_image_file`` was DELETED from
-    # the Chatlytics adapter. The unified :meth:`send_image` now
-    # accepts ``str | Path | bytes`` and auto-detects which branch to
-    # use via :meth:`_resolve_media_url`. No deprecation alias — clean
-    # break per operator preference.
-    #
-    # The base class ``BasePlatformAdapter.send_image_file`` provides
-    # a generic text-fallback default. To honor the "clean break"
-    # intent (no silent degradation to a text bubble), we shadow the
-    # inherited method with the ``_RemovedMethod`` descriptor below so
-    # v2.x callers see a clear ``AttributeError`` on upgrade with
-    # migration guidance, instead of an unexpected text-message side
-    # effect. Using a descriptor (rather than ``__getattribute__``)
-    # keeps the cost paid only at the removed-method's access site —
-    # all other attribute lookups continue through the C-level slot
-    # without paying a per-access Python comparison.
-    send_image_file = _RemovedMethod(
-        "ChatlyticsAdapter.send_image_file was removed in v3.0 "
-        "(HERMES-15). Use adapter.send_image(chat_id, resource: "
-        "str | Path | bytes) — the unified method auto-detects "
-        "URL vs local-file vs raw-bytes inputs. See the v3.0 "
-        "CHANGELOG entry 'BREAKING — adapter send_* unified "
-        "resource shape' for migration guidance."
-    )
+    async def send_image_file(self, chat_id: str, image_path: _Resource, *args: Any, **kwargs: Any) -> "SendResult":
+        """hermes-agent sends a local picture with this one. DO NOT remove it again: without it the picture is lost."""
+        return await self.send_image(chat_id, image_path, *args, **kwargs)
 
     # --- UX polish (HERMES-04 + HERMES-08 BL-01 fix) -----------------------
 

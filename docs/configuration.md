@@ -221,6 +221,10 @@ Hermes still sees a command); the metadata flag is still set.
 
 ## Security: filePath upload allowlist (`CHATLYTICS_UPLOAD_ALLOWED_ROOTS`)
 
+**This also covers files the agent attaches to a reply** (hermes-agent's `MEDIA:<path>`), such as a report or a picture it
+made. For those to arrive, the folder they are written to must be in the list. Otherwise the chat gets hermes-agent's
+"couldn't deliver" notice, and the log says why.
+
 The 5 media tools (`chatlytics_send_image`, `chatlytics_send_voice`,
 `chatlytics_send_video`, `chatlytics_send_file`,
 `chatlytics_send_animation`) accept an optional `filePath` parameter that
