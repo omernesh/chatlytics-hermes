@@ -114,6 +114,10 @@ async def post_send(
         code = payload.get("code") if isinstance(payload, dict) else None
         if code == "send_outcome_unknown":
             raise DeliveryUnknown("WhatsApp did not answer")
+        if code == "upload_not_found" and (lost or waits):
+            # The server restarted in the middle of the send, and its upload went with it. Only on the first try does
+            # this mean that nothing was sent. DO NOT return it here: the caller would upload and send again.
+            raise DeliveryUnknown("the server restarted")
         if uploaded and payload is not None and response.status_code >= 500 and repeats < len(_BACKOFF_S):
             # The upload contract: after any 5xx, the same body and id again. ``lost`` makes the last one be looked up.
             lost = lost or f"HTTP {response.status_code}"
