@@ -88,6 +88,7 @@ from .inbound import (
     TURN_BOT_KEY,
     ChatOrder,
     delivery_key,
+    envelope_to_body,
     forget_delivery,
     is_duplicate_delivery,
     make_deduplicator,
@@ -672,42 +673,6 @@ def _merge_media_and_text(media_event: Any, text_event: Any) -> Any:
         for k, v in changes.items():
             setattr(text_event, k, v)
         return text_event
-
-
-def _envelope_to_body(
-    env: Dict[str, Any], *, text: Optional[str] = None
-) -> Dict[str, Any]:
-    """Translate one InboundEnvelope into a webhook-shaped body.
-
-    v4.5.1 (review-d3 X20): single implementation shared by
-    ``_dispatch_envelope`` (message dispatch) and ``_control_event``
-    (control-envelope SessionSource derivation) — previously two hand-kept
-    copies with a "keep in sync!" comment. The shape feeds
-    :func:`inbound.normalize_payload`, so the SessionSource (and therefore
-    the hermes session key) is identical on both paths by construction.
-
-    ``text`` overrides the envelope's text (control events pass a cosmetic
-    "/new" / "/stop" label; message dispatch uses the envelope's own text).
-    """
-    return {
-        "chatId": env["entity_jid"],          # required by normalize_payload
-        # Prefer the server's agent-facing copy (`agent_text`) — it carries the
-        # data-framing directive + the media fold (`[media] mime=.. url=<bot
-        # media proxy>` for file messages). `text` is the raw ROUTING body
-        # (may be empty for captionless media); the server intends agent_text
-        # as "the copy the agent receives" (v4.2 INJ-08 / CR-01).
-        "text": (env.get("agent_text") or env.get("text", "")) if text is None else text,
-        "senderId": env.get("sender_jid"),
-        # #5 review: no bare "dm" default here — normalize_payload's
-        # derive_chat_type decides from the chat JID first (a @g.us chat is a
-        # group whatever chat_type says), then this declared value.
-        "chatType": (
-            "channel"
-            if env.get("chat_type") == "newsletter"
-            else env.get("chat_type")
-        ),
-        "session": env.get("session_id"),
-    }
 
 
 # This guard does not only trip when hermes-agent is absent. The trip can be
@@ -2628,7 +2593,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # exactly what /retry exists to re-run.
         self._remember_last_message(env)
 
-        body = _envelope_to_body(env)
+        body = envelope_to_body(env)
         # Thread the WAHA session BEFORE dispatch so the reply path resolves
         # it. InboundEnvelope always carries session_id.
         # chatlytics#956: a summon names its own session (_build_send_body), so it must not change
@@ -2978,7 +2943,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
     def _control_event(self, env: Dict[str, Any], text: str) -> Any:
         """Build a MessageEvent (for its SessionSource) from a control envelope.
 
-        Shares :func:`_envelope_to_body` with :meth:`_dispatch_envelope`
+        Shares :func:`envelope_to_body` with :meth:`_dispatch_envelope`
         (v4.5.1 review-d3 X20 dedup — previously two hand-kept copies) so
         the SessionSource — and therefore the session key — derived for a
         control envelope is IDENTICAL to the one the chat's normal messages
@@ -2986,7 +2951,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         agent; it only feeds harness APIs that take an event/source).
         """
         return normalize_payload(
-            _envelope_to_body(env, text=text), self.platform, build_source=self.build_source
+            envelope_to_body(env, text=text), self.platform, build_source=self.build_source
         )
 
     def _control_session_key(self, source: Any) -> str:
@@ -5804,26 +5769,27 @@ def _note_summon_adapter(key: str, adapter: "ChatlyticsAdapter") -> None:
 
 
 def _live_adapter_of_turn(tool: str) -> Optional["ChatlyticsAdapter"]:
-    """The adapter of the running turn's profile; a turn that names none gets the default profile's.
+    """The adapter of the running turn's profile, or None (the tool's not-connected error).
 
     chatlytics#956: DO NOT use the slot while several adapters are live. It holds whichever connected
     last, so a turn with no adapter of its own would run on another bot's bearer and the hub would move
-    its send to that bot's number. No adapter is the tool's not-connected error. The slot stays for the
-    one-adapter gateway, whose adapter may serve a turn of a profile it isn't keyed under.
+    its send to that bot's number. DO NOT use the default profile's for a turn whose profile isn't known
+    either: that is another bot, and other upload folders (#85). The slot stays for the one-adapter
+    gateway, whose adapter may serve a turn of a profile it isn't keyed under.
     """
     profile = read_scope.tool_turn_profile()
-    adapter = _LIVE_BY_PROFILE.get("" if profile is None else profile)
-    several = len(_LIVE_BY_PROFILE) > 1
-    if profile is None and several:
-        # A cron job binds no session, and neither does a thread that lost the context. Whose turn this
-        # is can't be known here, so a wrong pick has to show. DO NOT add the tool's arguments.
+    if profile is not None and profile in _LIVE_BY_PROFILE:
+        return _LIVE_BY_PROFILE[profile]
+    if len(_LIVE_BY_PROFILE) <= 1:
+        return _LIVE_ADAPTERS.get("chatlytics")
+    if profile is None:
+        # A thread that lost the context, or a host that doesn't say whose secrets are bound. It has to
+        # show. DO NOT add the tool's arguments.
         logger.warning(
-            "chatlytics#956: tool %s has no profile on its turn with %d adapters live, using %s",
-            tool, len(_LIVE_BY_PROFILE), "the default profile's" if adapter is not None else "none (not connected)",
+            "chatlytics#956: tool %s has no profile on its turn with %d adapters live, refused (not connected)",
+            tool, len(_LIVE_BY_PROFILE),
         )
-    if adapter is not None:
-        return adapter
-    return None if several else _LIVE_ADAPTERS.get("chatlytics")
+    return None
 
 
 def _make_tool_handler(ctx: Any, name: str, handler: Any) -> Any:

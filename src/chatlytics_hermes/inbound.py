@@ -27,7 +27,7 @@ import hmac
 import logging
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from aiohttp import web
 
@@ -126,6 +126,66 @@ def derive_chat_type(chat_id: Any, declared: Any, is_group: Any = None) -> str:
     return d if d else "dm"
 
 
+def envelope_to_body(
+    env: Dict[str, Any], *, text: Optional[str] = None
+) -> Dict[str, Any]:
+    """Translate one InboundEnvelope into a webhook-shaped body.
+
+    v4.5.1 (review-d3 X20): single implementation shared by
+    ``_dispatch_envelope`` (message dispatch) and ``_control_event``
+    (control-envelope SessionSource derivation) — previously two hand-kept
+    copies with a "keep in sync!" comment. The shape feeds
+    :func:`normalize_payload`, so the SessionSource (and therefore
+    the hermes session key) is identical on both paths by construction.
+
+    ``text`` overrides the envelope's text (control events pass a cosmetic
+    "/new" / "/stop" label; message dispatch uses the envelope's own text).
+    """
+    return {
+        "chatId": env["entity_jid"],          # required by normalize_payload
+        # Prefer the server's agent-facing copy (`agent_text`) — it carries the
+        # data-framing directive + the media fold (`[media] mime=.. url=<bot
+        # media proxy>` for file messages). `text` is the raw ROUTING body
+        # (may be empty for captionless media); the server intends agent_text
+        # as "the copy the agent receives" (v4.2 INJ-08 / CR-01).
+        "text": (env.get("agent_text") or env.get("text", "")) if text is None else text,
+        "senderId": env.get("sender_jid"),
+        # #5 review: no bare "dm" default here — normalize_payload's
+        # derive_chat_type decides from the chat JID first (a @g.us chat is a
+        # group whatever chat_type says), then this declared value.
+        "chatType": (
+            "channel"
+            if env.get("chat_type") == "newsletter"
+            else env.get("chat_type")
+        ),
+        "session": env.get("session_id"),
+    }
+
+
+def webhook_body(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """``payload`` with the camelCase fields added when it is a bot's own envelope (chatlytics-hermes#59).
+
+    A bot with a ``webhook_url`` gets the same snake_case envelope the bot stream carries, without
+    ``chatId``. Three other deliveries look like it and must never become a turn, so they are left
+    alone and refused for the missing ``chatId``: a webhook rule's copy (``rule_id``), which also covers
+    messages the bot was not asked to answer, the bot's own sends (``direction``), which would make it
+    answer itself, and any event that is not a message.
+    """
+    dispatch = payload.get("dispatch")
+    if (
+        payload.get("chatId")
+        or not payload.get("entity_jid")
+        or not isinstance(dispatch, dict)
+        or dispatch.get("reason") in ("webhook-rule", "bot-send")
+        or "rule_id" in payload
+        or "direction" in payload
+        or payload.get("event", "message") != "message"
+        or payload.get("kind") not in (None, "message")
+    ):
+        return payload
+    return {**payload, **envelope_to_body(payload), "messageId": payload.get("message_id")}
+
+
 # WhatsApp's address forms: a number (a group's or a device's can have a second part), or "status" for the
 # status feed, then a known domain. A bare number is accepted too. ``\Z``, not ``$``, which lets a final
 # newline through.
@@ -137,18 +197,30 @@ _JID = re.compile(
 )
 
 
-def bad_unsigned_id(body: Dict[str, Any]) -> Optional[str]:
-    """The id field of an unsigned webhook that is not a WhatsApp id, or None (chatlytics-hermes#60).
+# "newsletter" and "broadcast" are the server's words, the others the host's.
+_CHAT_TYPES = frozenset({"dm", "group", "channel", "thread", "newsletter", "broadcast"})
+_HTTP_URL = re.compile(r"https?://[^\s/\x00-\x1f\x7f][^\s\x00-\x1f\x7f]*\Z", re.IGNORECASE)
 
-    The host writes the raw chat and sender ids into the system prompt, so any other text here
-    would let whoever can reach the port write into it.
+
+def bad_unsigned_field(body: Dict[str, Any]) -> Optional[str]:
+    """What is wrong with a field of an unsigned webhook, or None (chatlytics-hermes#60, #7).
+
+    The host writes the raw chat and sender ids into the system prompt and the chat type into the
+    session key, and it opens a media address that is a path as a file of this machine. Whoever can
+    reach the port could use any of them. The answer names the field, never the value.
     """
     for field in ("chatId", "senderId"):
         value = body.get(field)
         if value in (None, ""):  # normalize_payload answers a missing chatId
             continue
         if not isinstance(value, str) or not _JID.match(value):
-            return field
+            return f"'{field}' is not a WhatsApp id"
+    value = body.get("chatType")
+    if value not in (None, "") and not (isinstance(value, str) and value in _CHAT_TYPES):
+        return "'chatType' is not a known chat type"
+    value = body.get("mediaUrl")
+    if value not in (None, "") and not (isinstance(value, str) and _HTTP_URL.match(value)):
+        return "'mediaUrl' is not an http(s) address"
     return None
 
 
@@ -242,23 +314,24 @@ def normalize_payload(
     )
 
 
+#: How far a signed webhook's timestamp may be from this host's clock. The server's retries end within
+#: about half a minute and carry the first attempt's timestamp.
+SIGNATURE_MAX_AGE_S = 300
+
+
 def verify_hmac(
     secret: str,
     body: bytes,
     provided_signature: Optional[str],
 ) -> bool:
-    """Verify ``X-Chatlytics-Signature`` against HMAC-SHA256 of ``body``.
+    """Whether ``provided_signature`` is the HMAC-SHA256 of ``body``.
 
     ``hmac.compare_digest`` makes the comparison constant-time, so a
     mismatched signature does not leak per-byte timing information.
     Returns False on any malformed input (missing signature, wrong
     length, non-hex characters).
 
-    TODO(#6): body-only HMAC is replayable — chatlytics signs v1 only
-    (no timestamp / v2 header exists today). Once it sends a timestamped v2
-    signature, verify it within ±5 min and apply the owner pin only on a
-    fresh v2. TODO(#7): chatlytics sends ``sha256=<hex>``; this compare
-    expects bare hex.
+    chatlytics sends ``sha256=<hex>`` (#7); bare hex is accepted too, as before.
     """
     if not provided_signature:
         return False
@@ -266,9 +339,28 @@ def verify_hmac(
         secret.encode("utf-8"), body, hashlib.sha256
     ).hexdigest()
     try:
-        return hmac.compare_digest(expected, provided_signature.strip().lower())
+        return hmac.compare_digest(expected, provided_signature.strip().lower().removeprefix("sha256="))
     except (TypeError, ValueError):
         return False
+
+
+def signature_problem(secret: str, body: bytes, headers: Mapping[str, str]) -> Optional[str]:
+    """Why a webhook's signature is refused, or None when it is good (chatlytics-hermes#6).
+
+    ``X-Chatlytics-Signature-V2`` covers ``<X-Chatlytics-Timestamp>.<body>``, so a captured post is
+    good for a few minutes only. The server sends the body-only ``X-Chatlytics-Signature`` as well.
+    DO NOT accept that one alone: whoever captured a post could drop the V2 headers and replay it.
+    """
+    stamp = (headers.get("X-Chatlytics-Timestamp") or "").strip()
+    signature = headers.get("X-Chatlytics-Signature-V2")
+    if not signature or not re.fullmatch(r"[0-9]{1,12}", stamp):
+        return "no timestamped signature (X-Chatlytics-Signature-V2 and X-Chatlytics-Timestamp)"
+    if not verify_hmac(secret, stamp.encode("ascii") + b"." + body, signature):
+        return "HMAC signature mismatch"
+    age = time.time() - int(stamp)
+    if abs(age) > SIGNATURE_MAX_AGE_S:
+        return f"signed {age:.0f} s ago: an old post sent again, or this host's clock is wrong"
+    return None
 
 
 class _FallbackDeduplicator:
@@ -428,12 +520,9 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
         # Optional HMAC verification.
         secret = getattr(adapter, "webhook_secret", None)
         if secret:
-            provided = request.headers.get("X-Chatlytics-Signature")
-            if not verify_hmac(secret, body_bytes, provided):
-                logger.warning(
-                    "Rejecting webhook: HMAC signature mismatch from %s",
-                    request.remote,
-                )
+            problem = signature_problem(secret, body_bytes, request.headers)
+            if problem:
+                logger.warning("Rejecting webhook from %s: %s", request.remote, problem)
                 return web.json_response(
                     {"error": "invalid signature"}, status=401
                 )
@@ -448,13 +537,26 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
             return web.json_response(
                 {"error": "payload must be a JSON object"}, status=400
             )
+        body = webhook_body(payload)
+        is_bot_envelope = body is not payload
+        payload = body
 
         if not secret:
-            bad = bad_unsigned_id(payload)
+            if is_bot_envelope and payload.get("trigger_source") == FROM_ME:
+                # chatlytics-hermes#59: the server's own summon. Unsigned it can't be believed, and as an
+                # ordinary turn its answer would leave on the owner's session, not the bot's.
+                # DO NOT let it run. 400: the server doesn't retry it.
+                logger.warning(
+                    "Rejecting unsigned webhook: it says the owner summoned this turn, which can't be verified "
+                    "without CHATLYTICS_WEBHOOK_SECRET. Set the secret or use pull mode "
+                    "(CHATLYTICS_INBOUND_MODE=longpoll)."
+                )
+                return web.json_response({"error": "a summon needs a signed webhook"}, status=400)
+            bad = bad_unsigned_field(payload)
             if bad:
                 # The value itself is not logged: it is whatever the poster typed.
-                logger.warning("Rejecting unsigned webhook: '%s' is not a WhatsApp id", bad)
-                return web.json_response({"error": f"'{bad}' is not a WhatsApp id"}, status=400)
+                logger.warning("Rejecting unsigned webhook: %s", bad)
+                return web.json_response({"error": bad}, status=400)
 
         try:
             event = normalize_payload(
@@ -471,7 +573,8 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
         _dkey = delivery_key(
             event.source.chat_id,
             payload.get("messageId"),
-            payload.get("trigger_source"),
+            # Unsigned it isn't a summon, and has no ledger of its own, so it is deduplicated here.
+            payload.get("trigger_source") if secret else None,
             edited=payload.get("edited"),
             ts=payload.get("ts"),
             session=payload.get("session") or payload.get("sessionName") or payload.get("waha_session"),
@@ -683,12 +786,10 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
         try:
             body_bytes = await request.read()
             secret = getattr(adapter, "webhook_secret", None)
-            if not secret or verify_hmac(
-                secret, body_bytes, request.headers.get("X-Chatlytics-Signature")
-            ):
+            if not secret or not signature_problem(secret, body_bytes, request.headers):
                 peeked = await request.json()
                 if isinstance(peeked, dict):
-                    chat_id = _gate_key(peeked.get("chatId"))
+                    chat_id = _gate_key(webhook_body(peeked).get("chatId"))
         except Exception:  # noqa: BLE001 -- _process owns every error response
             chat_id = None
         state: Dict[str, Any] = {}

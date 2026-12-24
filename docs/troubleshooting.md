@@ -136,7 +136,8 @@ session is pinned server-side and this error should not occur.
 
 Without `CHATLYTICS_WEBHOOK_SECRET`, `chatId` and `senderId` must be WhatsApp ids such as `15551234567@c.us`,
 `123456789012345@lid` or `120363000000000000@g.us`. The host writes both into the system prompt, so anything else
-is refused. Your own test posts need real-looking ids too.
+is refused. Your own test posts need real-looking ids too. In the same way a `chatType` must be `dm`, `group`,
+`channel`, `thread`, `newsletter` or `broadcast`, and a `mediaUrl` an http(s) address.
 
 ### Local file upload returns "Permission denied: Local file uploads are disabled"
 

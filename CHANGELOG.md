@@ -2,6 +2,18 @@
 
 ### Fixed
 
+- **A captured webhook can't be sent again later (#6).** With `CHATLYTICS_WEBHOOK_SECRET` set, the plugin checks
+  `X-Chatlytics-Signature-V2`, which includes the time, and refuses a post signed more than 5 minutes ago.
+  A post with only the older `X-Chatlytics-Signature` gets a 401.
+- **`CHATLYTICS_WEBHOOK_SECRET` works (#7).** The server signs a webhook with `sha256=<hex>`. The plugin compared
+  that with the bare hex, so with a secret set every message got a 401. Both forms are accepted now.
+- **An unsigned webhook's chat type and media address are checked too.** Without a secret, a `chatType` that isn't a
+  known one, or a `mediaUrl` that isn't an http(s) address, now gets a 400. hermes-agent opens a media address that
+  is a path as a local file.
+- **A bot whose own `webhook_url` points at the plugin gets its messages (#59).** The server sends that address
+  the bot stream's envelope, which has no `chatId`, so every message got a 400. Webhook rules and the bot's own
+  sent messages have a similar body and are still refused, so they can't start a turn. So is a summon on an
+  unsigned webhook.
 - **An unsigned webhook can no longer put its own text into the system prompt (#60).** hermes-agent writes the
   raw chat and sender ids there. Without `CHATLYTICS_WEBHOOK_SECRET`, a webhook whose `chatId` or `senderId` isn't
   a WhatsApp id now gets a 400, and its `channel_prompt` is ignored. `channel_prompts` from `config.yaml` still apply.
@@ -23,6 +35,11 @@
   upload is refused. The inbound mode, transport, session, status bubble, sender id, media marker and media wait
   settings follow the same rule. **Check before upgrading:** an extra profile that relied on the default profile's
   `CHATLYTICS_INBOUND_MODE=longpoll` must set it itself, or it waits for webhooks and receives nothing.
+- **A cron job of an extra profile uses its own bot and upload folders (#85).** With
+  `gateway.multiplex_profiles: true` and several bots connected, its `chatlytics_*` tools ran on the default
+  profile's bot, with the default profile's upload folders. They now run on the bot of the job's profile. If
+  that bot isn't connected, or the host doesn't say whose job it is, the tool answers "not connected" and
+  nothing is sent.
 - **A turn that is answered without the owner's memory stays without it when it runs out of steps.** The
   host then asks the model for a closing summary, past the point where this plugin removes the memory.
   Such a turn now replies "I ran out of steps before I could finish this. Send another message and I'll
