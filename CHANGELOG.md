@@ -13,6 +13,12 @@
 - **A local file that is too large gets a clear error.** The server takes at most 764 KB for a file from disk. The
   plugin sent any size, and the agent only read "Request body too large". It now says the limit and what to do
   instead, before sending. A file sent as a link can be larger, as before.
+- **`hermes chatlytics setup` (#107, #109).** It asks a new user for what is missing: the bot token, how messages arrive
+  and the owner's number. It sets pull mode for a bot without a webhook address, and never changes a setting that
+  is there. The default mode stays `webhook`. Also in `hermes gateway setup`.
+- **The setup docs match the plugin (#110).** They said v4.7.0, hermes-agent below 1.0, settings removed in v5.0 and an
+  upload route that doesn't exist. New: who may talk to the bot, and pairing codes. Tests compare the version,
+  the host versions and the number of tools with `plugin.yaml`.
 - **`hermes chatlytics doctor` (#108).** The documented start, `python -m chatlytics_hermes.doctor`, failed after the
   recommended install. The check now runs as a hermes command and reads the profile's `.env` and `config.yaml`. The
   bot token in `.env` was reported as missing.

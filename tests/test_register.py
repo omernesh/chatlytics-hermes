@@ -94,6 +94,7 @@ def test_register_declares_hermes_04_hooks() -> None:
     assert callable(entry.get("standalone_sender_fn"))
     assert callable(entry.get("env_enablement_fn"))
     assert callable(entry.get("check_fn"))
+    assert callable(entry.get("setup_fn"))  # `hermes gateway setup` (issue #107)
     # check_fn should be safe to call and return True (deps are pre-imported).
     assert entry["check_fn"]() is True
 
@@ -102,7 +103,6 @@ def test_register_declares_hermes_04_hooks() -> None:
         "apply_yaml_config_fn",
         "validate_config",
         "is_connected",
-        "setup_fn",
         "allowed_users_env",
         "allow_all_env",
     }

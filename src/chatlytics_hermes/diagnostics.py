@@ -173,7 +173,7 @@ def inbound_warning(mode: str, me: Any) -> Optional[str]:
         return None
     return (
         "inbound_mode is 'webhook' (the default) and this bot has no webhook address, so it probably gets no messages. "
-        "Set CHATLYTICS_INBOUND_MODE=longpoll and restart the gateway. It is fine only if a webhook subscription on "
+        "Set CHATLYTICS_INBOUND_MODE=longpoll (`hermes chatlytics setup` does it) and restart the gateway. It is fine only if a webhook subscription on "
         "the server posts to this gateway."
     )
 

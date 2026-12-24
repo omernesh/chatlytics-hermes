@@ -158,6 +158,5 @@ and the adapter omits the `session` field entirely.
 In legacy mode the adapter resolves it per-send: (1) the per-chat session
 recorded from inbound (the webhook handler records a payload's top-level
 `session`; every stream envelope carries `session_id`), then (2) the
-`CHATLYTICS_SESSION` / `extra.session` fallback (deprecated v4.5.8 — will
-be removed in v5.0). When neither is available the send fails loudly with
+`CHATLYTICS_SESSION` / `extra.session` fallback (deprecated v4.5.8). When neither is available the send fails loudly with
 an operator-actionable error instead of silently dropping the reply.

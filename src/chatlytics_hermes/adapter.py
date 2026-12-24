@@ -1242,7 +1242,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # AND bot-token auth is in use (the env var is a no-op in that path).
         if _session_env and self._auth_token and self._auth_token.startswith("sk_bot_"):
             logger.warning(
-                "CHATLYTICS_SESSION is deprecated and will be removed in v5.0; "
+                "CHATLYTICS_SESSION is deprecated; "
                 "bot tokens pin the session server-side."
             )
 
@@ -6330,6 +6330,12 @@ def _create_adapter(cfg: Any) -> "ChatlyticsAdapter":
     return adapter_cls(cfg)
 
 
+def _interactive_setup() -> None:
+    from .setup import setup
+
+    setup()
+
+
 def _register_impl(ctx: Any) -> None:
     """Actual registration body — see :func:`register` (the public entry
     point, which wraps this in the v4.2.0 P3 loud-failure guard).
@@ -6379,6 +6385,7 @@ def _register_impl(ctx: Any) -> None:
         # cron`` running in a separate process from ``hermes gateway``
         # can fire deliveries without an active adapter.
         standalone_sender_fn=_standalone_send,
+        setup_fn=_interactive_setup,  # Chatlytics in `hermes gateway setup`
         # Issue #67: `hermes send -t chatlytics:<WhatsApp id>` was refused without it.
         **_target_syntax_hook(),
     )
@@ -6386,7 +6393,7 @@ def _register_impl(ctx: Any) -> None:
     # `hermes chatlytics doctor` (issue #108): the only start that works from a directory install.
     register_cli = getattr(ctx, "register_cli_command", None)
     if callable(register_cli):
-        register_cli("chatlytics", "Check the Chatlytics WhatsApp plugin", doctor.setup_cli, doctor.run_cli)
+        register_cli("chatlytics", "Set up and check the Chatlytics WhatsApp plugin", doctor.setup_cli, doctor.run_cli)
 
     # --- HERMES-05: tool surface -------------------------------------
     # Iterate the locked-24 TOOLS registry (v4.7.0 added
