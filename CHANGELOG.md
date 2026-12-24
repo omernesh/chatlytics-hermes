@@ -19,6 +19,8 @@
   local file can still be at most 764 KB. If the burst
   cap refuses a file, it is sent again after the cap's window, as replies already are (#41). All files to a chat together
   wait at most a minute. Speech arrives as a voice message, music and other audio as a file.
+- **When a file in a reply is too big, the chat says so,** with its size and how big it may be. Until now it only said that
+  the file couldn't be delivered. Several pictures that are too big share one message.
 - **A late `/approve` can no longer approve another command.** When hermes-agent passed no id with a request (versions
   before 0.22.6), the answer to a timed-out one went to the oldest request still open in that session. It now reaches the
   request you were shown, or none.

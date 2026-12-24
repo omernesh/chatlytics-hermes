@@ -253,5 +253,7 @@ folder too.
 **Audio.** Speech arrives as a voice message, and other audio, such as an MP3, as a file.
 
 **Size limit.** A local file can be at most 764 KB, because it travels inside the send request, which the server
-limits to 1 MB. A larger one isn't sent, and the agent is told so. A file sent as a link (`mediaUrl`) has the
+limits to 1 MB. A larger one isn't sent. The agent is told so when it used a tool. For a file in a reply, the chat gets
+a message with the file's size and the limit, unless warnings are turned off in hermes-agent. If hermes-agent's language
+isn't English, that is its own message with only the name and sizes added. A file sent as a link (`mediaUrl`) has the
 server's higher limit for its type.
