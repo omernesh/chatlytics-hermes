@@ -5709,26 +5709,27 @@ def _note_summon_adapter(key: str, adapter: "ChatlyticsAdapter") -> None:
 
 
 def _live_adapter_of_turn(tool: str) -> Optional["ChatlyticsAdapter"]:
-    """The adapter of the running turn's profile; a turn that names none gets the default profile's.
+    """The adapter of the running turn's profile, or None (the tool's not-connected error).
 
     chatlytics#956: DO NOT use the slot while several adapters are live. It holds whichever connected
     last, so a turn with no adapter of its own would run on another bot's bearer and the hub would move
-    its send to that bot's number. No adapter is the tool's not-connected error. The slot stays for the
-    one-adapter gateway, whose adapter may serve a turn of a profile it isn't keyed under.
+    its send to that bot's number. DO NOT use the default profile's for a turn whose profile isn't known
+    either: that is another bot, and other upload folders (#85). The slot stays for the one-adapter
+    gateway, whose adapter may serve a turn of a profile it isn't keyed under.
     """
     profile = read_scope.tool_turn_profile()
-    adapter = _LIVE_BY_PROFILE.get("" if profile is None else profile)
-    several = len(_LIVE_BY_PROFILE) > 1
-    if profile is None and several:
-        # A cron job binds no session, and neither does a thread that lost the context. Whose turn this
-        # is can't be known here, so a wrong pick has to show. DO NOT add the tool's arguments.
+    if profile is not None and profile in _LIVE_BY_PROFILE:
+        return _LIVE_BY_PROFILE[profile]
+    if len(_LIVE_BY_PROFILE) <= 1:
+        return _LIVE_ADAPTERS.get("chatlytics")
+    if profile is None:
+        # A thread that lost the context, or a host that doesn't say whose secrets are bound. It has to
+        # show. DO NOT add the tool's arguments.
         logger.warning(
-            "chatlytics#956: tool %s has no profile on its turn with %d adapters live, using %s",
-            tool, len(_LIVE_BY_PROFILE), "the default profile's" if adapter is not None else "none (not connected)",
+            "chatlytics#956: tool %s has no profile on its turn with %d adapters live, refused (not connected)",
+            tool, len(_LIVE_BY_PROFILE),
         )
-    if adapter is not None:
-        return adapter
-    return None if several else _LIVE_ADAPTERS.get("chatlytics")
+    return None
 
 
 def _make_tool_handler(ctx: Any, name: str, handler: Any) -> Any:
