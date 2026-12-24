@@ -17,6 +17,8 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 import httpx
 
+from .burst_cap import Pace
+
 from ._version import __version__
 
 logger = logging.getLogger("chatlytics_hermes.client")
@@ -57,6 +59,7 @@ class ChatlyticsClient:
         self.timeout: float = float(timeout)
         self.media_paused_until: Dict[str, float] = {}  # by media type, time.monotonic(); see pictures.py
         self.media_held: List[Tuple[float, float]] = []  # when each recent download ended, and how long it took
+        self.pace = Pace()
         self._headers: Dict[str, str] = {
             "Authorization": f"Bearer {api_key}",
             "User-Agent": user_agent,

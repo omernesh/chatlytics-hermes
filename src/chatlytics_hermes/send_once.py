@@ -80,9 +80,18 @@ async def _look_up(client: Any, request_id: str) -> Dict[str, Any]:
 async def post_send(client: Any, body: Dict[str, Any], *, timeout: Optional[httpx.Timeout] = None) -> httpx.Response:
     """One logical send. Returns the server's answer, or raises.
 
-    ``client`` is a ``ChatlyticsClient`` or an ``httpx.AsyncClient``. Raises :class:`DeliveryUnknown` when the
+    ``client`` is a ``ChatlyticsClient`` or an ``httpx.AsyncClient``. A ``ChatlyticsClient`` counts its sends,
+    see burst_cap.py. Raises :class:`DeliveryUnknown` when the
     message may have been delivered, and any other ``httpx.RequestError`` when it certainly was not.
     """
+    response = await _post_once(client, body, timeout)
+    pace = getattr(client, "pace", None)
+    if pace is not None:
+        pace.note(body, response.status_code, response.text, _json(response))
+    return response
+
+
+async def _post_once(client: Any, body: Dict[str, Any], timeout: Optional[httpx.Timeout]) -> httpx.Response:
     request_id = uuid.uuid4().hex
     headers = {"Idempotency-Key": request_id}
     if timeout is None:

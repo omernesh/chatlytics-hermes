@@ -78,6 +78,7 @@ from aiohttp import web
 
 from ._version import __version__
 from .host_names import APPROVAL, CLARIFY, host_attr
+from .burst_cap import burst_cap_wait as _burst_cap_wait
 from .client import ChatlyticsClient, USER_AGENT
 from .diagnostics import (
     check_hermes_agent_version,
@@ -472,29 +473,61 @@ def _shown_size(size: int) -> str:
     return f"{size / 1024 / 1024:.1f} MB" if size >= 1024 * 1024 else f"{-(-size // 1024)} KB"
 
 
-def _too_big_line(kind: str, resource: Any, answer: Any) -> Optional[str]:
+class _Shown(NamedTuple):
+    """How the chat hears about a file: hermes-agent's word for its kind, and its name in the chat."""
+
+    host_kind: str
+    name: str
+
+
+def _shown_file(kind: str, resource: Any) -> _Shown:
+    english, host_kind = {
+        "voice": ("a voice message", "audio"), "image": ("a picture", "image"), "document": ("a file", "file"),
+    }.get(kind, ("a video", "video"))
+    # A link's own name can be long or hold a key, so only a local file is named.
+    if kind != "voice" and not isinstance(resource, (bytes, bytearray)) and not _is_link(resource):
+        return _Shown(host_kind, "`" + re.sub(r"[`\s]+", " ", os.path.basename(str(resource))) + "`")
+    if _host_speaks_english():
+        return _Shown(host_kind, english)
+    return _Shown(host_kind, _host_text("media_kind." + host_kind) or "\U0001f4ce")
+
+
+def _too_big_line(file: _Shown, answer: Any) -> Optional[str]:
     """What to tell the chat about a file over a size limit, ``None`` if ``answer`` is another failure.
 
     ``answer`` is the server's refusal, or ``FileTooLarge.answer``, which has the same shape.
     """
     if not isinstance(answer, dict) or answer.get("error") != "media_too_large":
         return None
-    name = _shown_name(kind, resource)
-    size, limit = answer.get("file_bytes"), answer.get("limit_bytes")
-    if not isinstance(limit, int):
-        return f"I couldn't send {name}: it's too big."
-    if not isinstance(size, int):
-        return f"I couldn't send {name}: it's bigger than {_shown_size(limit)}, the most I can send."
-    return f"I couldn't send {name}: it's {_shown_size(size)}, and the most I can send is {_shown_size(limit)}."
+    size, limit = (_shown_size(n) if isinstance(n, int) else "" for n in (answer.get("file_bytes"), answer.get("limit_bytes")))
+    if not _host_speaks_english():
+        # Only what needs no words: hermes-agent's own sentence goes before it.
+        return f"{file.name}: " + (f"{size} > {limit}".strip() if limit else "> ?")
+    if not limit:
+        return f"I couldn't send {file.name}: it's too big."
+    if not size:
+        return f"I couldn't send {file.name}: it's bigger than {limit}, the most I can send."
+    return f"I couldn't send {file.name}: it's {size}, and the most I can send is {limit}."
 
 
-def _shown_name(kind: str, resource: Any) -> str:
-    """What the chat calls a file."""
-    name = {"voice": "a voice message", "image": "a picture", "document": "a file"}.get(kind, "a video")
-    # A link's own name can be long or hold a key, so only a local file is named.
-    if kind != "voice" and not isinstance(resource, (bytes, bytearray)) and not _is_link(resource):
-        name = "`" + re.sub(r"[`\s]+", " ", os.path.basename(str(resource))) + "`"
-    return name
+def _host_speaks_english() -> bool:
+    try:
+        from agent.i18n import get_language
+
+        return str(get_language()).lower().startswith("en")
+    except Exception:  # noqa: BLE001 -- a host without a language setting
+        return True
+
+
+def _host_text(key: str, **values: str) -> str:
+    """hermes-agent's own words in its language, empty if it has none for ``key`` (0.14 doesn't)."""
+    try:
+        from agent.i18n import t
+
+        text = str(t("gateway.notify." + key, **values))
+    except Exception:  # noqa: BLE001 -- the notice goes out without them
+        return ""
+    return "" if text.startswith("gateway.notify.") else text
 
 
 def _is_link(resource: Any) -> bool:
@@ -502,7 +535,7 @@ def _is_link(resource: Any) -> bool:
 
 
 # While a batch of pictures is sent: the lines about those too big, for one notice instead of one each.
-_too_big_lines: "contextvars.ContextVar[Optional[List[str]]]" = contextvars.ContextVar("chatlytics_too_big", default=None)
+_too_big_lines: "contextvars.ContextVar[Optional[List[Tuple[str, str]]]]" = contextvars.ContextVar("chatlytics_too_big", default=None)
 
 
 class FileTooLarge(ValueError):
@@ -680,36 +713,25 @@ def _coerce_success_payload(
     return True, None
 
 
-# The server's refusal when a session sent too much in its rolling window (issue #41):
-# ``[mimicry] Send blocked: Burst cap reached (5/5 in 60s)``, HTTP 403.
-_BURST_CAP = re.compile(r"Send blocked: Burst cap reached \(\d+/(\d+) in (\d+)s\)")
 # How often the rest of a cut-off reply is tried.
 _PARTIAL_ROUNDS = 3
-# The host sleeps at most this long itself; a longer wait makes it give the send up.
-_BURST_CAP_MAX_WAIT_S = 60.0
 # A request is at most 1 MB, so this is also the limit for the memory they take.
 _QUEUED_FILES_PER_CHAT = 30
 _QUEUED_FILES_MAX = 60
-_QUEUED_FILE_MAX_S = 900.0
+_QUEUED_FILE_MAX_S = 1800.0
 
 
 _Resource = Union[str, Path, bytes, bytearray]
 
 
-def _burst_cap_wait(status_code: int, error: Optional[str]) -> Optional[float]:
-    """Seconds until a send refused by the burst cap can pass, ``None`` for any other failure.
+class _Lane(NamedTuple):
+    """The files that wait behind each other. DO NOT leave ``client`` out: two bots can share a chat, and each
+    file must leave with the token of the bot it was made for."""
 
-    The window is rolling, so its full length is the longest the wait can be. The hourly, daily
-    and quiet-hours refusals are not matched: waiting a minute doesn't help those.
-    """
-    match = _BURST_CAP.search(error or "") if status_code == 403 else None
-    return min(float(match.group(2)), _BURST_CAP_MAX_WAIT_S) if match else None
-
-
-def _burst_cap_gap(error: str, window: float) -> float:
-    """Seconds between two queued files, so that one send in each window is left for the bot's messages."""
-    match = _BURST_CAP.search(error)
-    return window / max(int(match.group(1)) - 1, 1) if match else window
+    chat_id: str
+    client: Any
+    summon_key: Optional[str]
+    voice: bool  # an answer, so it doesn't wait behind files
 
 
 @dataclasses.dataclass
@@ -717,11 +739,16 @@ class _QueuedFile:
     """A file the burst cap refused. It holds the whole request: hermes-agent may delete the file right away."""
 
     body: Dict[str, Any]
-    name: str
+    shown: _Shown
     metadata: Optional[Dict[str, Any]]
     timeout: Any
-    gap: float
     until: float
+
+
+@dataclasses.dataclass
+class _Queue:
+    files: "Deque[_QueuedFile]"
+    sender: "asyncio.Task[None]"
 
 
 def _transport_failure(exc: httpx.RequestError) -> "SendResult":
@@ -1404,9 +1431,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             _host_secret("CHATLYTICS_UPLOAD_ALLOWED_ROOTS")
             or str(extra.get("upload_allowed_roots") or "")
         )
-        self._file_queues: Dict[str, Deque[_QueuedFile]] = {}  # by chat: files the burst cap refused
-        self._file_senders: "set[asyncio.Task[Any]]" = set()
-        self._next_file_at: Dict[Any, float] = {}  # by client: the cap counts per bot number, not per chat
+        self._file_queues: Dict[_Lane, _Queue] = {}  # files the burst cap refused
         self.upload_allowed_roots: List[Path] = []
         # Set, but with no folder that can be used, still limits: then nothing is sent.
         self.uploads_limited: bool = bool(_roots_raw.strip())
@@ -2871,7 +2896,12 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 # chatlytics-hermes#122: one that is cut off runs again when the server re-sends it. DO NOT add
                 # new_conversation or retry_last: they could end a new conversation, or run a turn twice.
                 progress["dispatched"] = env.get("action") not in ("stop", "question_resolved")
-                await self._handle_control_envelope(env)
+                try:
+                    await self._handle_control_envelope(env)
+                finally:
+                    # After it: until then the running turn could still add files.
+                    if env.get("action") in ("stop", "new_conversation"):
+                        self._drop_queued_files(env, conn)
             else:
                 self._warn_unknown_control(
                     f"kind={kind!r}",
@@ -4718,14 +4748,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 await self._poll_task
             self._poll_task = None
 
-        waiting = sum(len(queue) for queue in self._file_queues.values())
+        waiting = sum(len(queue.files) for queue in self._file_queues.values())
         if waiting:
             logger.warning("%d files were still waiting for the burst cap and are lost", waiting)
-        for sender in list(self._file_senders):
+        senders = [self._file_queues.pop(lane).sender for lane in list(self._file_queues)]
+        for sender in senders:
             sender.cancel()
-        await asyncio.gather(*self._file_senders, return_exceptions=True)
-        self._file_queues.clear()  # a sender that was cancelled before it began has not done it
-        self._next_file_at.clear()
+        await asyncio.gather(*senders, return_exceptions=True)
 
         # Their clients are about to close, and a later request would open new ones that nothing closes.
         for late in list(self._late_bubbles):
@@ -5531,7 +5560,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         filename: Optional[str] = None,
         content_type: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
-        queue_as: Optional[str] = None,
+        queue_as: Optional[_Shown] = None,
     ) -> "SendResult":
         """Resolve resource -> file field, build body, POST /api/v1/send.
 
@@ -5544,8 +5573,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         :meth:`_resolve_media_file_field` (remote URL or base64-inlined local
         bytes — there is no server upload endpoint).
 
-        ``queue_as`` is what the chat calls the file. With it, a file that the burst cap refuses is sent later,
-        and counts as sent.
+        With ``queue_as``, its name in the chat, a file that the burst cap refuses is sent later, and counts as sent.
         """
         if self._client is None:
             return SendResult(
@@ -5616,99 +5644,111 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         media_timeout = (
             _MEDIA_VIDEO_TIMEOUT if send_type == "video" else _MEDIA_DEFAULT_TIMEOUT
         )
-        waiting = queue_as is not None and self._file_queues.get(chat_id)
-        if waiting:
-            # DO NOT try this one first: it would overtake the files before it.
-            queued = _QueuedFile(
-                body, queue_as, metadata, media_timeout, waiting[0].gap, time.monotonic() + _QUEUED_FILE_MAX_S)
-            if self._queue_file(chat_id, queued):
-                return SendResult(success=True, raw_response={"queued": True})
+        # v4.6.0 (MULTIBOT): same bearer-is-routing rule as send() — media
+        # must egress on the account bound to this chat.
+        client = self._client_for_turn(chat_id, summon_key)
+        lane = _Lane(chat_id, client, summon_key, send_type == "voice")
+        later = queue_as is not None and _QueuedFile(
+            body, queue_as, metadata, media_timeout, time.monotonic() + _QUEUED_FILE_MAX_S)
+        # DO NOT try a file first when others wait: it would overtake them.
+        if later and lane in self._file_queues and self._queue_file(lane, later):
+            return SendResult(success=True, raw_response={"queued": True})
         try:
-            response = await self._post_media(chat_id, body, summon_key, media_timeout)
+            response = await self._post_media(lane, body, media_timeout)
         except httpx.RequestError as exc:
             return _transport_failure(exc)
         # Issue #41: the host sends a refused text again after the burst cap's window, but not a file.
         # A refused send never left the server, so this can't send the file twice.
-        wait = _burst_cap_wait(response.status_code, response.text) if queue_as is not None else None
-        if wait is not None:
-            now = time.monotonic()
-            client = self._client_for_turn(chat_id, summon_key)
-            self._next_file_at[client] = max(self._next_file_at.get(client, 0.0), now + wait)
-            queued = _QueuedFile(
-                body, queue_as, metadata, media_timeout, _burst_cap_gap(response.text, wait), now + _QUEUED_FILE_MAX_S)
-            if self._queue_file(chat_id, queued):
-                return SendResult(success=True, raw_response={"queued": True})
+        if later and _burst_cap_wait(response.status_code, response.text) is not None and self._queue_file(lane, later):
+            return SendResult(success=True, raw_response={"queued": True})
         return self._make_send_result(response)
 
-    async def _post_media(
-        self, chat_id: str, body: Dict[str, Any], summon_key: Optional[str], timeout: Any
-    ) -> httpx.Response:
-        # v4.6.0 (MULTIBOT): same bearer-is-routing rule as send() — media
-        # must egress on the account bound to this chat.
-        response = await post_send(self._client_for_turn(chat_id, summon_key), body, timeout=timeout)
-        if summon_key and response.status_code == 409:
+    async def _post_media(self, lane: _Lane, body: Dict[str, Any], timeout: Any) -> httpx.Response:
+        response = await post_send(lane.client, body, timeout=timeout)
+        if lane.summon_key and response.status_code == 409:
             # A file can't move to the owner's DM here. The refusal goes to the host and the log.
             try:
                 refusal = response.json()
             except Exception:  # noqa: BLE001 -- no code, so it says nothing about the route
                 refusal = None
-            closed = read_scope.note_route_refused(summon_key, chat_id, refusal)
+            closed = read_scope.note_route_refused(lane.summon_key, lane.chat_id, refusal)
             logger.error(
                 "chatlytics#956: summon media not posted: HTTP 409 chat=%s scope=%s route_closed=%s",
-                chat_id, summon_key, closed,
+                lane.chat_id, lane.summon_key, closed,
             )
         return response
 
-    def _queue_file(self, chat_id: str, file: _QueuedFile) -> bool:
+    def _queue_file(self, lane: _Lane, file: _QueuedFile) -> bool:
         """Send ``file`` when the burst cap allows it, without holding up the chat. False if too many wait already."""
-        queue = self._file_queues.get(chat_id)
-        if len(queue or ()) >= _QUEUED_FILES_PER_CHAT or sum(map(len, self._file_queues.values())) >= _QUEUED_FILES_MAX:
+        queue = self._file_queues.get(lane)
+        if (queue is not None and len(queue.files) >= _QUEUED_FILES_PER_CHAT
+                or sum(len(q.files) for q in self._file_queues.values()) >= _QUEUED_FILES_MAX):
             logger.warning("too many files wait for the burst cap already; one is not sent")
             return False
         if queue is None:
-            queue = self._file_queues[chat_id] = deque()
-            sender = asyncio.create_task(self._send_queued_files(chat_id, queue))
-            self._file_senders.add(sender)
-            sender.add_done_callback(self._file_senders.discard)
-        queue.append(file)
-        logger.info("a file waits for the burst cap; %d waiting in this chat", len(queue))
+            files: "Deque[_QueuedFile]" = deque()
+            queue = self._file_queues[lane] = _Queue(files, asyncio.create_task(self._send_queued_files(lane, files)))
+        queue.files.append(file)
+        logger.info("a file waits for the burst cap; %d waiting in this chat", len(queue.files))
         return True
 
-    async def _send_queued_files(self, chat_id: str, queue: "Deque[_QueuedFile]") -> None:
+    def _drop_queued_files(self, env: Dict[str, Any], conn: Optional["_BotConn"]) -> None:
+        """/stop and /new end the files that still wait in the chat, for the bot that got the command."""
+        client = conn.client if conn is not None else self._client
+        for lane in list(self._file_queues):
+            if (lane.chat_id, lane.client) != (env.get("entity_jid"), client):
+                continue
+            turn = self._summon_turns.get(lane.summon_key) if lane.summon_key else None
+            # The same rule as _stop_summon_of: a command on another session is not for the summon (chatlytics#951).
+            if turn is not None and turn.session != env.get("session_id"):
+                continue
+            queue = self._file_queues.pop(lane)
+            queue.sender.cancel()
+            logger.info("%s: %d waiting files are not sent", env.get("action"), len(queue.files))
+
+    async def _send_queued_files(self, lane: _Lane, files: "Deque[_QueuedFile]") -> None:
+        for conn in self._conns:
+            if conn.client is lane.client:
+                _TURN_BOT.set((lane.chat_id, conn.fp))  # a notice about a file leaves with the same token
+        pace = lane.client.pace
         try:
-            while queue:
-                file = queue[0]
-                summon_key = self._summon_key_of(file.metadata)
-                client = self._client_for_turn(chat_id, summon_key)
-                now = time.monotonic()
-                at = max(now, self._next_file_at.get(client, 0.0))
-                self._next_file_at[client] = at + file.gap
-                await asyncio.sleep(at - now)
-                line: Optional[str] = f"I couldn't send {file.name}."
+            while files:
+                file = files[0]
+                # In a chat that never goes quiet, the last try comes when the file's time is over.
+                while (left := file.until - time.monotonic()) > 0:
+                    wait = pace.message_wait() if lane.voice else pace.file_wait()
+                    if wait <= 0:
+                        break
+                    await asyncio.sleep(min(wait, left))
+                unclear = False
                 try:
-                    if read_scope.route_closed(summon_key, chat_id):
-                        result, line = SendResult(success=False, error=_ROUTE_CLOSED_ERROR), None
-                    else:
-                        response = await self._post_media(chat_id, file.body, summon_key, file.timeout)
-                        wait = _burst_cap_wait(response.status_code, response.text)
-                        now = time.monotonic()
-                        if wait is not None and now < file.until:
-                            self._next_file_at[client] = max(self._next_file_at[client], now + wait)
-                            continue
-                        result = self._make_send_result(response)
+                    if read_scope.route_closed(lane.summon_key, lane.chat_id):
+                        logger.warning("%d waiting files are not sent: %s", len(files), _ROUTE_CLOSED_ERROR)
+                        return
+                    response = await self._post_media(lane, file.body, file.timeout)
+                    if _burst_cap_wait(response.status_code, response.text) is not None and time.monotonic() < file.until:
+                        continue  # the pace knows about it, so the next wait is long enough
+                    result = self._make_send_result(response)
                 except httpx.RequestError as exc:
-                    result = _transport_failure(exc)
-                    if isinstance(exc, DeliveryUnknown):
-                        line = f"I'm not sure that {file.name} arrived."
+                    result, unclear = _transport_failure(exc), isinstance(exc, DeliveryUnknown)
                 except Exception as exc:  # noqa: BLE001 -- the other files still have to go out
                     result = SendResult(success=False, error=type(exc).__name__)
-                queue.popleft()
+                files.popleft()
                 if not result.success:
                     logger.warning("a file that waited for the burst cap was not sent: %s", result.error)
-                    if line is not None:
-                        await self._tell_about_files(chat_id, [line], file.metadata)
+                    await self._tell_queued_file_lost(lane.chat_id, file, unclear)
         finally:
-            self._file_queues.pop(chat_id, None)
+            queue = self._file_queues.get(lane)
+            if queue is not None and queue.files is files:
+                del self._file_queues[lane]
+
+    async def _tell_queued_file_lost(self, chat_id: str, file: _QueuedFile, unclear: bool) -> None:
+        kind, name = file.shown
+        if _host_speaks_english():
+            line = f"I'm not sure that {name} arrived." if unclear else f"I couldn't send {name}."
+        else:
+            line = f"\u2753 {name}" if unclear else name
+        await self._tell_about_files(chat_id, [(kind, line)], file.metadata, failed=not unclear)
 
     async def _send_file(
         self, chat_id: str, kind: str, from_host: Optional[_Resource], resource: Optional[_Resource], **options: Any
@@ -5719,25 +5759,33 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         from_tool = resource is not None
         result = await self._send_media_payload(
             chat_id, kind, resource if from_tool else from_host,
-            queue_as=None if from_tool else _shown_name(kind, from_host), **options
+            queue_as=None if from_tool else _shown_file(kind, from_host), **options
         )
-        # A tool tells the agent. For a file in a reply, hermes-agent only says that it couldn't be delivered.
-        line = None if from_tool or result.success else _too_big_line(kind, from_host, result.raw_response)
+        if from_tool or result.success:
+            return result  # A tool tells the agent.
+        # For a file in a reply, hermes-agent only says that it couldn't be delivered.
+        file = _shown_file(kind, from_host)
+        line = _too_big_line(file, result.raw_response)
         if line is None:
             return result
         batch = _too_big_lines.get()
         if batch is not None:
-            batch.append(line)
-        elif await self._tell_about_files(chat_id, [line], options.get("metadata")):
+            batch.append((file.host_kind, line))
+        elif await self._tell_about_files(chat_id, [(file.host_kind, line)], options.get("metadata")):
             result.raw_response = {**result.raw_response, "failure_notice_sent": True}
         return result
 
-    async def _tell_about_files(self, chat_id: str, lines: List[str], metadata: Optional[Dict[str, Any]]) -> bool:
+    async def _tell_about_files(
+        self, chat_id: str, lines: List[Tuple[str, str]], metadata: Optional[Dict[str, Any]], failed: bool = True
+    ) -> bool:
         """Say in the chat which files didn't arrive. False if it didn't go out, so hermes-agent sends its own notice."""
         # emit_warning keeps to the operator's setting for warnings, and gives None when they are off. 0.14 has none.
         say = getattr(self, "emit_warning", None) or self.send
+        text = "\n".join(line for _, line in lines)
+        host = "" if not failed or _host_speaks_english() else _host_text(
+            "media_delivery_failed", kind=_host_text("media_kind." + lines[0][0]))
         try:
-            told = await say(chat_id, "\u26a0\ufe0f " + "\n".join(lines), metadata=metadata)
+            told = await say(chat_id, f"{host}\n{text}" if host else "\u26a0\ufe0f " + text, metadata=metadata)
         except Exception as exc:  # noqa: BLE001 -- the other files still have to go out
             logger.warning("could not say that a file was not sent: %s", type(exc).__name__)
             return False
@@ -5748,7 +5796,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
     ) -> Any:
         """hermes-agent's own loop, with one notice for all pictures that are too big. It says nothing itself when
         only some are lost."""
-        lines: List[str] = []
+        lines: List[Tuple[str, str]] = []
         token = _too_big_lines.set(lines)
         try:
             result = await super().send_multiple_images(chat_id, images, metadata, *args, **kwargs)
