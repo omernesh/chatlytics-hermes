@@ -119,8 +119,9 @@ Mechanics (all on `/api/v1/send`):
 
 ## Pictures, videos and documents reach the agent as files
 
-In pull mode the plugin downloads a picture, video or document from the bot's own server, with the bot's token, and hands it to hermes-agent
-as a local file. hermes-agent then shows a picture to the model or describes it, and tells the agent where a video or document is saved.
+In pull mode the plugin downloads a picture, video or document from the bot's own server, with the bot's token, and
+hands it to hermes-agent as a local file. hermes-agent then shows a picture to the model or describes it, and tells
+the agent where a video or document is saved.
 
 - The token and the file's address never go to the model.
 - A download goes only to the bot's own server and follows no redirect. It gets 3 seconds, with one more try after a
