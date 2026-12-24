@@ -390,10 +390,11 @@ async def test_a_tool_answers_before_hermes_agent_gives_it_up(
     async def never(*_a: Any, **_k: Any) -> None:
         await asyncio.sleep(60)
 
+    sent = len(server.sent)  # on a slow computer the first call can end before its send starts
     monkeypatch.setattr(adapter_module, "_tool_times", lambda: (0.05, 0.3))
     monkeypatch.setattr(adapter._client, "upload", never)
     result = await adapter.send_document(CHAT_ID, resource=file)
-    assert result.error == "The upload took too long. Nothing was sent." and len(server.sent) == 2
+    assert result.error == "The upload took too long. Nothing was sent." and len(server.sent) == sent
 
 
 def test_the_time_for_a_tool_follows_the_hosts_limit(monkeypatch: pytest.MonkeyPatch) -> None:
