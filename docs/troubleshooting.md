@@ -151,6 +151,13 @@ The bot stream is off on the chatlytics server (404), or the server is too old
 (426). Enable the stream on the server. The bot retries every 60 s and recovers
 by itself; no gateway restart is needed.
 
+### `the WhatsApp connection of bot fp=… is DOWN`
+
+The plugin reaches the chatlytics server, but the bot's own WhatsApp session is stopped, failed or waiting for a QR
+code. Start or link it again in chatlytics; the gateway needs no restart. In pull mode the plugin asks the server
+every 5 minutes, logs the error after two such answers in a row and then once an hour, and says when the connection
+is up again. A paused session raises no error.
+
 ### `transport 'longpoll' is ignored` at startup
 
 The server retired long-poll. Remove `CHATLYTICS_TRANSPORT` /

@@ -79,6 +79,9 @@
   logged only at DEBUG. After 5 minutes without a stream the log now has an ERROR with the last failure,
   repeated every hour, and a WARNING when the bot receives again. `chatlytics_health` reports `down_s`,
   the seconds without a stream, for each bot.
+- **A bot whose WhatsApp connection is down now says so (#41).** The stream can be open while the bot's own WhatsApp
+  session is stopped or needs a new QR code. In pull mode that is now an ERROR in the gateway log within about
+  10 minutes, repeated hourly.
 - **Ready for hermes-agent to drop its old module names (#48).** An owner's answer to an approval or a question,
   and one check of a cut MCP tool name, imported modules by names that hermes-agent moved and keeps for a
   limited time only. The plugin now uses the new names, and the old ones on an older host.
