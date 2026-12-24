@@ -33,7 +33,7 @@ from aiohttp import web
 
 from . import read_scope
 from .owner import canonical_identity as _canonical_identity
-from .memory_strip import chat_refusal, log_chat_refused, log_summon_refused, summon_refusal
+from .memory_strip import chat_refusal, log_chat_refused, summon_refusal
 from .trigger_context import FROM_ME, with_trigger_context
 from .owner import (
     apply_owner_access,
@@ -644,7 +644,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
         if secret:
             refusal = summon_refusal(payload)
             if refusal:
-                log_summon_refused(event.source.chat_id, refusal)
+                adapter._summon_refused(payload, refusal)
                 # 200, not 5xx: a retry cannot change this answer.
                 return web.json_response({"status": "accepted"}, status=200)
             # chatlytics#956: same as adapter._dispatch_envelope (keep in sync). DO NOT REMOVE.
@@ -652,7 +652,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
                 summon_scope, why = await adapter._open_summon(payload, event)
                 if summon_scope is None:
                     if why:
-                        log_summon_refused(event.source.chat_id, why)
+                        adapter._summon_refused(payload, why)
                     return web.json_response({"status": "accepted"}, status=200)
         elif payload.get("trigger_source") == FROM_ME:
             # An unsigned sender is unauthenticated, so this can't be believed, and it runs

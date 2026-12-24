@@ -1084,6 +1084,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # chat_id -> the _BotConn the chat's inbound arrived on. Bounded LRU;
         # an evicted (or never-seen) chat falls back to the primary bot.
         self._chat_bot: "OrderedDict[str, _BotConn]" = OrderedDict()
+        self._owner_notes: "set[asyncio.Task[Any]]" = set()  # keeps the running ones alive
         # v4.1.5 (telegram-style onboarding): degraded "no-credential" state.
         # Set True by connect() when no auth token is configured. When True the
         # adapter has loaded (platform registered, tools callable) but has NO
@@ -1888,29 +1889,57 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             f"I could not post this in {where}: the window on your number closed before I finished. "
             f"Nothing was sent there. Summon me again to post it. My reply:\n\n{content}"
         )
-        body, err = self._build_send_body(turn.owner, text)
-        if body is None:
-            logger.error("chatlytics#956: could not tell the owner about scope=%s: %s", key, err)
-            return refused
-        # Sent with the summon's bearer, so it names that bot's own session, not the chat's bot's.
-        if self._is_bot_token_mode() and turn.conn is not None:
-            body.pop("session", None)
-            if turn.conn.own_session:
-                body["session"] = turn.conn.own_session
-        try:
-            response = await post_send(self._client_for_turn(chat_id, key), body)
-            sent = response.json() if response.status_code == 200 else None
-            success, _ = _coerce_success_payload(response.status_code, sent) if sent is not None else (False, None)
-        except Exception as exc:  # noqa: BLE001 -- the refusal is still the answer
-            logger.error("chatlytics#956: could not tell the owner about scope=%s: %s", key, exc)
-            return refused
-        if not success:
-            logger.error(
-                "chatlytics#956: could not tell the owner about scope=%s: HTTP %s", key, response.status_code
-            )
+        sent = await self._send_to_owner(turn.owner, text, turn.conn, f"scope={key}")
+        if sent is None:
             return refused
         logger.warning("chatlytics#956: summon reply went to the owner's DM instead scope=%s", key)
         return SendResult(success=True, message_id=self._extract_message_id(sent), raw_response=sent)
+
+    async def _send_to_owner(
+        self, owner: str, text: str, conn: Optional["_BotConn"], about: str
+    ) -> Optional[Dict[str, Any]]:
+        """Send ``text`` to the owner in their DM with the bot: the server's answer, or None. Never raises."""
+        body, err = self._build_send_body(owner, text)
+        if body is None:
+            logger.error("chatlytics#956: could not tell the owner about %s: %s", about, err)
+            return None
+        # Sent with the summon's bearer, so it names that bot's own session, not the chat's bot's.
+        if self._is_bot_token_mode() and conn is not None:
+            body.pop("session", None)
+            if conn.own_session:
+                body["session"] = conn.own_session
+        client = conn.client if conn is not None and conn.client is not None else self._client
+        try:
+            response = await post_send(client, body)
+            sent = response.json() if response.status_code == 200 else None
+            success, _ = _coerce_success_payload(response.status_code, sent) if sent is not None else (False, None)
+        except Exception as exc:  # noqa: BLE001 -- the refusal is still the answer
+            logger.error("chatlytics#956: could not tell the owner about %s: %s", about, exc)
+            return None
+        if not success:
+            logger.error("chatlytics#956: could not tell the owner about %s: HTTP %s", about, response.status_code)
+            return None
+        return sent
+
+    def _summon_refused(self, env: Dict[str, Any], why: str, conn: Optional["_BotConn"] = None) -> None:
+        """Log a summon that must not run, and tell the owner in their DM with the bot (chatlytics-hermes#36).
+
+        Nothing is said in the summoned chat. The note goes out on its own task, so a slow server
+        doesn't hold up the messages behind this one.
+        """
+        memory_strip.log_summon_refused(env.get("entity_jid"), why)
+        scope = read_scope.scope_of_envelope(env)
+        owner = self._owner_of_summon(env, scope) if scope is not None else None
+        if owner is None or self._client is None:
+            return
+        where = clean_chat_name(env.get("chat_name")) or scope.chat_id
+        text = (
+            f"I did not answer when you called me in {where}, and I sent nothing there. "
+            f"This gateway can't run such a turn safely right now: {why}."
+        )
+        task = asyncio.ensure_future(self._send_to_owner(owner, text, conn, "a refused summon"))
+        self._owner_notes.add(task)
+        task.add_done_callback(self._owner_notes.discard)
 
     def _build_send_body(
         self, chat_id: str, text: str, metadata: Optional[Dict[str, Any]] = None
@@ -2735,7 +2764,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # See memory_strip.py. Keep in sync with inbound.py. DO NOT REMOVE.
         refusal = memory_strip.summon_refusal(env)
         if refusal:
-            memory_strip.log_summon_refused(body["chatId"], refusal)
+            self._summon_refused(env, refusal, conn)
             return
         # chatlytics#956: the turn's read scope, from this envelope, and its own Hermes session
         # (the scope key is source.thread_id, so it inherits no earlier turn). See read_scope.py.
@@ -2745,7 +2774,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             summon_scope, why = await self._open_summon(env, event, conn, replay=replay)
             if summon_scope is None:
                 if why:
-                    memory_strip.log_summon_refused(body["chatId"], why)
+                    self._summon_refused(env, why, conn)
                 return
         cp = with_trigger_context(
             cp, env, summon_scope.key if summon_scope else None,
