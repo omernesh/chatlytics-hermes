@@ -197,12 +197,12 @@ async def test_a_configured_channel_prompt_survives() -> None:
 
 # --- turns that keep their memory: byte-identical -----------------------------------------
 
-# chatlytics#952 (Omer, 2026-12-05): memory stays only in the owner's own DM with the bot.
+# chatlytics#952 (the owner's decision, 2026-12-05): memory stays only in the owner's own DM with the bot.
 KEEPS_MEMORY = {
     "owner DMs the bot": dict(ENVELOPES["third_party_dm"], entity_jid=OWNER, sender_jid=OWNER),
 }
 
-# chatlytics#952: every other chat on the bot's own number, groups included (Omer, 2026-11-03 for direct
+# chatlytics#952: every other chat on the bot's own number, groups included (the owner's decision, 2026-11-03 for direct
 # chats, 2026-12-05 for groups). The reply goes to someone else, so the owner's memory stays out of it.
 THIRD_PARTY_DM = {
     "third party DMs the bot": ENVELOPES["third_party_dm"],
@@ -1329,7 +1329,7 @@ async def test_an_opted_in_turn_is_not_refused_when_the_strip_cannot_run(
 
 
 async def test_a_webhook_opt_in_counts_only_when_signed(monkeypatch: pytest.MonkeyPatch) -> None:
-    payload = {**_wh_payload("!sammie hi", PEER), "dispatch": {"reason": "trigger-single", "owner_memory_sharing": True}}
+    payload = {**_wh_payload("!robin hi", PEER), "dispatch": {"reason": "trigger-single", "owner_memory_sharing": True}}
     signed = await _post(_wh_adapter(secret=True, allow_admin_from=[OWNER]), payload, sign=True)
     unsigned = await _post(_wh_adapter(secret=False, allow_admin_from=[OWNER]), payload, sign=False)
     assert MEMORY_ENTRY in _text(_run(_chat_request(signed[0].channel_prompt)))
@@ -1342,13 +1342,13 @@ async def test_a_webhook_opt_in_counts_only_when_signed(monkeypatch: pytest.Monk
 
 async def test_a_webhook_group_is_refused_when_the_strip_cannot_run(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(memory_strip, "strip_ready", lambda: "drift")
-    payload = _wh_payload("!sammie hi", PEER, chat_type="group")
+    payload = _wh_payload("!robin hi", PEER, chat_type="group")
     assert await _post(_wh_adapter(secret=True, allow_admin_from=[OWNER]), payload, sign=True) == []
 
 
 async def test_a_webhook_third_party_dm_is_refused_signed_or_not(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(memory_strip, "strip_ready", lambda: "drift")
-    payload = _wh_payload("!sammie hi", PEER)
+    payload = _wh_payload("!robin hi", PEER)
     assert await _post(_wh_adapter(secret=True, allow_admin_from=[OWNER]), payload, sign=True) == []
     assert await _post(_wh_adapter(secret=False, allow_admin_from=[OWNER]), payload, sign=False) == []
     # The owner's own DM, signed, still runs.
@@ -1374,7 +1374,7 @@ async def test_a_signed_webhook_summon_is_refused_and_acked_unsigned_is_not_a_su
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(memory_strip, "strip_ready", lambda: "drift")
-    payload = {**_wh_payload("!sammie hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
+    payload = {**_wh_payload("!robin hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
 
     assert await _post(_wh_adapter(secret=True, allow_admin_from=[OWNER]), payload, sign=True) == []
     # Unsigned: not a summon, but a direct chat with someone else, so with the strip broken it is
@@ -1860,7 +1860,7 @@ def test_contact_text_with_the_tag_and_note_ahead_of_the_owners_text_costs_that_
 
 
 async def test_an_unsigned_from_me_runs_with_no_line_and_a_warning(caplog: pytest.LogCaptureFixture) -> None:
-    payload = {**_wh_payload("!sammie hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
+    payload = {**_wh_payload("!robin hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
     with caplog.at_level(logging.WARNING):
         events = await _post(_wh_adapter(secret=False, allow_admin_from=[OWNER]), payload, sign=False)
     assert len(events) == 1 and TURN_CONTEXT_MARKER not in (events[0].channel_prompt or "")
@@ -1868,8 +1868,8 @@ async def test_an_unsigned_from_me_runs_with_no_line_and_a_warning(caplog: pytes
 
 
 async def test_the_warning_is_only_for_an_unsigned_from_me(caplog: pytest.LogCaptureFixture, real_ready: Any) -> None:
-    ordinary = {**_wh_payload("!sammie hi", PEER), "senderId": PEER}
-    summoned = {**_wh_payload("!sammie hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
+    ordinary = {**_wh_payload("!robin hi", PEER), "senderId": PEER}
+    summoned = {**_wh_payload("!robin hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
     with caplog.at_level(logging.WARNING):
         await _post(_wh_adapter(secret=False), ordinary, sign=False)
         await _post(_wh_adapter(secret=True, allow_admin_from=[OWNER]), summoned, sign=True)
@@ -1879,7 +1879,7 @@ async def test_the_warning_is_only_for_an_unsigned_from_me(caplog: pytest.LogCap
 # --- review fix pass (chatlytics#952, 2026-12-05) ---------------------------------------------
 # Captured at import, before conftest stubs it for every test.
 REAL_TRACK = memory_strip.track_memory_managers
-OTHER_OWNER = "972544000009@c.us"  # A fake number on nobody's list.
+OTHER_OWNER = "12025550119@c.us"  # A fake number on nobody's list.
 
 
 # Finding 1: an owner summon honours the opt-in; anything else about a summon stays stripped.
@@ -1944,7 +1944,7 @@ async def test_one_summons_opt_in_does_not_reach_the_next_summon() -> None:
 
 
 async def test_an_unsigned_webhook_summon_with_the_opt_in_is_stripped() -> None:
-    payload = {**_wh_payload("!sammie hi", OWNER), "trigger_source": "from_me", "dispatch": {"owner_memory_sharing": True}}
+    payload = {**_wh_payload("!robin hi", OWNER), "trigger_source": "from_me", "dispatch": {"owner_memory_sharing": True}}
     unsigned = await _post(_wh_adapter(secret=False, allow_admin_from=[OWNER]), payload, sign=False)
     assert MEMORY_ENTRY not in _text(_run(_chat_request(unsigned[0].channel_prompt)))
 
@@ -1982,7 +1982,7 @@ async def test_the_opt_in_with_no_owner_list_is_refused_when_the_strip_cannot_ru
 
 
 async def test_a_signed_webhook_opt_in_on_a_bot_with_no_owner_list_is_stripped() -> None:
-    payload = {**_wh_payload("!sammie hi", PEER), "dispatch": {"owner_memory_sharing": True}}
+    payload = {**_wh_payload("!robin hi", PEER), "dispatch": {"owner_memory_sharing": True}}
     signed = await _post(_wh_adapter(secret=True), payload, sign=True)
     assert MEMORY_ENTRY not in _text(_run(_chat_request(signed[0].channel_prompt)))
 
@@ -2339,7 +2339,7 @@ def _gate(tool: str, args: Any, scope: Any) -> Any:
 
 REFUSED_MEMORY_CALLS = {
     "patch op": {"target": "memory", "operations": [{"action": "patch", "old_text": "wife", "content": "x"}]},
-    "remove op": {"target": "user", "operations": [{"action": "remove", "old_text": "Omer"}]},
+    "remove op": {"target": "user", "operations": [{"action": "remove", "old_text": "Alex"}]},
     "add then remove": {"target": "memory", "operations": [{"action": "add", "content": "x"},
                                                            {"action": "remove", "old_text": "y"}]},
     "legacy remove": {"target": "memory", "action": "remove", "old_text": "y"},

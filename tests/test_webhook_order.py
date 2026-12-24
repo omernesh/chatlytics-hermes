@@ -20,7 +20,7 @@ pytestmark = pytest.mark.asyncio
 BASE_URL = "https://gateway.test.chatlytics.ai"
 CHAT = "120363100000000000@g.us"
 OTHER_CHAT = "120363199999999999@g.us"
-BOT_SESSION = "3cf11776_sammie"
+BOT_SESSION = "1a2b3c4d_helper"
 
 
 def _adapter(**extra: Any) -> ChatlyticsAdapter:
@@ -152,9 +152,9 @@ async def test_the_gate_key_ignores_the_phone_jid_spelling(mock_health) -> None:
     adapter.handle_message = _rec  # type: ignore[assignment]
     await adapter.connect()
     try:
-        first = asyncio.create_task(_post(adapter, _msg("one", "a1", "972544329000@c.us")))
+        first = asyncio.create_task(_post(adapter, _msg("one", "a1", "12025550100@c.us")))
         await asyncio.sleep(0.08)
-        second = asyncio.create_task(_post(adapter, _msg("two", "a2", "972544329000:7@s.whatsapp.net")))
+        second = asyncio.create_task(_post(adapter, _msg("two", "a2", "12025550100:7@s.whatsapp.net")))
         await asyncio.gather(first, second)
         assert entered == ["one", "two"]
     finally:

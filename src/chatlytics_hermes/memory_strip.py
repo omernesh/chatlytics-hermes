@@ -50,13 +50,13 @@ Fail closed, because a silent no-op after a hermes-agent upgrade is the main ris
   every memory-provider tool (``MemoryManager.get_all_tool_names``) is replaced outright. A process
   that can't list those tools locks the request down (:func:`provider_tool_names`).
 
-Every other chat on the bot's own number (Omer, 2026-11-03 for direct chats, 2026-12-05 for groups,
+Every other chat on the bot's own number (the owner's decision, 2026-11-03 for direct chats, 2026-12-05 for groups,
 chatlytics#952): every turn but the owner's own DM with the bot carries the chat read scope's line
 (read_scope.py), and the reply goes to someone else, so the request is stripped the same way, cut at
 that line. The owner check is ``owner.is_owner_dm``, the one that lifts the read scope, so a bot with
 no ``allow_admin_from`` strips every chat, the owner's DM included.
 
-The owner's per-bot opt-in (Omer, 2026-12-05) is the one way to keep memory on a turn that would lose
+The owner's per-bot opt-in (the owner's decision, 2026-12-05) is the one way to keep memory on a turn that would lose
 it: ``dispatch.owner_memory_sharing`` exactly ``True`` on an authenticated envelope
 (``read_scope.owner_memory_shared``), on a bot with an owner list. For a chat it is
 ``read_scope.owner_memory_applies``; for a summon the summoning number must also be on that list

@@ -48,7 +48,7 @@ read from the gateway's environment.
 | `CHATLYTICS_BASE_URL` | no | Chatlytics gateway base URL. Default `https://node.chatlytics.ai`. Override to self-host or target a non-default node. If you host the gateway yourself, use its local address, e.g. `http://chatlytics.lan:8050`. |
 | `CHATLYTICS_INBOUND_MODE` | no | `webhook` (default — aiohttp PUSH server) or `longpoll` (pull mode over the bot stream; the value keeps its old name). |
 | `CHATLYTICS_TRANSPORT` | no | Pull-mode transport. `auto` (default) and `stream` both mean the WebSocket bot stream. Config: `extra.transport`. An old `longpoll` value is ignored with one WARNING: the server retired long-poll. Remove it. |
-| `CHATLYTICS_SESSION` | no | **Deprecated (v4.5.8).** Default WAHA session name (e.g. `3cf11776_logan`) used for outbound `/api/v1/send` in **legacy webhook mode only** (no `CHATLYTICS_BOT_TOKEN`). A no-op when bot-token auth is active — bot tokens pin the session server-side. Will be removed in v5.0. |
+| `CHATLYTICS_SESSION` | no | **Deprecated (v4.5.8).** Default WAHA session name (e.g. `1a2b3c4d_mybot`) used for outbound `/api/v1/send` in **legacy webhook mode only** (no `CHATLYTICS_BOT_TOKEN`). A no-op when bot-token auth is active — bot tokens pin the session server-side. Will be removed in v5.0. |
 | `CHATLYTICS_ACCOUNT_ID` | no | Default session/account ID for outbound sends. |
 | `CHATLYTICS_HOME_CHANNEL` | no | Default chat_id for cron / notification delivery. |
 | `CHATLYTICS_WEBHOOK_HOST` | no | Webhook bind host (default `0.0.0.0`). Webhook mode only. |
@@ -87,8 +87,8 @@ platforms:
       bot_token: ${CHATLYTICS_BOT_TOKEN}
       # base_url: http://chatlytics.lan:8050    # only if you host the gateway yourself
       # inbound_mode: longpoll                 # default: webhook
-      # session: 3cf11776_logan                # WAHA session fallback (legacy mode only; deprecated)
-      account_id: 3cf11776_logan
+      # session: 1a2b3c4d_mybot                # WAHA session fallback (legacy mode only; deprecated)
+      account_id: 1a2b3c4d_mybot
       webhook_port: 8765
       home_channel: "120363100000000000@g.us"
       # status_edit_in_place: true

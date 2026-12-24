@@ -352,7 +352,7 @@ _HEBREW_RE = re.compile(r"[\u0590-\u05FF]")
 def _rtl_align(text: str) -> str:
     """Prepend an RLM (U+200F) so Hebrew-bearing texts render RTL-aligned.
 
-    Omer directive (2026-09-23): Hebrew replies must ALWAYS be right-aligned
+    Owner directive (2026-09-23): Hebrew replies must ALWAYS be right-aligned
     in WhatsApp. The invisible Right-to-Left Mark forces the paragraph
     direction to RTL even when the text leads with Latin/digits/emoji that
     would otherwise resolve the paragraph LTR. English-only texts are
@@ -1123,9 +1123,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         self.account_id: Optional[str] = (
             _host_secret("CHATLYTICS_ACCOUNT_ID") or extra.get("account_id")
         )
-        # P-19 fix (carried forward from hpg6's running tree): Chatlytics
+        # P-19 fix (carried forward from the production host's running tree): Chatlytics
         # gateway's /api/v1/send REQUIRES `session` (the WAHA session name,
-        # e.g. "3cf11776_logan"). Without it the server returns 400
+        # e.g. "1a2b3c4d_mybot"). Without it the server returns 400
         # "chatId and session are required" and every reply fails.
         # Resolution order at send() time:
         #   1. per-chat session recorded on inbound (webhook handler OR
@@ -6065,7 +6065,7 @@ def _make_tool_handler(ctx: Any, name: str, handler: Any) -> Any:
         # chatlytics#956: before the filter below drops it, the host's task id finds a summon whose
         # context variable didn't reach this thread.
         _turn_key = read_scope.turn_key_for_tool(kwargs.get("task_id"))
-        # HERMES-compat fix #2 (carried forward from hpg6's running tree):
+        # HERMES-compat fix #2 (carried forward from the production host's running tree):
         # Hermes' tools.registry.dispatch calls ``entry.handler(args, **kwargs)``
         # where ``args`` is the JSON args dict from the tool call. Merge it
         # into kwargs so bare async handlers see the named params they

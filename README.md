@@ -111,7 +111,7 @@ a declared dependency** of the package at all (issue #4): no resolver can act
 on it. A plain `pip install` of older releases once **silently downgraded a
 production hermes-agent 0.15.1 -> 0.14.0** (v4.1.1 pinned
 `hermes-agent==0.14.0`) and on 2026-10-09 a non-isolated install broke
-`hermes update` on hpg6. The remaining dependencies are lower-bound only, but
+`hermes update` on a production host. The remaining dependencies are lower-bound only, but
 `--no-deps` is still the rule: the host already provides httpx, aiohttp, PyYAML
 and jsonschema, and the only thing that should ever change in that env is this
 package. Target the hermes tool's own interpreter explicitly:

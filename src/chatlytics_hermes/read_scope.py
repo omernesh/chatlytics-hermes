@@ -645,7 +645,7 @@ def note_chat_request(named: str, session_id: Any, task_id: Any) -> None:
 
 
 def owner_memory_shared(env: Mapping[str, Any]) -> bool:
-    """Did the hub say the bot's owner shares their memory with this turn? (chatlytics#952, Omer 2026-12-05)
+    """Did the hub say the bot's owner shares their memory with this turn? (chatlytics#952, the owner's decision, 2026-12-05)
 
     Only ``dispatch.owner_memory_sharing`` exactly ``True`` counts: missing, false, a string or a number all
     mean no. The dispatch block is the hub's, never the message text or metadata a contact writes. The
@@ -660,13 +660,13 @@ def owner_memory_applies(env: Mapping[str, Any], extra: Any, *, authenticated: b
     """Does the owner's opt-in keep their memory on this chat turn? (chatlytics#952)
 
     Only on an authenticated envelope, and only on a bot with an owner list (``allow_admin_from``). With no
-    owner list nothing names the owner, so every chat strips, the opt-in or not (Omer, 2026-12-05).
+    owner list nothing names the owner, so every chat strips, the opt-in or not (the owner's decision, 2026-12-05).
     """
     return bool(authenticated) and owner_memory_shared(env) and bool(owner_ids_for_chat_type(extra, "dm"))
 
 
 def summon_shares_owner_memory(env: Mapping[str, Any], extra: Any) -> bool:
-    """Does the owner's opt-in keep their memory on this summon? (chatlytics#952, Omer 2026-12-05)
+    """Does the owner's opt-in keep their memory on this summon? (chatlytics#952, the owner's decision, 2026-12-05)
 
     Only when the summon came from a number on the owner list (``allow_admin_from``), the same identity
     check as the owner tag. A summon from any other number, or on a bot with no owner list, is stripped

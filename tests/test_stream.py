@@ -33,10 +33,10 @@ from tests._fixtures import FakePlatformConfig
 
 TOKEN_A = "sk_bot_" + "A" * 43
 TOKEN_B = "sk_bot_" + "B" * 43
-CHAT_A = "120363421825201386@g.us"
-CHAT_B = "120363412367458428@g.us"
-SESSION_A = "3cf11776_logan"
-SESSION_B = "3cf11776_omer"
+CHAT_A = "120363000000000201@g.us"
+CHAT_B = "120363000000000202@g.us"
+SESSION_A = "1a2b3c4d_mybot"
+SESSION_B = "1a2b3c4d_owner"
 
 
 def _bearer(request: web.Request) -> str:
@@ -48,7 +48,7 @@ def _envelope(chat: str, session: str, text: str, mid: str) -> Dict[str, Any]:
         "session_id": session,
         "chat_type": "group",
         "entity_jid": chat,
-        "sender_jid": "972544329000@c.us",
+        "sender_jid": "12025550100@c.us",
         "text": text,
         "message_id": mid,
         "ts": 1719000000000,

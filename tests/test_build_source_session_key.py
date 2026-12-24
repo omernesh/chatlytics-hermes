@@ -19,7 +19,7 @@ pytestmark = pytest.mark.asyncio
 BASE_URL = "https://gateway.test.chatlytics.ai"
 CHAT = "120363100000000000@g.us"
 OTHER_CHAT = "120363199999999999@g.us"
-BOT_SESSION = "3cf11776_sammie"
+BOT_SESSION = "1a2b3c4d_helper"
 
 
 def _adapter(**extra: Any) -> ChatlyticsAdapter:
@@ -113,7 +113,7 @@ async def test_a_control_envelope_source_goes_through_build_source() -> None:
         {"group_sessions_per_user": True, "thread_sessions_per_user": True},
     ],
 )
-@pytest.mark.parametrize("chat,kind", [(CHAT, "group"), ("972544329000@c.us", "dm")])
+@pytest.mark.parametrize("chat,kind", [(CHAT, "group"), ("12025550100@c.us", "dm")])
 async def test_the_control_key_is_the_key_base_handle_message_computes(
     monkeypatch: pytest.MonkeyPatch, extra: Dict[str, Any], chat: str, kind: str
 ) -> None:
@@ -134,7 +134,7 @@ async def test_the_control_key_is_the_key_base_handle_message_computes(
 
     monkeypatch.setattr(base_mod, "build_session_key", _spy)
     event = adapter._control_event(
-        {"entity_jid": chat, "sender_jid": "972500000001@c.us", "chat_type": kind, "session_id": BOT_SESSION},
+        {"entity_jid": chat, "sender_jid": "12025550161@c.us", "chat_type": kind, "session_id": BOT_SESSION},
         text="hi",
     )
     with pytest.raises(RuntimeError, match="stop after"):

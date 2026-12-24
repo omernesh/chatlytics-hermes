@@ -2,7 +2,7 @@
 
 A declared ``hermes-agent`` requirement lets ``pip install`` / ``uv pip
 install`` resolve the host DOWN (v4.1.1 did this to production; 2026-10-09 it
-broke ``hermes update`` on hpg6). The floor is enforced at runtime instead.
+broke ``hermes update`` on a production host). The floor is enforced at runtime instead.
 Runtime deps are also lower-bound only: an upper cap can force a downgrade of
 a package the host already provides.
 """

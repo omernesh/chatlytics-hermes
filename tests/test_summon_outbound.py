@@ -192,7 +192,7 @@ async def test_progress_and_notices_of_a_summon_do_not_go_to_the_owner() -> None
     assert not result.success and hub.left == []
 
 
-@pytest.mark.parametrize("sender", [PEER, "271000000000000@lid"])
+@pytest.mark.parametrize("sender", [PEER, "111122223333000@lid"])
 async def test_a_dm_whose_sender_may_be_the_peer_never_gets_the_owners_reply(sender: str) -> None:
     adapter, hub, conn = _adapter()
     summon = await _deliver(adapter, {**ENVELOPES["from_me_dm"], "sender_jid": sender}, conn)
@@ -603,7 +603,7 @@ def _summon_pre(tool: str, args: Any) -> Any:
     ("mcp_memory_graph_search", {"query": "state.db"}),
     ("mcp__slack__post", {"channel": "c1", "text": "Lextrove is our archive"}),
     ("mcp__mail__send", {"to": "a@example.test", "subject": "lextrove", "body": "about lextrove"}),
-    ("mcp__mail__send", {"to": "sales@lextrove.com", "body": "hi"}),
+    ("mcp__mail__send", {"to": "sales@example.com", "body": "hi"}),
     ("mcp__telegram__sendMessage", {"chat": "1", "text": "Lextrove is our archive"}),
     ("mcp__zep__search", {"query": "lextrove"}),
     ("mcp__qmd__query", {"query": "lextrove"}),
@@ -1321,7 +1321,7 @@ async def test_the_webhook_path_opens_a_summon_like_the_long_poll() -> None:
 
     adapter = _wh_adapter(secret=True, allow_admin_from=[OWNER])
     adapter.client_for_test = None
-    payload = {**_wh_payload("!sammie hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"], "message_id": "m-1"}
+    payload = {**_wh_payload("!robin hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"], "message_id": "m-1"}
     first = await _post(adapter, payload, sign=True)
     assert read_scope.is_scope_key(first[0].source.thread_id)
     assert adapter._summon_turns[first[0].source.thread_id].session == OWNER_SESSION
@@ -1333,7 +1333,7 @@ async def test_a_webhook_summon_keeps_the_chats_session_for_its_other_turns() ->
 
     adapter = _wh_adapter(secret=True, allow_admin_from=[OWNER])
     adapter.register_chat_session(PEER, BOT_SESSION)
-    payload = {**_wh_payload("!sammie hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"], "session": OWNER_SESSION}
+    payload = {**_wh_payload("!robin hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"], "session": OWNER_SESSION}
     await _post(adapter, payload, sign=True)
     assert adapter._chat_session_map[PEER] == BOT_SESSION
 
