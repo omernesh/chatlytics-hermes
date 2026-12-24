@@ -21,7 +21,8 @@
   they carry the id of the message they edit. The server's routing time now tells a copy from a new edit.
 - **A message whose answer got lost is no longer sent twice (#2).** Every send now carries an id, and a repeat uses
   the same one, so the server returns the first result instead of sending a copy. If it never becomes clear whether
-  the message arrived, the plugin says so and doesn't send it again. Sends wait up to 90 s for an answer, as the server can.
+  the message arrived, the plugin says so and doesn't send it again. After a lost answer it keeps asking for about a
+  minute, long enough for a server restart. Sends wait up to 90 s for an answer, as the server can.
 - **A long reply that stops halfway is finished (#1).** The server says which text is missing (HTTP 207); this was
   read as success. The plugin now sends only the rest, and the agent's tools report what is missing.
 - **A summon is no longer lost when the connection drops while it opens (#61).** The plugin had already
