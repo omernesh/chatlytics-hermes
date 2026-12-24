@@ -70,6 +70,10 @@ async def test_the_error_repeats(server: FakeServer, monkeypatch: pytest.MonkeyP
 
 @pytest.mark.parametrize("answers", [
     (DOWN, UP, DOWN, UP),  # never two in a row
+    (DOWN, {**DOWN, "stale": True}, DOWN, UP),
+    (DOWN, {**DOWN, "status": "UNKNOWN"}, DOWN, UP),
+    (DOWN, httpx.ConnectError("x"), DOWN, UP),
+    (DOWN, httpx.Response(503), DOWN, UP),
     ({**DOWN, "stale": True},),  # a paused session, or a server that has stopped checking
     ({**DOWN, "status": "MUTED"},),
     ({**DOWN, "status": "UNKNOWN"},),

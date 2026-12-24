@@ -2607,14 +2607,16 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         while True:
             await asyncio.sleep(_SESSION_CHECK_S)
             if conn.down_from is not None or conn.client is None:
+                down_from = None
                 continue  # no stream: that has its own alert
             try:
                 resp = await asyncio.wait_for(conn.client.get("/api/v1/bot/me"), timeout=30.0)
                 state = resp.json().get("session_status") if resp.status_code == 200 else None
             except Exception as exc:  # noqa: BLE001 -- a check must never hurt the bot
                 logger.debug("%sWhatsApp connection check failed: %s", tag, type(exc).__name__)
-                continue
+                state = None
             if not isinstance(state, dict) or state.get("stale") is not False:
+                down_from = None  # two in a row, or it would count the time nobody knew as down
                 continue
             now = time.monotonic()
             if state.get("connected") is True:
@@ -2632,6 +2634,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                         "be started or linked again with the QR code.",
                         tag, conn.fp, state["status"], (now - down_from) // 60,
                     )
+            else:
+                down_from = None
 
     def inbound_status(self) -> List[Dict[str, Any]]:
         """Per-bot inbound transport report (no secrets — fingerprints only)."""
