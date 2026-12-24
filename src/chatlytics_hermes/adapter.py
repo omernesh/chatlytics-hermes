@@ -648,6 +648,34 @@ class _Held(NamedTuple):
     since: float
 
 
+def _merge_texts(first: Any, second: Any) -> Any:
+    """``first`` with the text of the message that followed it (chatlytics-hermes#65)."""
+    import dataclasses
+
+    a = getattr(first, "text", "") or ""
+    b = getattr(second, "text", "") or ""
+    # Both carry the same "[sender id] " / "[owner reply] " tags; keep one.
+    tags = _LEADING_TAGS.match(a)
+    if tags and b.startswith(tags.group(0)):
+        b = b[len(tags.group(0)):]
+    text = f"{a}\n{b}" if a and b else (a or b)
+    try:
+        return dataclasses.replace(first, text=text)
+    except Exception:  # noqa: BLE001 -- non-dataclass event (harness drift)
+        first.text = text
+        return first
+
+
+def _merge_text_envs(first: Dict[str, Any], second: Dict[str, Any]) -> Dict[str, Any]:
+    """The envelope of :func:`_merge_texts`'s event, as /retry sends it again."""
+    pair = (first, second)
+    return {
+        **first,
+        "text": "\n".join(e.get("text") or "" for e in pair),
+        "agent_text": "\n".join(e.get("agent_text") or e.get("text") or "" for e in pair),
+    }
+
+
 _PLAINTEXT_GATEWAY_FALLBACK = (
     re.compile(r"^(?:please\s+)?restart\s+(?:the\s+)?(?:hermes\s+)?gateway[.!?\s]*$", re.IGNORECASE),
     re.compile(r"^(?:please\s+)?restart\s+hermes[.!?\s]*$", re.IGNORECASE),
@@ -696,34 +724,6 @@ def _merge_media_and_text(media_event: Any, text_event: Any) -> Any:
         for k, v in changes.items():
             setattr(text_event, k, v)
         return text_event
-
-
-def _merge_texts(first: Any, second: Any) -> Any:
-    """``first`` with the text of the message that followed it (chatlytics-hermes#65)."""
-    import dataclasses
-
-    a = getattr(first, "text", "") or ""
-    b = getattr(second, "text", "") or ""
-    # Both carry the same "[sender id] " / "[owner reply] " tags; keep one.
-    tags = _LEADING_TAGS.match(a)
-    if tags and b.startswith(tags.group(0)):
-        b = b[len(tags.group(0)):]
-    text = f"{a}\n{b}" if a and b else (a or b)
-    try:
-        return dataclasses.replace(first, text=text)
-    except Exception:  # noqa: BLE001 -- non-dataclass event (harness drift)
-        first.text = text
-        return first
-
-
-def _merge_text_envs(first: Dict[str, Any], second: Dict[str, Any]) -> Dict[str, Any]:
-    """The envelope of :func:`_merge_texts`'s event, as /retry sends it again."""
-    pair = (first, second)
-    return {
-        **first,
-        "text": "\n".join(e.get("text") or "" for e in pair),
-        "agent_text": "\n".join(e.get("agent_text") or e.get("text") or "" for e in pair),
-    }
 
 
 def _envelope_to_body(
