@@ -360,3 +360,13 @@ async def test_a_slow_video_does_not_pause_pictures(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(pictures, "BUDGET_S", 3.0)
     await a._dispatch_envelope(_picture(message_id="next"))
     assert "this video could not be loaded" in events[0].text and len(events[1].media_urls) == 1
+
+
+@pytest.mark.parametrize("kind, mime, body", [
+    ("image", "image/jpeg", JPEG), ("video", "video/mp4", PDF), ("document", "application/pdf", PDF),
+])
+async def test_the_installed_host_admits_a_message_with_a_file(kind: str, mime: str, body: bytes) -> None:
+    envelope = pytest.importorskip("gateway.session_envelope")
+    event = await _run(Server(_ok(body, mime)), _file(kind, mime))
+    assert len(event.media_urls) == 1
+    assert envelope._media_clause(event) is None and envelope._native_metadata(event) == {}
