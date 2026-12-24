@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 import httpx
 import pytest
 from aiohttp import web
 
-from chatlytics_hermes import adapter as adapter_module
+from chatlytics_hermes import adapter as adapter_module, send_once
 from chatlytics_hermes.adapter import INLINE_FILE_MAX_BYTES, ChatlyticsAdapter
 from chatlytics_hermes.client import ChatlyticsClient
 from tests.test_questions import CHAT_ID, _make_adapter
@@ -28,7 +30,8 @@ class Server:
         self.uploads: List[Dict[str, Any]] = []
         self.sent: List[Dict[str, Any]] = []
         self.upload_answers: List[web.Response] = []
-        self.refusals: List[str] = []
+        self.refusals: List[Any] = []  # texts of the burst cap, or whole answers
+        self.keys: List[str] = []
         self.base_url = ""
 
     async def me(self, request: web.Request) -> web.Response:
@@ -42,15 +45,17 @@ class Server:
             pieces += len(piece)
         assert pieces == request.content_length
         self.uploads.append({**request.query, "mime": request.content_type, "size": pieces, "sha": seen.hexdigest(),
-                             "token": request.headers["Authorization"]})
+                             "token": request.headers["Authorization"], "url": str(request.rel_url)})
         if self.upload_answers:
             return self.upload_answers.pop(0)
         return web.json_response({"success": True, "upload_id": f"u{len(self.uploads)}", "size": pieces}, status=201)
 
     async def send(self, request: web.Request) -> web.Response:
         self.sent.append({**await request.json(), "token": request.headers["Authorization"]})
+        self.keys.append(request.headers["Idempotency-Key"])
         if self.refusals:
-            return web.json_response({"error": self.refusals.pop(0)}, status=403)
+            refusal = self.refusals.pop(0)
+            return web.json_response({"error": refusal}, status=403) if isinstance(refusal, str) else refusal
         return web.json_response({"success": True, "messageId": "m1"})
 
 
@@ -94,7 +99,8 @@ async def test_a_larger_file_is_uploaded_and_sent(
     result = await getattr(adapter, method)(CHAT_ID, resource=str(file), caption="look")
     assert result.success, result.error
     [upload], [sent] = server.uploads, server.sent
-    assert (upload["type"], upload["filename"], upload["mime"]) == (kind, name, mime)
+    assert upload["url"] == f"/api/v1/bot/media/uploads?type={kind}"  # no name: addresses end up in logs
+    assert upload["mime"] == "application/octet-stream"
     assert upload["sha"] == hashlib.sha256(file.read_bytes()).hexdigest()
     assert sent["type"] == kind and sent["caption"] == "look"
     assert sent["file"] == {"upload_id": "u1", "mimetype": mime, "filename": name}
@@ -142,7 +148,8 @@ async def test_a_server_in_trouble_is_not_read_as_no_uploads(adapter: Chatlytics
 
 @pytest.mark.parametrize("answer", [
     {"status": 413, "data": {"error": "media_too_large", "code": "media_too_large", "limit_bytes": 4 * MB}},
-    {"status": 503, "data": {"error": "no room"}}, {"status": 201, "data": {"success": True}}, {"status": 200, "data": []}])
+    {"status": 503, "data": {"error": "upload_unavailable", "retry_after_ms": 60000}},
+    {"status": 201, "data": {"success": True, "upload_id": "u1", "size": 7}}, {"status": 201, "data": {"success": True}}, {"status": 200, "data": []}])
 async def test_a_refused_upload_sends_nothing(
     adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, answer: Dict[str, Any]
 ) -> None:
@@ -151,8 +158,79 @@ async def test_a_refused_upload_sends_nothing(
     assert not result.success and result.error and server.sent == [] and len(server.uploads) == 1
 
 
-async def test_a_lost_answer_is_tried_once_more(
+@pytest.fixture
+def quick(monkeypatch: pytest.MonkeyPatch) -> List[float]:
+    waits: List[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(adapter_module, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": sleep}))
+    return waits
+
+
+async def test_a_busy_server_is_asked_again(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, quick: List[float]
+) -> None:
+    file = _file(tmp_path, "a.pdf", MB)
+
+    def busy() -> web.Response:
+        return web.json_response({"error": "upload_busy", "retry_after_ms": 7000}, status=429)
+
+    server.upload_answers = [busy(), web.json_response({"error": "Too many"}, status=429, headers={"Retry-After": "3"})]
+    assert (await adapter.send_document(CHAT_ID, resource=file)).success
+    assert quick == [7, 3]
+    server.upload_answers = [busy(), busy(), busy()]
+    assert not (await adapter.send_document(CHAT_ID, resource=file)).success
+    assert len(server.uploads) == 6 and len(server.sent) == 1
+
+
+async def test_a_gateways_error_page_is_tried_once_more(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, quick: List[float]
+) -> None:
+    server.upload_answers = [web.Response(status=502, text="<html>") for _ in range(2)]
+    assert not (await adapter.send_document(CHAT_ID, resource=_file(tmp_path, "a.pdf", MB))).success
+    assert len(server.uploads) == 2 and server.sent == []
+
+
+async def test_an_upload_that_is_gone_is_made_again_under_the_same_key(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path
+) -> None:
+    file = _file(tmp_path, "a.pdf", MB)
+
+    def gone() -> web.Response:
+        return web.json_response({"error": "upload_not_found", "code": "upload_not_found"}, status=410)
+
+    server.refusals = [gone()]
+    assert (await adapter.send_document(CHAT_ID, resource=file)).success
+    assert [b["file"]["upload_id"] for b in server.sent] == ["u1", "u2"]
+    assert server.keys[0] == server.keys[1]
+    server.refusals = [gone(), gone()]
+    assert not (await adapter.send_document(CHAT_ID, resource=file)).success
+    assert len(server.uploads) == 4
+
+
+async def test_a_large_video_gets_minutes(
     adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: List[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(send_once, "_sleep", sleep)
+    server.refusals = [web.json_response({"code": "idempotency_in_progress"}, status=409) for _ in range(40)]
+    assert (await adapter.send_video(CHAT_ID, resource=_file(tmp_path, "a.mp4", MB))).success
+    assert sum(waits) == 200 and len(set(server.keys)) == 1
+
+
+async def test_a_long_name_keeps_its_ending(adapter: ChatlyticsAdapter, server: Server) -> None:
+    assert (await adapter.send_document(CHAT_ID, resource=b"x" * MB, file_name="n" * 300 + ".pdf")).success
+    assert server.sent[0]["file"]["filename"] == "n" * 196 + ".pdf"
+
+
+async def test_a_lost_answer_is_tried_once_more(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quick: List[float]
 ) -> None:
     real, lost = adapter._client.upload, 1
 

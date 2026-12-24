@@ -28,6 +28,7 @@ _NO_WORD_BACKOFF_S = (2.0, 5.0, 10.0, 20.0, 30.0)
 # A proxy's "I got no answer": the server may have had the message. A 503 means it never got there.
 _LOST_BEHIND_PROXY = frozenset({502, 504, 520, 522, 524})
 _IN_PROGRESS_WAITS = 12  # times the server's 5 s: a first attempt still running after that is given up on
+_IN_PROGRESS_WAITS_UPLOAD = 60  # an uploaded file can be large, and converting a video then takes minutes
 _IN_PROGRESS_WAIT_S = 5.0
 _MAX_WAIT_S = 10.0
 
@@ -77,13 +78,18 @@ async def _look_up(client: Any, request_id: str) -> Dict[str, Any]:
     return answer if isinstance(answer, dict) else {}
 
 
-async def post_send(client: Any, body: Dict[str, Any], *, timeout: Optional[httpx.Timeout] = None) -> httpx.Response:
+async def post_send(
+    client: Any, body: Dict[str, Any], *, timeout: Optional[httpx.Timeout] = None, request_id: Optional[str] = None
+) -> httpx.Response:
     """One logical send. Returns the server's answer, or raises.
 
     ``client`` is a ``ChatlyticsClient`` or an ``httpx.AsyncClient``. Raises :class:`DeliveryUnknown` when the
     message may have been delivered, and any other ``httpx.RequestError`` when it certainly was not.
+
+    ``request_id`` is only for a second try after ``upload_not_found``, where the server wants the same id.
     """
-    request_id = uuid.uuid4().hex
+    request_id = request_id or uuid.uuid4().hex
+    in_progress_waits = _IN_PROGRESS_WAITS_UPLOAD if "upload_id" in (body.get("file") or {}) else _IN_PROGRESS_WAITS
     headers = {"Idempotency-Key": request_id}
     if timeout is None:
         timeout = VIDEO_TIMEOUT if body.get("type") == "video" else SEND_TIMEOUT
@@ -136,7 +142,7 @@ async def post_send(client: Any, body: Dict[str, Any], *, timeout: Optional[http
                     raise DeliveryUnknown(lost)
         if wait is None:
             return response
-        if waits >= _IN_PROGRESS_WAITS:
+        if waits >= in_progress_waits:
             raise DeliveryUnknown("still being sent")
         waits += 1
         await _sleep(wait)

@@ -431,6 +431,8 @@ def _url_file_field(
 INLINE_FILE_MAX_BYTES = 1024 * 1024 * 3 // 4 - 4096
 # That leaves about 5 KB for the caption and the rest, so a long caption can still go over. 1 KB is kept spare.
 _BODY_MAX_BYTES = 1024 * 1024 - 1024
+_UPLOAD_WAIT_MAX_S = 30.0
+_FILE_NAME_MAX = 200  # the server's limit
 _BODY_TOO_LARGE = (
     "Too large: the file and its caption are too long together. Nothing was sent. "
     "Send the caption as a separate message, or make the file smaller."
@@ -544,6 +546,17 @@ def _json_answer(response: httpx.Response) -> Dict[str, Any]:
     except Exception:  # noqa: BLE001 -- a proxy's error page
         return {}
     return answer if isinstance(answer, dict) else {}
+
+
+def _busy_wait(response: httpx.Response) -> Optional[float]:
+    """Seconds the server wants before the next upload. ``None`` if that is too long to hold up the turn."""
+    answer = _json_answer(response)
+    try:
+        wait = float(answer.get("retry_after_ms") or answer.get("retryAfterMs") or 0) / 1000
+        wait = wait or float(response.headers.get("Retry-After") or 5)
+    except (TypeError, ValueError):
+        wait = 5.0
+    return max(wait, 0.0) if wait <= _UPLOAD_WAIT_MAX_S else None
 
 
 def _upload_limit(me: httpx.Response, send_type: str) -> Optional[int]:
@@ -5500,6 +5513,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             if isinstance(uploaded, SendResult):
                 return uploaded
             body["file"] = uploaded
+        request_id = uuid.uuid4().hex
 
         logger.debug(
             "send_media (%s -> type=%s) -> /api/v1/send chatId=%s",
@@ -5515,7 +5529,14 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             _MEDIA_VIDEO_TIMEOUT if send_type == "video" else _MEDIA_DEFAULT_TIMEOUT
         )
         try:
-            response = await post_send(client, body, timeout=media_timeout)
+            response = await post_send(client, body, timeout=media_timeout, request_id=request_id)
+            if response.status_code == 410 and _json_answer(response).get("code") == "upload_not_found":
+                # A server update can remove an upload early. Nothing was sent. DO NOT use a new request id here.
+                uploaded = await self._upload_file(client, send_type, resource, filename, content_type, too_large)
+                if isinstance(uploaded, SendResult):
+                    return uploaded
+                body["file"] = uploaded
+                response = await post_send(client, body, timeout=media_timeout, request_id=request_id)
             # Issue #41: the host sends a refused text again after the burst cap's window, but not a file.
             # A refused send never left the server, so this can't send the file twice.
             wait = _burst_cap_wait(response.status_code, response.text) if wait_for_cap else None
@@ -5571,16 +5592,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 return SendResult(success=False, error=str(over), raw_response=over.answer)
             mimetype = content_type or _guess_content_type(name)
 
-            async def upload() -> httpx.Response:
-                return await client.upload("/api/v1/bot/media/uploads", source, size=size, content_type=mimetype,
-                                           params={"type": send_type, "filename": name})
-
-            try:
-                response = await upload()
-            except httpx.RequestError as exc:
-                # Nothing is sent yet, so a second copy does no harm. The server deletes the unused one.
-                logger.warning("uploading a file failed (%s); trying once more", type(exc).__name__)
-                response = await upload()
+            response = await self._try_upload(client, source, size, send_type)
         except httpx.RequestError as exc:
             return _transport_failure(exc)
         except OSError as exc:
@@ -5592,8 +5604,40 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             if result.success:
                 return SendResult(success=False, error="The server gave no id for the uploaded file. Nothing was sent.")
             return result
+        if answer.get("size", size) != size:
+            return SendResult(success=False, error="The file changed or was cut off during the upload. Nothing was sent.")
         logger.info("uploaded a file of %s", _shown_size(size))
-        return {"upload_id": upload_id, "mimetype": mimetype, "filename": name}
+        stem, ending = os.path.splitext(name)
+        return {"upload_id": upload_id, "mimetype": mimetype, "filename": stem[:_FILE_NAME_MAX - len(ending)] + ending}
+
+    async def _try_upload(self, client: Any, source: Any, size: int, send_type: str) -> httpx.Response:
+        """One upload, again when the server is busy or the answer got lost.
+
+        Nothing is sent yet, so a second copy does no harm: the server deletes the unused one.
+        """
+        lost = False
+        for tries_left in (2, 1, 0):
+            wait: Optional[float] = 1.0
+            try:
+                # DO NOT put the file's name in the address: addresses end up in server logs.
+                response = await client.upload("/api/v1/bot/media/uploads", source, size=size, params={"type": send_type})
+            except httpx.RequestError as exc:
+                if lost or not tries_left:
+                    raise
+                lost, why = True, type(exc).__name__
+            else:
+                why = f"HTTP {response.status_code}"
+                if response.status_code in (429, 503) and _json_answer(response):
+                    wait = _busy_wait(response)
+                elif lost or not (response.status_code == 408 or response.status_code >= 500):
+                    wait = None
+                else:
+                    lost = True
+                if wait is None or not tries_left:
+                    break
+            logger.warning("uploading a file failed (%s); trying again in %.0f s", why, wait)
+            await asyncio.sleep(wait)
+        return response
 
     async def _send_file(
         self, chat_id: str, kind: str, from_host: Optional[_Resource], resource: Optional[_Resource], **options: Any

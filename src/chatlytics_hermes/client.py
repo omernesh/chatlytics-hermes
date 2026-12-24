@@ -178,11 +178,14 @@ class ChatlyticsClient:
             return await client.post(path, json=json, timeout=timeout, headers=headers)
 
     async def upload(
-        self, path: str, source: Union[Path, bytes, bytearray], *, size: int, params: Dict[str, str], content_type: str
+        self, path: str, source: Union[Path, bytes, bytearray], *, size: int, params: Dict[str, str]
     ) -> httpx.Response:
-        """POST a file as the request's body. A ``Path`` is read bit by bit."""
+        """POST a file as the request's body. A ``Path`` is read bit by bit.
+
+        DO NOT send the file's own type here: the server refuses types that mean something else than raw bytes.
+        """
         content: Any = _chunks(source) if isinstance(source, Path) else bytes(source)
-        headers = {"Content-Type": content_type, "Content-Length": str(size)}
+        headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size)}
         async with self._http() as client:
             return await client.post(path, params=params, content=content, headers=headers, timeout=_UPLOAD_TIMEOUT)
 
