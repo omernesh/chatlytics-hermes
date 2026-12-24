@@ -468,13 +468,44 @@ def _is_speech(audio: Any, is_voice: Optional[bool]) -> bool:
     return is_voice is None and path.lower().endswith((".ogg", ".opus"))
 
 
+def _shown_size(size: int) -> str:
+    return f"{size / 1024 / 1024:.1f} MB" if size >= 1024 * 1024 else f"{-(-size // 1024)} KB"
+
+
+def _too_big_line(kind: str, resource: Any, answer: Any) -> Optional[str]:
+    """What to tell the chat about a file over a size limit, ``None`` if ``answer`` is another failure.
+
+    ``answer`` is the server's refusal, or ``FileTooLarge.answer``, which has the same shape.
+    """
+    if not isinstance(answer, dict) or answer.get("error") != "media_too_large":
+        return None
+    name = {"voice": "a voice message", "image": "a picture", "document": "a file"}.get(kind, "a video")
+    size, limit = answer.get("file_bytes"), answer.get("limit_bytes")
+    # A link's own name can be long or hold a key, so only a local file is named.
+    if kind != "voice" and not isinstance(resource, (bytes, bytearray)) and not _is_link(resource):
+        name = "`" + re.sub(r"[`\s]+", " ", os.path.basename(str(resource))) + "`"
+    if not isinstance(limit, int):
+        return f"I couldn't send {name}: it's too big."
+    if not isinstance(size, int):
+        return f"I couldn't send {name}: it's bigger than {_shown_size(limit)}, the most I can send."
+    return f"I couldn't send {name}: it's {_shown_size(size)}, and the most I can send is {_shown_size(limit)}."
+
+
+def _is_link(resource: Any) -> bool:
+    return isinstance(resource, str) and resource.startswith(("http://", "https://"))
+
+
+# While a batch of pictures is sent: the lines about those too big, for one notice instead of one each.
+_too_big_lines: "contextvars.ContextVar[Optional[List[str]]]" = contextvars.ContextVar("chatlytics_too_big", default=None)
+
+
 class FileTooLarge(ValueError):
     """A local file the server would refuse. The message is for the agent: DO NOT tell it to put the file online."""
 
     def __init__(self, size: int) -> None:
-        shown = f"{size / 1024 / 1024:.1f} MB" if size >= 1024 * 1024 else f"{-(-size // 1024)} KB"
+        self.answer = {"error": "media_too_large", "file_bytes": size, "limit_bytes": INLINE_FILE_MAX_BYTES}
         super().__init__(
-            f"File too large: it is {shown}, and a local file can be at most {INLINE_FILE_MAX_BYTES // 1024} KB. "
+            f"File too large: it is {_shown_size(size)}, and a local file can be at most {INLINE_FILE_MAX_BYTES // 1024} KB. "
             "Nothing was sent. Make it smaller or, only if it is already online, send its link instead."
         )
 
@@ -5495,7 +5526,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             # generic OSError so the tool layer / operator can tell why.
             return SendResult(success=False, error=f"Permission denied: {exc}")
         except FileTooLarge as exc:
-            return SendResult(success=False, error=str(exc))
+            return SendResult(success=False, error=str(exc), raw_response=exc.answer)
         except ValueError as exc:
             # resource was neither a URL, a Path, nor an existing string path.
             return SendResult(success=False, error=f"Invalid resource: {exc}")
@@ -5582,9 +5613,46 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         ``resource``. DO NOT rename the host's: it passes them by name, and a wrong one lost every attached file.
         """
         from_tool = resource is not None
-        return await self._send_media_payload(
+        result = await self._send_media_payload(
             chat_id, kind, resource if from_tool else from_host, wait_for_cap=not from_tool, **options
         )
+        # A tool tells the agent. For a file in a reply, hermes-agent only says that it couldn't be delivered.
+        line = None if from_tool or result.success else _too_big_line(kind, from_host, result.raw_response)
+        if line is None:
+            return result
+        batch = _too_big_lines.get()
+        if batch is not None:
+            batch.append(line)
+        elif await self._tell_too_big(chat_id, [line], options.get("metadata")):
+            result.raw_response = {**result.raw_response, "failure_notice_sent": True}
+        return result
+
+    async def _tell_too_big(self, chat_id: str, lines: List[str], metadata: Optional[Dict[str, Any]]) -> bool:
+        """Say in the chat which files were too big. False if it didn't go out, so hermes-agent sends its own notice."""
+        # emit_warning keeps to the operator's setting for warnings, and gives None when they are off. 0.14 has none.
+        say = getattr(self, "emit_warning", None) or self.send
+        try:
+            told = await say(chat_id, "\u26a0\ufe0f " + "\n".join(lines), metadata=metadata)
+        except Exception as exc:  # noqa: BLE001 -- the other files still have to go out
+            logger.warning("could not say that a file is too big: %s", type(exc).__name__)
+            return False
+        return told is None or bool(told.success)
+
+    async def send_multiple_images(
+        self, chat_id: str, images: List[Tuple[str, str]], metadata: Optional[Dict[str, Any]] = None, *args: Any, **kwargs: Any
+    ) -> Any:
+        """hermes-agent's own loop, with one notice for all pictures that are too big. It says nothing itself when
+        only some are lost."""
+        lines: List[str] = []
+        token = _too_big_lines.set(lines)
+        try:
+            result = await super().send_multiple_images(chat_id, images, metadata, *args, **kwargs)
+        finally:
+            _too_big_lines.reset(token)
+        if lines and await self._tell_too_big(chat_id, lines, metadata) and len(lines) == len(images) and result is not None:
+            raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+            result.raw_response = {**raw, "failure_notice_sent": True}
+        return result
 
     def _may_wait_for_cap(self, chat_id: str, seconds: float) -> bool:
         """At most one window of waiting per chat in 5 minutes, for all files together: a reply with many files must
