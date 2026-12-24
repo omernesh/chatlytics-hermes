@@ -27,6 +27,9 @@
   provider's notes and stored text from memory tool results. Turns in the owner's own DM, chats where the owner
   shares their memory, and other platforms' sessions are unchanged. `/compress` and compaction from an app
   leave memory text out of the summary in every Chatlytics chat. Summaries written earlier are not rewritten.
+- **Texts sent in quick succession get one answer (#65).** Two texts 0.3 s apart were two turns, and the second
+  was answered without the first. A text now waits 0.8 s for another one from the same sender.
+  `CHATLYTICS_TEXT_COALESCE_MS=0` turns it off. Pull mode only.
 - **A second profile no longer takes the default profile's address, account, home channel or webhook settings
   (#63).** With `gateway.multiplex_profiles: true` each profile now uses its own environment, then its own
   `config.yaml`, then the built-in default. A profile that relied on the default profile's value must set its own.

@@ -30,6 +30,7 @@ def _adapter(**extra: Any) -> ChatlyticsAdapter:
         "webhook_host": "127.0.0.1",
         "webhook_port": unused_port(),
         "webhook_path": "/webhook",
+        "text_coalesce_ms": 0,
     }
     cfg.update(extra)
     return ChatlyticsAdapter(FakePlatformConfig(extra=cfg))

@@ -56,6 +56,7 @@ read from the gateway's environment.
 | `CHATLYTICS_WEBHOOK_PATH` | no | Webhook route (default `/webhook`). Validated at boot — must start with `/`, no `?`/`#`/control chars, must not collide with `/health`. |
 | `CHATLYTICS_WEBHOOK_SECRET` | no | HMAC-SHA256 shared secret for `X-Chatlytics-Signature-V2` verification. Webhook mode only. |
 | `CHATLYTICS_STATUS_EDIT_IN_PLACE` | no | Progress-bubble edit-in-place (default **`true`**). `false` disables both the bubble and the edit (v4.3.0 behavior). |
+| `CHATLYTICS_TEXT_COALESCE_MS` | no | Default `800`. A text waits this many milliseconds for another one. Texts that the same sender sends in quick succession reach the agent as **one** turn, so the agent answers once. Each new text starts the wait again, for at most 5 seconds in all. Commands never wait. `0` turns this off; the maximum is `5000`. Pull mode only. `extra.text_coalesce_ms` equivalent. |
 | `CHATLYTICS_STATUS_BUBBLE_AFTER_S` | no | Seconds an agent turn must run before the "working…" bubble fires (default `8`). Values `<= 0` disable the bubble. |
 | `CHATLYTICS_STATUS_BUBBLE_TEXT` | no | Text of the progress bubble (default `⏳ working…`). |
 | `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` | no | OS-pathsep-separated absolute paths that media tools may read from disk. **Default-deny when unset.** See below. |
