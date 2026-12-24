@@ -1148,7 +1148,7 @@ def _resolve_resource(*, file: Optional[str] = None, mediaUrl: Optional[str] = N
 
     ``file`` is the canonical param — a URL or a local path; the adapter
     auto-detects URL vs local-path vs bytes in
-    :meth:`ChatlyticsAdapter._resolve_media_url`. ``mediaUrl``/``filePath``
+    :meth:`ChatlyticsAdapter._resolve_media_file_field`. ``mediaUrl``/``filePath``
     are back-compat aliases. Precedence: file > mediaUrl > filePath.
     Returning ``None`` is a programming error (the schema's ``anyOf``
     enforces presence of at least one); the adapter call then fails with a
@@ -1178,7 +1178,7 @@ async def chatlytics_send_image(
     ...)`` method. Either ``mediaUrl`` or ``filePath`` is required —
     ``_resolve_resource`` picks one of them and hands it to the
     adapter, which auto-detects URL vs local-path vs bytes in
-    :meth:`ChatlyticsAdapter._resolve_media_url`.
+    :meth:`ChatlyticsAdapter._resolve_media_file_field`.
 
     Tool surface stays at 21 tools — this is an internal simplification
     only. MCP / Hermes callers see no behavior change.

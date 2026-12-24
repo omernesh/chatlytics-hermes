@@ -426,20 +426,6 @@ def _url_file_field(
     return field
 
 
-def _read_file_sync(path: str) -> Tuple[bytes, str]:
-    """Synchronous file read for ``asyncio.to_thread`` offload.
-
-    Returns ``(content_bytes, basename)``. Used by both the
-    explicit-``Path`` and string-path-that-exists branches in
-    :meth:`ChatlyticsAdapter._resolve_media_url` (HERMES-15).
-    Module-level so the two branches share one implementation site
-    instead of defining identical inner functions (LOW-01 fix from
-    Phase 15 code review).
-    """
-    with open(path, "rb") as fh:
-        return fh.read(), os.path.basename(path) or "upload.bin"
-
-
 # A local file goes inside the JSON body of /api/v1/send as base64, and the server takes 1 MiB for the whole body.
 # The server's own number (chatlytics.ai src/media-limits.ts, inline_file_max_bytes). It has no upload route.
 INLINE_FILE_MAX_BYTES = 1024 * 1024 * 3 // 4 - 4096
@@ -549,7 +535,7 @@ class FileTooLarge(ValueError):
 
 
 def _read_inline_file(path: str) -> Tuple[bytes, str]:
-    """Like :func:`_read_file_sync`, but never reads more than the server takes."""
+    """The file's bytes and name. Never reads more than the server takes; for ``asyncio.to_thread``."""
     with open(path, "rb") as fh:
         content = fh.read(INLINE_FILE_MAX_BYTES + 1)
         if len(content) > INLINE_FILE_MAX_BYTES:
@@ -5257,7 +5243,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         :class:`PermissionError` when ``CHATLYTICS_UPLOAD_ALLOWED_ROOTS`` is set
         and the path is outside every configured root.
 
-        Used by :meth:`_resolve_media_url` from BOTH the explicit
+        Used by :meth:`_resolve_media_file_field` from BOTH the explicit
         ``Path`` object branch and the implicit ``str`` + ``exists()``
         branch (HERMES-15). Pulled out so the security check has exactly
         one canonical implementation site — drift here would silently
@@ -5294,118 +5280,6 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             f"Refusing upload outside CHATLYTICS_UPLOAD_ALLOWED_ROOTS: "
             f"{resolved}"
         )
-
-    async def _resolve_media_url(
-        self,
-        resource: Union[str, Path, bytes, bytearray],
-        *,
-        upload_filename: Optional[str] = None,
-        content_type: Optional[str] = None,
-    ) -> str:
-        """Resolve a media resource to a remotely-hosted URL.
-
-        HERMES-15 (v3.0 BREAKING — library API): unified resolver with
-        explicit ``Path`` support and an unambiguous failure mode.
-
-        Branches (evaluated IN ORDER — order matters for correctness):
-
-        1. ``bytes`` / ``bytearray`` — uploaded to ``/api/v1/upload``;
-           returned ``{url}`` becomes the media URL. Preserved from
-           HERMES-04 — caller-supplied raw bytes is a legitimate path.
-        2. ``Path`` object — resolved + allowlist-checked + read +
-           uploaded. New in HERMES-15 for explicit ergonomics.
-        3. ``str`` starting with ``http://`` or ``https://`` — returned
-           as-is (URL passthrough, no upload).
-        4. ``str`` whose ``Path(s).expanduser().exists()`` is true —
-           treated as a local path; resolved + allowlist-checked + read
-           + uploaded.
-        5. Anything else (typically a malformed ``str`` that is neither
-           a URL nor an existing path) — raises :class:`ValueError`.
-
-        The blocking ``open()+read()`` for local files runs in a worker
-        thread via :func:`asyncio.to_thread` so concurrent media tool
-        invocations do not stall the event loop while a multi-MB file
-        is read off disk (fix for 04-MED-02 / surfaced by HERMES-05
-        tool layer in 05-MED-02). Both file branches share this wrap.
-
-        Raises:
-
-        - :class:`PermissionError` — path is outside
-          ``CHATLYTICS_UPLOAD_ALLOWED_ROOTS``, if that is set.
-        - :class:`ValueError` — input is not bytes / Path / URL /
-          existing string path. Caught by :meth:`_send_media_payload`
-          and surfaced as ``SendResult(success=False, error=...)``.
-        - :class:`RuntimeError` — upload endpoint did not return a
-          ``url`` field in its JSON body.
-
-        Callers wrap exceptions into
-        ``SendResult(success=False, error=...)`` via
-        :meth:`_send_media_payload`.
-        """
-        assert self._client is not None  # caller guards
-
-        # Branch 1: raw bytes — upload as-is.
-        if isinstance(resource, (bytes, bytearray)):
-            name = upload_filename or "upload.bin"
-            ctype = content_type or _guess_content_type(name)
-            upload_response = await self._client.upload_file(
-                filename=name, content=bytes(resource), content_type=ctype
-            )
-
-        # Branch 2: explicit Path object — local file, allowlist-enforced.
-        elif isinstance(resource, Path):
-            resolved = self._enforce_upload_allowlist(resource)
-            content, basename = await asyncio.to_thread(
-                _read_file_sync, str(resolved)
-            )
-            name = upload_filename or basename
-            ctype = content_type or _guess_content_type(name)
-            upload_response = await self._client.upload_file(
-                filename=name, content=content, content_type=ctype
-            )
-
-        # Branch 3: URL string — passthrough.
-        elif isinstance(resource, str) and resource.startswith(("http://", "https://")):
-            return resource
-
-        # Branch 4: string path that exists on disk — local file.
-        elif isinstance(resource, str) and Path(resource).expanduser().exists():
-            resolved = self._enforce_upload_allowlist(Path(resource))
-            content, basename = await asyncio.to_thread(
-                _read_file_sync, str(resolved)
-            )
-            name = upload_filename or basename
-            ctype = content_type or _guess_content_type(name)
-            upload_response = await self._client.upload_file(
-                filename=name, content=content, content_type=ctype
-            )
-
-        # Branch 5: unresolvable input — clean ValueError.
-        else:
-            raise ValueError(
-                "resource must be a URL (http://, https://) or a local "
-                f"file path that exists; got {type(resource).__name__}="
-                f"{resource!r}"
-            )
-
-        if upload_response.status_code != 200:
-            raise RuntimeError(
-                f"Upload to /api/v1/upload returned HTTP {upload_response.status_code}"
-            )
-
-        try:
-            payload = upload_response.json()
-        except Exception as exc:  # noqa: BLE001
-            raise RuntimeError(
-                f"Upload response was not valid JSON: {exc}"
-            ) from exc
-
-        if not isinstance(payload, dict) or "url" not in payload:
-            raise RuntimeError(
-                "Upload response missing 'url' field; "
-                f"got keys: {list(payload.keys()) if isinstance(payload, dict) else type(payload).__name__}"
-            )
-        return payload["url"]
 
     def _make_send_result(self, response: httpx.Response) -> "SendResult":
         """Convert a Chatlytics send-media response into a SendResult.
@@ -5461,8 +5335,6 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         - ``{"data": <base64>, "mimetype": ..., "filename": ...}`` for a
           local ``Path`` / existing string path / raw bytes (inlined).
 
-        Mirrors the URL-vs-local-vs-bytes auto-detection that
-        ``_resolve_media_url`` used, MINUS the (non-existent) upload step.
         Blocking file reads run off the event loop via ``asyncio.to_thread``
         (preserves the 04-MED-02 fix).
 
@@ -5726,13 +5598,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         HERMES-15 (v3.0 BREAKING — library API): unified resource shape.
         Callers pass ``resource`` in any of four forms; the adapter auto-detects
-        which branch applies in :meth:`_resolve_media_url`:
+        which branch applies in :meth:`_resolve_media_file_field`:
 
-        - ``http(s)://...`` ``str`` — used as ``mediaUrl`` directly.
-        - ``Path`` object — local file, uploaded via multipart.
+        - ``http(s)://...`` ``str`` — sent as a link.
+        - ``Path`` object — local file, sent inline.
         - ``str`` whose ``Path(s).exists()`` is true — local file (the
-          adapter resolves + uploads the same as the ``Path`` branch).
-        - ``bytes`` / ``bytearray`` — uploaded as raw bytes (preserved
+          adapter resolves + sends it the same as the ``Path`` branch).
+        - ``bytes`` / ``bytearray`` — sent inline too (preserved
           from HERMES-04).
         - Anything else — :class:`ValueError`, surfaced by
           :meth:`_send_media_payload` as
@@ -5776,7 +5648,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         signature evolution (HI-03 fix from HERMES-08).
 
         HERMES-15: ``resource`` accepts URL str, Path, string path, or
-        bytes (auto-detected by :meth:`_resolve_media_url`).
+        bytes (auto-detected by :meth:`_resolve_media_file_field`).
         """
         return await self._send_file(
             chat_id, "animation", animation_url, resource, caption=caption, metadata=metadata
@@ -5817,7 +5689,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         """Send a video as inline playable media.
 
         HERMES-15: ``resource`` accepts URL str, Path, string path, or
-        bytes (auto-detected by :meth:`_resolve_media_url`).
+        bytes (auto-detected by :meth:`_resolve_media_file_field`).
         """
         return await self._send_file(
             chat_id, "video", video_path, resource, caption=caption, metadata=metadata
@@ -5843,7 +5715,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         back to the basename / a generic ``upload.bin``.
 
         HERMES-15: ``resource`` accepts URL str, Path, string path, or
-        bytes (auto-detected by :meth:`_resolve_media_url`).
+        bytes (auto-detected by :meth:`_resolve_media_file_field`).
         """
         # base signature uses ``file_name``; we ALSO accept ``filename``
         # via kwargs because every other handler in this module uses the

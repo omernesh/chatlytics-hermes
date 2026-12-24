@@ -43,6 +43,12 @@
   that code differs from the plugin folder, and says how to fix it. The log names the loaded code by a short checksum, and
   its folder: "this gateway runs the plugin …".
 
+### Removed
+
+- **`ChatlyticsClient.upload_file`, `send_media` and `post_multipart`.** The first two called routes the server doesn't
+  have, so they always failed, and nothing in the plugin used them. If your own code calls them, use
+  `ChatlyticsAdapter.send_document` and its siblings instead.
+
 ## [5.8.0] - 2026-12-26
 
 ### Before you upgrade from 5.7.0
