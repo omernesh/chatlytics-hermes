@@ -109,7 +109,7 @@ from .stream import (
     reconnect_delay,
     run_stream_once,
 )
-from . import doctor, memory_strip, pictures, read_scope
+from . import doctor, memory_strip, pictures, read_scope, unacked
 from .lane import Lane
 from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_bubble, post_send
 from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
@@ -2514,6 +2514,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                         mark_not_delivered(exc)
                 raise
 
+        # Read here, not in _BotConn: a reload builds the new adapter while the old one still runs.
+        conn.dedupe.unacked = unacked.Unacked(unacked.path_for(conn.fp))
         conn.down_from, conn.down_alerted = time.monotonic(), None
         while self._running:
             client = conn.client
@@ -2794,12 +2796,18 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         if conn is not None and kind in (None, "message") and not is_summon and isinstance(session_of_env, str) and session_of_env:
             self._note_envelope_session(conn, session_of_env)
 
+        # How far this envelope got, for a caller that is cancelled (chatlytics-hermes#61).
+        progress = {} if progress is None else progress
+        progress["message"] = True
         if kind is not None and kind != "message":
             if kind == "control":
                 # chatlytics#451: a held media turn was received BEFORE this
                 # control (/stop, /new ...), so it must reach core first.
                 # Those of the bot's other chats too, see _handle_or_coalesce.
                 await self._flush_held_media(conn=conn)
+                # chatlytics-hermes#122: one that is cut off runs again when the server re-sends it. DO NOT add
+                # new_conversation or retry_last: they could end a new conversation, or run a turn twice.
+                progress["dispatched"] = env.get("action") not in ("stop", "question_resolved")
                 await self._handle_control_envelope(env)
             else:
                 self._warn_unknown_control(
@@ -2810,9 +2818,6 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 )
             return
 
-        # How far this message got, for a caller that is cancelled (chatlytics-hermes#61).
-        progress = {} if progress is None else progress
-        progress["message"] = True
         # v4.3.0: record the last normal message per chat so a subsequent
         # ``retry_last`` control envelope can re-dispatch it. Recorded
         # BEFORE dispatch on purpose: a turn that crashes mid-dispatch is

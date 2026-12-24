@@ -145,8 +145,14 @@ the agent where a video or document is saved.
 
 In pull mode a message is acknowledged once hermes-agent has it. One that the plugin still holds when the gateway stops
 (a text that waits for a second one, or a message whose file is loading) stays on the server, and comes again after the
-start. A crash in that moment loses nothing either. A command first hands over everything the bot holds, so that a
-`/restart` is acknowledged before the restart and doesn't come again.
+start. A crash in that moment loses nothing either.
+
+The server also sends again what came after it. The plugin keeps the ids of those messages that hermes-agent already
+has in `chatlytics-unacked-<bot>.json` in the hermes home, so they aren't answered twice. The file is there only while
+a message waits.
+
+A command first hands over everything the bot holds, so that a `/restart` is acknowledged before the restart and doesn't
+come again.
 
 A turn that already runs is not covered: `systemctl restart` ends it, and its answer is lost. `hermes gateway restart`
 refuses while a turn runs.

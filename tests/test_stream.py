@@ -351,7 +351,7 @@ async def test_two_quick_texts_are_one_turn_and_both_are_acked(server: FakeServe
     server.push(TOKEN_A, _envelope(CHAT_A, SESSION_A, "two", "m2"))
     assert await a.connect()
     try:
-        await _until(lambda: events)
+        await _until(lambda: len(server.acks) == 2)  # just after the hand-over
         assert [e.text for e in events] == ["one\ntwo"]
         assert [c for _, c in server.acks] == ["cur-1", "cur-2"]
     finally:

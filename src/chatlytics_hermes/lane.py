@@ -112,6 +112,9 @@ class Lane:
             self._early.pop(id(frame), None)
             self._waiting = [f for f in self._waiting if f is not frame]
 
+    def is_early(self, frame: Frame) -> bool:
+        return id(frame) in self._early
+
     async def close(self, timeout: float) -> None:
         """Let the commands that already run finish, then stop them."""
         tasks, self._waiting, self._early, self._run = list(self._early.values()), [], {}, None

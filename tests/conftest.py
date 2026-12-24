@@ -65,6 +65,14 @@ def _summon_delivery_ledger(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _unacked_file(monkeypatch, tmp_path):
+    """The same for the file of messages that wait for their acknowledgement."""
+    from chatlytics_hermes import unacked
+
+    monkeypatch.setattr(unacked, "path_for", lambda bot: tmp_path / f"chatlytics-unacked-{bot}.json")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_chatlytics_env(monkeypatch):
     """Hermetic env: clear ambient ``CHATLYTICS_*`` before every test.
 
