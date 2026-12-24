@@ -1028,3 +1028,55 @@ def test_the_real_host_binds_the_platform_variable_a_child_is_found_by() -> None
 def test_the_memory_middleware_is_what_this_module_uses() -> None:
     # The binding is in the summon's middleware, so a host without it has only the context variables.
     assert memory_strip.llm_request_middleware is llm_request_middleware
+
+
+# --- counts of this chat (chatlytics-hermes#35) --------------------------------------------------
+
+CHAT_COUNTS = [
+    *(("get_volume_analytics", e) for e in (
+        "counts", "counts-daily", "counts-weekly", "counts-monthly", "hourly", "dow", "heatmap")),
+    *(("get_content_analytics", e) for e in ("distribution", "over-time", "trends", "media-volume")),
+]
+
+
+@pytest.mark.parametrize("name, endpoint", CHAT_COUNTS)
+@pytest.mark.parametrize("turn", list(LIMITED))
+async def test_counts_are_for_this_chat_and_session_only(name: str, endpoint: str, turn: str) -> None:
+    env, chat = LIMITED[turn]
+    await _limited(env)
+    tool = f"mcp__lextrove__{name}"
+    args = {"endpoint": endpoint, "chat_id": chat, "session": BOT}
+    assert _hook(tool, args) is None
+    assert _hook(tool, {**args, "period": "30d", "tz": "Europe/Berlin"}) is None
+    for bad, reason in (
+        ({"chat_id": OTHER_CHAT}, "chat_not_summon"),
+        ({"chat_id": None}, "chat_missing"),
+        ({"chat_id": ""}, "chat_not_summon"),
+        ({"session": "all"}, "session_not_summon"),
+        ({"session": f"{BOT},other"}, "session_not_summon"),
+        ({"sender_id": PEER}, "arg_not_allowed"),
+        ({"chat_ids": GROUP}, "arg_not_allowed"),
+        ({"q": "x"}, "arg_not_allowed"),
+    ):
+        assert _reason(_hook(tool, {**args, **bad})) == reason
+    assert _reason(_hook(tool, {k: v for k, v in args.items() if k != "chat_id"})) == "chat_missing"
+    assert _reason(_hook(tool, {k: v for k, v in args.items() if k != "session"})) == "session_missing"
+
+
+@pytest.mark.parametrize("endpoint", [
+    None, "", "dashboard", "chat-report", "rankings", "dm-group-ratio", "COUNTS", "counts/../summary", "a-new-one", ["counts"], {"a": 1},
+])
+@pytest.mark.parametrize("name", ["get_volume_analytics", "get_content_analytics"])
+async def test_an_analytics_endpoint_nobody_measured_is_refused(name: str, endpoint: Any) -> None:
+    await _limited(MEMBER_GROUP)
+    args = {"endpoint": endpoint, "chat_id": GROUP, "session": BOT}
+    assert _reason(_hook(f"mcp__lextrove__{name}", args)) == "analytics_not_scoped"
+
+
+@pytest.mark.parametrize("name, endpoint", [
+    ("get_composite_analytics", "chat-report"), ("get_sender_analytics", "rankings"), ("get_sender_analytics", "sender-counts"),
+])
+async def test_reports_that_name_people_stay_refused(name: str, endpoint: str) -> None:
+    await _limited(MEMBER_GROUP)
+    args = {"endpoint": endpoint, "chat_id": GROUP, "session": BOT}
+    assert _reason(_hook(f"mcp__lextrove__{name}", args)) == "analytics_not_scoped"
