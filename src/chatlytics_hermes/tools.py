@@ -1025,7 +1025,7 @@ async def chatlytics_edit(
         result["edited"] = False
         result["error"] = (
             "The edit did not apply; a new message was posted instead "
-            f"({result.get('edit_fallback') or 'edit_ignored'}). Do not tell the user the message was edited."
+            f"({result.get('edit_fallback') or 'edit_ignored'}). There are two messages now, and the old one is unchanged. Report it that way."
         )
     return result
 

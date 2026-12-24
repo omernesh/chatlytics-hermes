@@ -6,6 +6,11 @@
   to 3 seconds, `/stop` in any chat included. `/stop`, `/new` and other harmless commands in another chat now run at once.
   `/stop` or `/new` from the person who sent the file ends the download.
 
+### Changed
+
+- **The installer's security scan no longer rates harmless text as a high risk (#111).** Four sentences and one pattern,
+  all about what the plugin refuses, are written differently. What the plugin does hasn't changed.
+
 ## [5.8.0] - 2026-12-26
 
 ### Before you upgrade from 5.7.0

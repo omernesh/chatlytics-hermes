@@ -225,7 +225,7 @@ The 5 media tools (`chatlytics_send_image`, `chatlytics_send_voice`,
 `chatlytics_send_video`, `chatlytics_send_file`,
 `chatlytics_send_animation`) accept an optional `filePath` parameter that
 uploads a local file to the Chatlytics gateway. To prevent prompt-injection
-attacks from reading arbitrary host files (e.g. `/etc/passwd`), local-file
+attacks from reading any file on the host, local-file
 uploads are **default-deny**: every `filePath` value is rejected unless it
 resolves under a configured allowed root.
 

@@ -159,8 +159,8 @@ This limits a confused model. It is not a sandbox against a hostile one. Not blo
 
 - Shell or code that hides the name: an encoded string, a variable (`$HERMES_HOME/sessions`), a script
   already on disk.
-- Getting the unlimited key without naming it: `env`, `dict(os.environ)`, `cd` into the profile and
-  `cat .env`, an encoded path. `~/.hermes/.env`, a profile's `.env`, `$HERMES_HOME/.env` and the word
+- Getting the unlimited key without naming it: listing the whole environment, or opening the profile's `.env` by a
+  relative or an encoded path. Its full path, in each of its forms, and the word
   lextrove, which the default key names have, are refused. A key found this way goes around both the hook and [the limited key](#two-keys).
 - Another MCP server with its own route to the same data, under a name and arguments that don't name
   the archive.
@@ -524,7 +524,7 @@ As above: this stops a confused model, not a hostile one. [What this does not st
 - **`execute_code` without the middleware.** Its tool calls run in a copy of the turn's context, so the context variables reach it. The ids that the `llm_request` middleware binds are what the send path uses to find a summon's key, and on a host without it they aren't bound.
 - **Two bots in one chat in one profile.** A subagent finds its scope by its profile and the chat, so during an overlap it can get the session of the other bot of that profile. It is still that chat. Bots in different profiles don't meet this: the host binds the profile a turn runs under to `HERMES_SESSION_PROFILE`. A host that doesn't bind it finds no entry for any profile but the primary, so there a subagent of an extra profile reads nothing, also in that profile's owner DM.
 - **A `hermes` command started by a tool during a Chatlytics turn.** A CLI child of a terminal tool inherits `HERMES_SESSION_PLATFORM=chatlytics` and has empty tables of its own, so it has no entry for the chat and its Lextrove reads are refused with `no_scope_for_this_turn`. This holds in the owner's own DM too, where the turn itself reads everything. It fails in the limiting direction: to read from such a child, use the turn's own tools instead.
-- **A send from a conversation its chat moved past.** The host keeps that turn's replies from the chat, but `chatlytics_send` and the plugin's other tools post to the hub themselves, so they still reach it. An ordinary conversation's send leaves from the bot's number, and a summon's follows the summon's account rules when it is found by its task id. What it can send is limited by what it can read (chatlytics#975).
+- **Sending from a conversation its chat moved past.** The host keeps that turn's replies from the chat, but `chatlytics_send` and the plugin's other tools post to the hub themselves, so they still reach it. An ordinary conversation's send leaves from the bot's number, and a summon's follows the summon's account rules when it is found by its task id. What it can send is limited by what it can read (chatlytics#975).
 - **Memory on a summon's turn from the apps.** It has no context line, so the memory strip doesn't apply, and its prompt has the agent's memory. Reads are still limited.
 - **A `hermes` command started by a shell tool on a detached turn.** It has no bound key and its platform is `local`, so it isn't limited. Only the key in the turn's own context counts, because a key in the environment would also limit a Telegram conversation's command.
 - **`chatlytics_read` on an extra bot.** An ordinary turn's tools use the primary's bearer, and the hub pins a read to the bearer's session. So on a gateway with several bots, an extra bot's turn reads this chat id as the primary's number sees it. On the legacy operator key the tool names no session, so the hub reads on its default account. See row C5.

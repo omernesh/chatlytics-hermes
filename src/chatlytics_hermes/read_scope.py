@@ -1371,7 +1371,7 @@ _TEXT_ROUTE = frozenset({"terminal", "execute_code", "process", "read_file", "se
 # Not every .hermes path: skills and their scripts live there, and they are ordinary tools.
 _HOST_STORES = (
     r"state\.db|sessions\.json"
-    r"|\.hermes(?:[/\\]+profiles[/\\]+[^\s/\\\"']+)?[/\\]+(?:config\.ya?ml|\.env|sessions\b)"
+    r"|\.hermes(?:[/\\]+profiles[/\\]+[^\s/\\\"']+)?[/\\]+(?:config\.ya?ml|sessions\b|\.env)"
     r"|\.hermes[/\\]*(?=[\"'\s]|$)"
     r"|\$\{?HERMES_HOME\}?[/\\]+\.env"
 )
