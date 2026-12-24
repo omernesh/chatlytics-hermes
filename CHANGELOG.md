@@ -8,6 +8,12 @@
 
 ### Changed
 
+- **A new bot is set up with two commands (#107, #109):** `hermes plugins install … --enable` and `hermes chatlytics setup`.
+  The setup no longer asks a new user how messages arrive, and it offers to restart the gateway when something changed.
+  Until the bot has had a conversation there is nothing to lose, so it chooses pull mode itself.
+- **If the bot sends you, its owner, a pairing code, enter it in `hermes chatlytics setup`.** WhatsApp can deliver you under
+  a second id (`@lid`), which the plugin didn't know as yours. `hermes pairing approve` let you in, but without full
+  reading and your memory.
 - **Files that the burst cap refuses wait in a queue (#41)** and are sent when there is room, while the chat goes on. In
   5.9.0 such a file was tried once more after a minute. Messages and voice replies go first. `/stop` and `/new` empty the
   chat's queue, and so does a restart of the gateway.

@@ -130,8 +130,12 @@ def inbound_mode_is_set() -> bool:
     return bool(_setting("CHATLYTICS_INBOUND_MODE") or _extra().get("inbound_mode"))
 
 
+def owner_setting() -> Any:
+    return _extra().get("allow_admin_from") or ""
+
+
 def owner_is_set() -> bool:
-    return bool(_extra().get("allow_admin_from"))
+    return bool(owner_setting())
 
 
 def resolve_inbound_mode() -> str:

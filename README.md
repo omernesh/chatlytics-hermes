@@ -67,13 +67,27 @@ channel (see [Install](#install)). PyPI hosts the 3.x line only.
 
 **Recommended: directory plugin** (survives hermes-agent updates):
 
-```bash
-hermes plugins install omernesh/chatlytics-hermes   # clones the repo root → $HERMES_HOME/plugins/chatlytics/
-hermes plugins enable chatlytics
-```
+1. Create a bot at https://app.chatlytics.ai → Bots → Create Bot (or `chatlytics bots create`) and copy its token. It is
+   shown only once.
+2. Install the plugin. The installer asks for the token and saves it in the profile's `.env`:
 
-Plugins are disabled by default, so `enable` is required (or pass `--enable`
-to the install). `--ref <40-char-commit-sha>` pins an exact commit; a pinned
+   ```bash
+   hermes plugins install omernesh/chatlytics-hermes --enable
+   ```
+
+3. Set it up. This asks for your number, checks the connection and offers to restart the gateway:
+
+   ```bash
+   hermes chatlytics setup
+   ```
+
+Now write to the bot in WhatsApp. If you get a pairing code instead of an answer, run the setup again and enter it.
+Other people who write to the bot get such a code too: see
+[Who may talk to the bot](docs/install.md#who-may-talk-to-the-bot).
+
+The setup also sets `CHATLYTICS_INBOUND_MODE=longpoll`: without it a new bot gets no messages.
+
+`--ref <40-char-commit-sha>` pins an exact commit; a pinned
 plugin is not moved by `update`. An explicit `owner/repo` install bypasses the
 Hermes catalog and is flagged unreviewed; the installer runs a security scan
 and asks consent for the dependencies and capabilities the plugin declares.
@@ -85,18 +99,6 @@ hermes plugins check-updates          # read-only
 hermes plugins update chatlytics
 hermes plugins update --yes          # no terminal (scripts, cron): --yes applies to the nameless update
 ```
-
-Then set it up and start the gateway:
-
-```bash
-hermes chatlytics setup      # asks for what is missing: bot token, how messages arrive, your number
-hermes gateway restart       # without a service, for example in a container: hermes gateway run
-```
-
-Get a token first at https://app.chatlytics.ai → Bots → Create Bot (shown only once), or via
-`chatlytics bots create`. The setup saves the token in the profile's `.env`. It also sets
-`CHATLYTICS_INBOUND_MODE=longpoll`: without it a new bot gets no messages. Other people who write to the bot get
-a pairing code first: see [Who may talk to the bot](docs/install.md#who-may-talk-to-the-bot).
 
 Full instructions — including per-profile installs, updating with
 `hermes plugins update` / `check-updates`, `--ref` pinning, the `--python ... --no-deps` rule for pip installs into an existing

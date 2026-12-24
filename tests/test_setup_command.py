@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import re
+import sqlite3
+import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any, List
 
@@ -15,12 +18,12 @@ from tests.test_media import BASE_URL
 from tests.test_setup_check import home  # noqa: F401
 
 pytest.importorskip("hermes_cli.config")
-from chatlytics_hermes.setup import owner_ids, setup  # noqa: E402
+from chatlytics_hermes.setup import _has_received, _restart_gateway, owner_ids, setup  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _run(home: Path, *answers: str, secret: str = "sk_bot_new", me: Any = None) -> "tuple[int, str]":  # noqa: F811
+def _run(home: Path, *answers: str, secret: str = "sk_bot_new", me: Any = None, restart: Any = None) -> "tuple[int, str]":  # noqa: F811
     lines: List[str] = []
     left = list(answers)
 
@@ -33,7 +36,7 @@ def _run(home: Path, *answers: str, secret: str = "sk_bot_new", me: Any = None) 
         router.get("/health").mock(return_value=httpx.Response(200, json={}))
         router.get("/api/v1/bot/me").mock(return_value=me or httpx.Response(200, json={"name": "Bot", "webhook_url": None}))
         router.get("/api/v1/bot/stream").mock(return_value=httpx.Response(426))
-        code = setup(ask, lambda _p: secret, lines.append)
+        code = setup(ask, lambda _p: secret, lines.append, restart or (lambda: pytest.fail("restarted without a yes")))
     return code, "\n".join(lines)
 
 
@@ -83,7 +86,73 @@ def test_a_bot_that_may_use_a_webhook_keeps_its_mode(new: Path, me: httpx.Respon
     assert "INBOUND_MODE" not in _env(new)
 
 
+def _had_a_conversation(home: Path, source: str = "chatlytics") -> None:  # noqa: F811
+    with closing(sqlite3.connect(home / "state.db")) as con:
+        con.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL)")
+        con.execute("INSERT INTO sessions VALUES ('s', ?)", (source,))
+        con.commit()
+
+
+@pytest.mark.parametrize("source", [None, "cli"])
+def test_after_the_installer_saved_the_token_only_the_number_is_asked(new: Path, source: Any) -> None:
+    (new / ".env").write_text(f"CHATLYTICS_BASE_URL={BASE_URL}\nCHATLYTICS_BOT_TOKEN=sk_bot_new\n")
+    if source:
+        _had_a_conversation(new, source)
+    code, said = _run(new, "15550001111", "y")
+    assert code == 0 and "CHATLYTICS_INBOUND_MODE=longpoll" in _env(new) and "WARN" not in said
+
+
+def test_when_the_conversations_cant_be_read_it_asks(new: Path) -> None:
+    (new / ".env").write_text(f"CHATLYTICS_BASE_URL={BASE_URL}\nCHATLYTICS_BOT_TOKEN=sk_bot_old\n")
+    (new / "state.db").write_text("not a database, whatever it is")
+    _run(new, "", "")
+    assert "INBOUND_MODE" not in _env(new)
+
+
+def test_the_host_stores_a_conversation_where_the_setup_looks(new: Path) -> None:
+    from hermes_state import SessionDB
+
+    db = SessionDB(db_path=new / "state.db")
+    assert not _has_received()
+    db.create_session(session_id="s", source="chatlytics")
+    db.close()
+    assert _has_received()
+
+
+def test_the_restart_is_offered_only_when_something_changed(new: Path) -> None:
+    done: List[int] = []
+    code, _ = _run(new, "15550001111", "y", "y", restart=lambda: done.append(1) or 7)
+    assert code == 7 and done == [1]
+    code, said = _run(new)
+    assert code == 0 and "hermes gateway restart" in said
+
+
+def test_the_restart_uses_the_hosts_command_and_this_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: List[Any] = []
+    monkeypatch.setattr("chatlytics_hermes.setup.subprocess.call", lambda *a, **k: ran.append((a, k)) or 0)
+    assert _restart_gateway() == 0
+    assert ran == [(([sys.executable, "-m", "hermes_cli.main", "gateway", "restart"],), {})]  # HERMES_HOME is passed on
+
+
+def test_an_owner_with_a_second_id_enters_the_pairing_code(new: Path) -> None:
+    from gateway.pairing import PairingStore
+
+    from chatlytics_hermes.owner import is_owner
+
+    _run(new, "15550001111", "y")
+    code = PairingStore().generate_code("chatlytics", "123456789012345@lid", "Me")
+    assert code
+    before = (new / "config.yaml").read_text()
+    for wrong in ("", "WRONGONE"):
+        assert _run(new, wrong)[0] == 0 and (new / "config.yaml").read_text() == before
+    assert _run(new, code.lower(), "n")[0] == 0
+    extra = yaml.safe_load((new / "config.yaml").read_text())["platforms"]["chatlytics"]["extra"]
+    assert is_owner("15550001111@c.us", "dm", extra) and is_owner("123456789012345@lid", "dm", extra)
+    assert _run(new)[0] == 0  # nobody waits any more, so it has nothing to ask
+
+
 def test_a_working_gateway_is_only_switched_after_a_yes(new: Path) -> None:
+    _had_a_conversation(new)
     (new / ".env").write_text(f"CHATLYTICS_BASE_URL={BASE_URL}\nCHATLYTICS_BOT_TOKEN=sk_bot_old\n")
     for no in ("", "n", "longpoll"):
         code, said = _run(new, no, "")
