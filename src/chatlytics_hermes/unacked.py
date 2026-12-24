@@ -8,20 +8,24 @@ the stop: a crash is covered too. Usually nothing waits, and nothing is written.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
 import logging
-import os
-import tempfile
 import time
 from pathlib import Path
 from typing import Dict, Optional
+
+from . import small_files
 
 logger = logging.getLogger("chatlytics_hermes.unacked")
 
 _MAX = 2000
 _TTL_S = 24 * 3600.0
+RETRY_S = 5.0
+#: The newest table of each file. An older one, of a bot that was reconnected, must not write over it.
+_latest: Dict[str, "Unacked"] = {}
 
 
 def path_for(bot: str) -> Optional[Path]:
@@ -46,7 +50,16 @@ class Unacked:
         self._path = path
         self._at: Dict[str, float] = {}
         self._changed = False
+        self._failed = False
+        self._retry: Optional[asyncio.TimerHandle] = None
         if path is None:
+            return
+        before = _latest.get(str(path))
+        _latest[str(path)] = self
+        small_files.sweep(path)
+        if before is not None and before._changed:  # its file is older than what it knew
+            self._at, self._changed = dict(before._at), True
+            self._later()
             return
         try:
             stored = json.loads(path.read_text(encoding="utf-8"))
@@ -71,22 +84,29 @@ class Unacked:
             self._changed = True
 
     def save(self) -> None:
-        """Call it once it is clear what has to wait. Never raises."""
-        if not self._changed or self._path is None:
+        """Call it once it is clear what has to wait. Never raises. A failed one is tried again a little later."""
+        if not self._changed or self._path is None or _latest.get(str(self._path)) is not self:
             return
-        self._changed = False
-        tmp = None
         try:
-            if not self._at:
+            if self._at:
+                small_files.write_json(self._path, self._at)
+            else:
                 self._path.unlink(missing_ok=True)
-                return
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=str(self._path.parent), prefix=f"{self._path.name}.")
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(self._at, handle)
-            os.replace(tmp, self._path)
         except OSError as exc:
-            logger.warning("could not save the file of unacknowledged messages: %s", exc)
-            if tmp is not None:
-                with contextlib.suppress(OSError):
-                    os.unlink(tmp)
+            if not self._failed:
+                logger.warning("could not save the file of unacknowledged messages, trying again: %s", exc)
+            self._failed = True
+            self._later()
+            return
+        self._changed = self._failed = False
+
+    def _later(self) -> None:
+        if self._retry is not None:
+            return
+
+        def again() -> None:
+            self._retry = None
+            self.save()
+
+        with contextlib.suppress(RuntimeError):  # no loop: the next message tries again
+            self._retry = asyncio.get_running_loop().call_later(RETRY_S, again)

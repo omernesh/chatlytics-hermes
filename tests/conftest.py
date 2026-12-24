@@ -66,8 +66,10 @@ def _summon_delivery_ledger(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def _unacked_file(monkeypatch, tmp_path):
-    """The same for the file of messages that wait for their acknowledgement."""
-    from chatlytics_hermes import unacked
+    """The same for the files of messages that wait for their acknowledgement, and of the loaded code."""
+    from chatlytics_hermes import loaded, unacked
+
+    monkeypatch.setattr(loaded, "_home", lambda: tmp_path)
 
     monkeypatch.setattr(unacked, "path_for", lambda bot: tmp_path / f"chatlytics-unacked-{bot}.json")
 

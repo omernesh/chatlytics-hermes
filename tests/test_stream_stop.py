@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -204,7 +205,9 @@ async def test_nor_after_a_crash(server: FakeServer, tmp_path: Path) -> None:  #
     a, _ = await _one_held_one_handed_over(server)
     [path] = tmp_path.glob("chatlytics-unacked-*")
     after_crash = path.read_text("utf-8")
-    assert "id-m2" in unacked.Unacked(path) and "id-m1" not in unacked.Unacked(path)
+    copy = tmp_path / "copy.json"
+    copy.write_text(after_crash, "utf-8")
+    assert "id-m2" in unacked.Unacked(copy) and "id-m1" not in unacked.Unacked(copy)
     assert "m2" not in after_crash and "@" not in after_crash
     await a.disconnect()  # hands m1 over and acknowledges both
     assert _acks(server) == ["cur-1", "cur-2"]
@@ -239,7 +242,8 @@ async def test_a_command_that_ran_early_does_not_run_again(
 async def test_nothing_is_written_when_nothing_waits(
     server: FakeServer, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    monkeypatch.setattr(unacked, "tempfile", SimpleNamespace(mkstemp=lambda **_k: pytest.fail("wrote a file")))
+    monkeypatch.setattr(unacked, "small_files", SimpleNamespace(
+        write_json=lambda *_a: pytest.fail("wrote a file"), sweep=lambda _p: None))
     a, events = _adapter(server, text_coalesce_ms=50)
     await a.connect()
     for n in range(3):
@@ -258,6 +262,77 @@ def test_a_broken_file_starts_empty(tmp_path: Path, content: str) -> None:
     table.add("a")
     table.save()
     assert "a" in unacked.Unacked(path)
+
+
+async def test_a_failed_save_is_tried_again_later(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(unacked, "RETRY_S", 0.05)
+    real, fails = unacked.small_files.write_json, [OSError("full"), OSError("full")]
+
+    def write(path: Path, data: Any) -> None:
+        if fails:
+            raise fails.pop()
+        real(path, data)
+
+    monkeypatch.setattr(unacked.small_files, "write_json", write)
+    path = tmp_path / "x.json"
+    table = unacked.Unacked(path)
+    table.add("a")
+    table.save()
+    assert not path.exists()
+    await _until(path.exists)  # nothing else changes in the meantime
+    assert "a" in unacked.Unacked(path)
+
+
+async def test_a_failed_save_survives_a_reconnect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(unacked, "RETRY_S", 0.05)
+    path = tmp_path / "x.json"
+    real = unacked.small_files.write_json
+    old = unacked.Unacked(path)
+    old.add("a")
+    old.save()
+    old.add("b")
+    old.acked("a")
+
+    def full(*_a: Any) -> None:
+        raise OSError("full")
+
+    monkeypatch.setattr(unacked.small_files, "write_json", full)
+    old.save()
+    new = unacked.Unacked(path)
+    assert "b" in new and "a" not in new
+    monkeypatch.setattr(unacked.small_files, "write_json", real)
+    await _until(lambda: "b" in _on_disk(path))  # the new one goes on trying
+    assert "a" not in _on_disk(path)
+
+
+def _on_disk(path: Path) -> unacked.Unacked:
+    """What another process would read."""
+    copy = path.with_name("copy.json")
+    copy.write_bytes(path.read_bytes())
+    unacked._latest.pop(str(copy), None)
+    return unacked.Unacked(copy)
+
+
+async def test_an_older_table_does_not_write_over_the_newest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "x.json"
+    old = unacked.Unacked(path)
+    old.add("a")
+    new = unacked.Unacked(path)
+    new.add("b")
+    new.save()
+    old.save()
+    assert "b" in unacked.Unacked(path)
+
+
+def test_a_write_that_was_killed_leaves_nothing_for_ever(tmp_path: Path) -> None:
+    path = tmp_path / "x.json"
+    old, fresh, other = tmp_path / "x.json.abc.tmp", tmp_path / "x.json.def.tmp", tmp_path / "y.json.abc.tmp"
+    for file in (old, fresh, other):
+        file.write_text("{")
+    for file in (old, other):
+        os.utime(file, (time.time() - 120,) * 2)
+    unacked.Unacked(path)
+    assert not old.exists() and fresh.exists() and other.exists()
 
 
 def test_an_old_entry_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

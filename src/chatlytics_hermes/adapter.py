@@ -109,7 +109,7 @@ from .stream import (
     reconnect_delay,
     run_stream_once,
 )
-from . import doctor, memory_strip, pictures, read_scope, unacked
+from . import doctor, loaded, memory_strip, pictures, read_scope, unacked
 from .lane import Lane
 from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_bubble, post_send
 from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
@@ -704,6 +704,14 @@ def _coalesce_window_s(env_name: str, extra: Dict[str, Any], key: str, default_m
         logger.warning("%s=%r is not an integer; using %d", key, raw, default_ms)
         ms = default_ms
     return max(0, min(ms, max_ms)) / 1000.0
+
+
+_SAY_TIMEOUT_S = 10.0
+_APPROVAL_TOO_LATE = (
+    "⚠️ Nothing was approved. The request you answered is no longer open, or I can't tell it from another one. "
+    "If it is still needed, ask me again."
+)
+_ANSWER_TOO_LATE = "⚠️ Your answer didn't reach me: that question is no longer open. If it still matters, ask me again."
 
 
 class _Held(NamedTuple):
@@ -1312,6 +1320,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # _control_question_resolved when the owner's /approve /deny /answer
         # reply arrives as a question_resolved control envelope.
         self._pending_questions: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+        self._answered_questions: "OrderedDict[str, None]" = OrderedDict()  # the last ones, for a second delivery
 
         # Webhook server settings (HERMES-03).
         self.webhook_host: str = (
@@ -3814,10 +3823,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         runner, so an unresolved approval times out to deny (fail-closed).
         The WARNING below documents this for operators.
         """
-        cmd = command or ""
+        cmd = cmd_shown = command or ""
         if len(cmd) > _QUESTION_COMMAND_MAX_CHARS:
             cmd = cmd[:_QUESTION_COMMAND_MAX_CHARS] + "…"
         text = f"{description}:\n{cmd}"
+        shown = None if request_id else self._shown_approval(session_key, cmd_shown, description)
+        if shown is not None:  # hermes-agent 0.21 to 0.22.5 has an id, but doesn't pass it on
+            request_id = shown.data.get("request_id")
         # v4.5.1 (review-d3 X15): register BEFORE the POST so a
         # question_resolved envelope racing the POST response can never
         # orphan the owner's reply.
@@ -3828,6 +3840,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 "kind": "approval",
                 "session_key": session_key,
                 "approval_request_id": request_id,
+                "approval_entry": shown,
                 "clarify_id": None,
                 "future": None,
                 "chat_id": chat_id,
@@ -4044,6 +4057,69 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             return answer
         return None
 
+    def _shown_approval(self, session_key: str, command: str, description: str) -> Any:
+        """The host's own request behind a prompt without an id (hermes-agent before 0.22.6), or None.
+
+        The host queues the request just before it asks, so this is the newest one with this text that no other
+        question stands for. hermes-agent 0.18 and later shows the command with its secrets hidden, but queues it as it
+        is. Two commands that differ only in the secret look the same in the prompt, so then it is None.
+        """
+        try:
+            queue = list(host_attr(APPROVAL, "_gateway_queues").get(session_key) or [])
+        except Exception:  # noqa: BLE001 -- another host: the answer is refused then
+            return None
+        taken = [e.get("approval_entry") for e in self._pending_questions.values()]
+        found = []
+        for item in reversed(queue):
+            data = getattr(item, "data", None) or {}
+            if (
+                command in (data.get("command"), self._secrets_hidden(data.get("command")))
+                and data.get("description") in (description, None, "")  # the host shows a text of its own for none
+                and not any(item is other for other in taken)
+            ):
+                found.append(item)
+        return found[0] if len({item.data["command"] for item in found}) == 1 else None
+
+    @staticmethod
+    def _secrets_hidden(command: Any) -> Any:
+        """As ``_redact_approval_command`` of hermes-agent 0.18 to 0.22.5 does. Later ones pass an id."""
+        try:
+            from agent.redact import redact_sensitive_text
+
+            return redact_sensitive_text(str(command or ""), force=True)
+        except Exception:  # noqa: BLE001 -- 0.14 hides nothing
+            return command
+
+    @staticmethod
+    def _answer_shown_approval(session_key: str, item: Any, choice: str) -> int:
+        """Answer exactly this request, if it still waits. Returns how many were answered, as the host's resolver does."""
+        if item is None:
+            return 0
+        with host_attr(APPROVAL, "_lock"):
+            queues = host_attr(APPROVAL, "_gateway_queues")
+            queue = queues.get(session_key) or []
+            if not any(item is other for other in queue):
+                return 0
+            queue[:] = [other for other in queue if other is not item]
+            if not queue:
+                queues.pop(session_key, None)
+            item.result = choice
+            item.event.set()
+        return 1
+
+    async def _say(self, chat_id: Any, text: str) -> None:
+        """A notice of the plugin's own. Unlike :meth:`send`, it leaves the chat's progress bubble alone. Never raises."""
+        try:
+            body, problem = self._build_send_body(chat_id, text, None)
+            if body is None:
+                logger.warning("could not send a notice: %s", problem)
+                return
+            response = await asyncio.wait_for(post_send(self._client_for_turn(chat_id, None), body), _SAY_TIMEOUT_S)
+            if response.status_code >= 300:
+                logger.warning("could not send a notice (HTTP %s)", response.status_code)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("could not send a notice (%s)", type(exc).__name__)
+
     async def _control_question_resolved(self, env: Dict[str, Any]) -> None:
         """Handle a ``question_resolved`` control envelope from the owner DM.
 
@@ -4075,10 +4151,18 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 self._warn_unknown_control(
                     f"question_resolved:unknown:{request_id}",
                     "question_resolved for unknown/expired request_id %s — "
-                    "ignoring (already resolved, timed out, or evicted)",
+                    "ignoring (already resolved, timed out, evicted, or asked before a restart)",
                     request_id,
                 )
+                # The server has told the owner that it passed the answer on. After a denial nothing runs either way.
+                notice = {"approved": _APPROVAL_TOO_LATE, "answered": _ANSWER_TOO_LATE}.get(env.get("resolution"))
+                if notice and request_id not in self._answered_questions:  # not when its answer came twice
+                    self._answered_questions[request_id] = None
+                    await self._say(env.get("entity_jid"), notice)
                 return
+            self._answered_questions[request_id] = None
+            while len(self._answered_questions) > _PENDING_QUESTIONS_MAX:
+                self._answered_questions.popitem(last=False)
             resolution = env.get("resolution")
             answer = env.get("answer")
             kind = entry.get("kind")
@@ -4106,24 +4190,25 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                         request_id,
                     )
                     return
-                # Without the host's id the resolver takes the session's
-                # oldest approval, which may be a different command. A host
-                # that never sends an id keeps that behaviour.
+                # DO NOT call the resolver without the host's id: it then answers the session's oldest
+                # request, which may be another command, one the person was never shown.
+                session_key = entry.get("session_key") or ""
                 host_request_id = entry.get("approval_request_id")
-                resolved_count = resolve_gateway_approval(
-                    entry.get("session_key") or "",
-                    choice,
-                    **({"request_id": host_request_id} if host_request_id else {}),
-                )
+                if host_request_id:
+                    resolved_count = resolve_gateway_approval(session_key, choice, request_id=host_request_id)
+                else:
+                    resolved_count = self._answer_shown_approval(session_key, entry.get("approval_entry"), choice)
                 if resolved_count == 0:
                     logger.warning(
                         "question_resolved %s: resolution %r mapped to %r but "
                         "resolved_count=0 — the gateway-side approval already "
-                        "timed out",
+                        "timed out, or can't be told from another one; nothing was approved",
                         request_id,
                         resolution,
                         choice,
                     )
+                    if choice == "once":  # the server has already told the owner "approved"
+                        await self._say(env.get("entity_jid"), _APPROVAL_TOO_LATE)
                 else:
                     logger.info(
                         "question_resolved %s: approval %s by owner "
@@ -4242,6 +4327,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # tools.py per-tool guard + the send() guard below). When a token IS
         # present this branch is skipped and the existing connect() path runs
         # byte-for-byte unchanged.
+        # Only a gateway connects. "plugin registered" comes from every hermes command too, into the same log.
+        logger.info("chatlytics: this gateway runs the plugin %s", loaded.describe())
+        loaded.write_down()  # for the doctor
         # chatlytics#952 (#47 fix pass 3): an operator prompt line that imitates the prompt's tail locks every
         # non-owner turn down. Say so once per adapter, at boot, naming the line. Never raises.
         if not getattr(self, "_operator_prompts_checked", False):
@@ -6545,7 +6633,7 @@ def register(ctx: Any) -> None:
         raise
 
     logger.info(
-        "chatlytics plugin registered (chatlytics-hermes v%s): platform + "
+        "chatlytics plugin registered (chatlytics-hermes %s): platform + "
         "tool surface loaded",
-        _PLUGIN_VERSION,
+        loaded.describe(),
     )
