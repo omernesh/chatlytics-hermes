@@ -117,20 +117,25 @@ Mechanics (all on `/api/v1/send`):
 - `edit_message_id` and `progress` are reserved `/api/v1/send` body keys —
   caller metadata cannot inject them.
 
-## Pictures reach the agent as files
+## Pictures, videos and documents reach the agent as files
 
-In pull mode the plugin downloads a picture from the bot's own server, with the bot's token, and hands it to hermes-agent
-as a local file. hermes-agent then shows it to the model or describes it, as on its other platforms.
+In pull mode the plugin downloads a picture, video or document from the bot's own server, with the bot's token, and
+hands it to hermes-agent as a local file. hermes-agent then shows a picture to the model or describes it, and tells
+the agent where a video or document is saved.
 
-- The token and the picture's address never go to the model.
+- The token and the file's address never go to the model.
 - A download goes only to the bot's own server and follows no redirect. It gets 3 seconds, with one more try after a
-  server error, and 25 MB. The bot's next messages wait that long at most. After a picture that took too long, that
-  bot's pictures are skipped for 30 seconds.
-- hermes-agent removes the files from its picture cache after a day.
+  server error, and 25 MB. The bot's next messages wait meanwhile, `/stop` too, but for all files together no more
+  than 6 seconds in any 30. After one that took too long, that bot's files of the same kind are skipped for 30 seconds.
+- hermes-agent doesn't count a message with a file as plain text. So it can't steer a turn that is already running,
+  as a text message can.
+- hermes-agent removes the files from its cache after a day.
 - If it fails, the turn runs anyway and the text says why: `(this picture could not be loaded: it has expired on WhatsApp)`.
 - Nothing is downloaded for a sender hermes-agent refuses, or for a summon: that message is on the owner's session,
   which the bot's token can't read.
-- Videos, voice notes, documents and stickers still arrive as an address the agent can't open.
+- **Voice notes and other audio are not opened.** hermes-agent would transcribe them and, unless `stt.echo_transcripts`
+  is off in its config, post the transcript in the chat for everyone to read. So the agent only sees that a voice note
+  came, with an address it can't open. Stickers arrive that way too.
 
 ## Each message is sent once
 

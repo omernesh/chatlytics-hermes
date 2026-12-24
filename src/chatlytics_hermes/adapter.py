@@ -2937,13 +2937,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             sender_authenticated=True,
             pinned=_owner_pinned,
         )
-        # A picture as a file, not as an address that needs the bot's token (see pictures.py). Last, so a
+        # A picture, video or document as a file, not as an address that needs the bot's token (see pictures.py). Last, so a
         # turn that is refused fetches nothing, and before "dispatched", so a message whose connection drops
         # meanwhile is sent again. Not for a summon: that message is on the owner's session, which this
         # bot's token can't read.
-        if admitted is not False and not is_summon and pictures.is_picture(env):
+        if admitted is not False and not is_summon and pictures.is_file(env):
             client = conn.client if conn is not None else self._client_for_chat(body["chatId"])
-            event = await pictures.attach_picture(event, env, client)
+            event = await pictures.attach_file(event, env, client)
         progress["dispatched"] = True
         await self._handle_or_coalesce(event, env, conn, replay=replay)
 

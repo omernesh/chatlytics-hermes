@@ -1,41 +1,50 @@
-"""A picture in a message reaches the agent as a local file, not as an address it can't open.
+"""A picture, video or document in a message reaches the agent as a local file, not as an address it can't open.
 
-The server's envelope names a picture as ``[image] mime=... url=<its own>/api/v1/bot/media/<message id>``.
+The server's envelope names one as ``[media] mime=... url=<its own>/api/v1/bot/media/<message id>``.
 That address needs the bot's token. The host's ``vision_analyze`` fetches it without one and gets a 401, and
-the token must never go to the model. So the plugin fetches the picture itself and puts the file on the
-event, as hermes-agent's own platform adapters do.
+the token must never go to the model. So the plugin fetches the file itself and puts it on the event, as
+hermes-agent's own platform adapters do.
+
+Voice notes and other audio are left out. DO NOT add them as they are: hermes-agent transcribes audio on an event
+and, by default (``stt.echo_transcripts``), posts the transcript in the chat, where everyone reads it. The plugin
+can't switch that off for its own chats only.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import mimetypes
 import re
 import time
-from typing import Any, Mapping, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
 from urllib.parse import quote
 
 logger = logging.getLogger("chatlytics_hermes.pictures")
 
-# The stream reads one envelope at a time, so a picture holds up the bot's next messages. DO NOT raise this: a
-# message without its picture is better than a bot that is late for everyone.
+# The stream reads one envelope at a time, so a file holds up the bot's next messages. DO NOT raise this: a
+# message without its file is better than a bot that is late for everyone.
 BUDGET_S = 3.0
 _RETRY_AFTER_S = 0.5
-# After one picture took too long, this bot's next ones aren't tried for a while, or a slow server would cost
-# BUDGET_S for each picture of an album.
+# After one file took too long, this bot's next ones of that kind aren't tried for a while, or a slow server would
+# cost BUDGET_S for each picture of an album.
 PAUSE_S = 30.0
+# And however fast or slow they are, all files together hold up one bot this long in any PAUSE_S.
+HOLD_S = 6.0
 MAX_BYTES = 25 * 1024 * 1024
+# The envelope's media_type, and what the agent is told it is.
+_NOUN = {"image": "picture", "video": "video", "document": "file"}
 _EXT = {"image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
 # The server's codes (chatlytics.ai src/bot-media-routes.ts), in words the agent can pass on.
 _WHY = {
     404: "the server no longer has it",
     410: "it has expired on WhatsApp",
-    422: "the server is set not to download pictures",
+    422: "the server is set not to download it",
 }
 _LATER = "the server could not deliver it"
 
 
-class _NoPicture(Exception):
+class _NoFile(Exception):
     """``str()`` says why, for the agent and the log. Never put an address, an id or a body in it."""
 
 
@@ -45,7 +54,7 @@ def _media_path(message_id: str) -> str:
 
 
 async def _fetch(client: Any, message_id: str) -> Tuple[bytes, str]:
-    """The picture's bytes and type. One more try after a failure that may pass."""
+    """The file's bytes and type. One more try after a failure that may pass."""
     from .client import BodyTooLarge
 
     problem = _LATER
@@ -55,35 +64,59 @@ async def _fetch(client: Any, message_id: str) -> Tuple[bytes, str]:
         try:
             status, content_type, data = await client.get_limited(_media_path(message_id), max_bytes=MAX_BYTES)
         except BodyTooLarge:
-            raise _NoPicture("it is too large") from None
+            raise _NoFile("it is too large") from None
         except Exception as exc:  # noqa: BLE001 -- any transport failure; its text may hold the address
-            logger.debug("picture: download raised %s", type(exc).__name__)
+            logger.debug("media: download raised %s", type(exc).__name__)
             continue
         if status == 200:
             mime = content_type.partition(";")[0].strip().lower()
-            if not mime.startswith("image/"):
-                raise _NoPicture("the server sent something that is not a picture")
-            return data, mime
+            return data, mime or "application/octet-stream"
         if status != 429 and status < 500:
-            raise _NoPicture(_WHY.get(status, f"the server refused it, HTTP {status}"))
+            raise _NoFile(_WHY.get(status, f"the server refused it, HTTP {status}"))
         problem = f"{_LATER}, HTTP {status}"
-    raise _NoPicture(problem)
+    raise _NoFile(problem)
 
 
-async def _to_file(client: Any, message_id: str) -> Tuple[str, str]:
-    from gateway.platforms.base import cache_image_from_bytes
+async def _to_file(client: Any, message_id: str, kind: str) -> Tuple[str, str]:
+    # The host's own folders: the only ones its sandboxed tools may read, and the host cleans them up.
+    from gateway.platforms.base import cache_document_from_bytes, cache_image_from_bytes, cache_video_from_bytes
 
     data, mime = await _fetch(client, message_id)
+    if mime.startswith("audio/"):
+        raise _NoFile("audio is not opened automatically")  # sent as a document; see the top of this file
+    if kind == "video" and mime.startswith("video/"):
+        return await asyncio.to_thread(cache_video_from_bytes, data, mimetypes.guess_extension(mime) or ".mp4"), mime
+    if kind == "document":
+        if mime.startswith("image/"):
+            # By its type this goes to the model as a picture, and a provider can refuse the whole turn over one
+            # it can't read. The type is the sender's word, so the host's own check of the bytes decides.
+            try:
+                return await asyncio.to_thread(cache_image_from_bytes, data, _EXT.get(mime, ".jpg")), mime
+            except ValueError:
+                mime = "application/octet-stream"  # an SVG or junk: a file the agent is told about
+        # The server doesn't say the file's name.
+        name = "document" + (mimetypes.guess_extension(mime) or ".bin")
+        return await asyncio.to_thread(cache_document_from_bytes, data, name), mime
+    if kind != "image" or not mime.startswith("image/"):
+        raise _NoFile(f"the server sent something that is not a {_NOUN[kind]}")
     try:
-        # The host's own picture folder: the only one its sandboxed tools may read, and the host cleans it up.
         path = await asyncio.to_thread(cache_image_from_bytes, data, _EXT.get(mime, ".jpg"))
     except ValueError:
-        raise _NoPicture("the file is not a picture that can be opened") from None
+        raise _NoFile("the file is not a picture that can be opened") from None
     return path, mime
 
 
-def is_picture(env: Mapping[str, Any]) -> bool:
-    return bool(env.get("has_media")) and env.get("media_type") == "image" and bool(_message_id(env))
+def is_file(env: Mapping[str, Any]) -> bool:
+    return bool(env.get("has_media")) and env.get("media_type") in _NOUN and bool(_message_id(env))
+
+
+def _host_names_files() -> bool:
+    """Does the host tell the agent where a video or a document is? 0.14 does so only for its own message types."""
+    try:
+        from gateway import run
+    except Exception:  # noqa: BLE001 -- no host here
+        return False
+    return hasattr(run, "_event_media_is_video")
 
 
 def _message_id(env: Mapping[str, Any]) -> Optional[str]:
@@ -91,44 +124,53 @@ def _message_id(env: Mapping[str, Any]) -> Optional[str]:
     return mid if isinstance(mid, str) and mid else None
 
 
-async def attach_picture(event: Any, env: Mapping[str, Any], client: Any) -> Any:
-    """``event`` with the picture of ``env`` as a local file, and without the address in its text.
+async def attach_file(event: Any, env: Mapping[str, Any], client: Any) -> Any:
+    """``event`` with the file of ``env`` on this machine, and without the address in its text.
 
     DO NOT take the address from the text: a sender can type one there. The id comes from the envelope, and
     the client only talks to the bot's own server. DO NOT call this for an unsigned webhook, whose id is
-    whatever the poster wrote. If the picture can't be had, the turn runs anyway and its text says why.
+    whatever the poster wrote. If the file can't be had, the turn runs anyway and its text says why.
     Never raises, except when it is cancelled.
     """
     mid = _message_id(env)
-    if client is None or mid is None:
+    kind = str(env.get("media_type"))
+    if client is None or mid is None or kind not in _NOUN:
         return event
     began = time.monotonic()
     path = mime = None
     try:
-        if began < getattr(client, "pictures_paused_until", 0.0):
-            raise _NoPicture("the server is too slow right now")
-        path, mime = await asyncio.wait_for(_to_file(client, mid), BUDGET_S)
+        if began < client.media_paused_until.get(kind, 0.0):
+            raise _NoFile("the server is too slow right now")
+        left = HOLD_S - sum(took for ended, took in client.media_held if began - ended < PAUSE_S)
+        if left <= 0:
+            raise _NoFile("too many files came at once, or the server is slow")
+        try:
+            path, mime = await asyncio.wait_for(_to_file(client, mid, kind), min(BUDGET_S, left))
+        finally:
+            ended = time.monotonic()
+            client.media_held = [h for h in client.media_held if ended - h[0] < PAUSE_S] + [(ended, ended - began)]
         why = ""
     except asyncio.TimeoutError:
-        client.pictures_paused_until = time.monotonic() + PAUSE_S
+        client.media_paused_until[kind] = time.monotonic() + PAUSE_S
         why = "it took too long to load"
-    except _NoPicture as exc:
+    except _NoFile as exc:
         why = str(exc)
     except Exception as exc:  # noqa: BLE001 -- a full disk or host drift must not cost the message
-        logger.warning("picture: could not be stored: %s", type(exc).__name__)
+        logger.warning("media: could not be stored: %s", type(exc).__name__)
         why = "it could not be stored"
     address = re.compile(r" ?\burl=https?://[^\s/]+" + re.escape(_media_path(mid)) + r"(?!\S)")
     text = getattr(event, "text", "") or ""
     if path is not None:
-        logger.info("picture: loaded in %.1f s", time.monotonic() - began)
-        changes = {
-            "text": address.sub("", text),
+        logger.info("media: %s loaded in %.1f s", _NOUN[kind], time.monotonic() - began)
+        where = "" if kind == "image" or _host_names_files() else f" saved at: {path}"
+        changes: Dict[str, Any] = {
+            "text": address.sub(lambda _m: where, text),
             "media_urls": [*(getattr(event, "media_urls", None) or []), path],
             "media_types": [*(getattr(event, "media_types", None) or []), mime],
         }
     else:
-        logger.warning("picture: not loaded, the agent is told so: %s", why)
-        note = f"(this picture could not be loaded: {why})"
+        logger.warning("media: %s not loaded, the agent is told so: %s", _NOUN[kind], why)
+        note = f"(this {_NOUN[kind]} could not be loaded: {why})"
         new, found = address.subn(lambda _m: " " + note, text)
         changes = {"text": new if found else (f"{text}\n{note}" if text else note)}
     for name, value in changes.items():
