@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import httpx
 
@@ -24,6 +24,10 @@ DEFAULT_TIMEOUT_SECONDS: float = 30.0
 # User-Agent is derived from ``_version.__version__`` (the package's ``__version__``), so it cannot
 # go stale. History: stuck at 2.0.0, then at 5.0.3 through four releases, while it was hand-edited.
 USER_AGENT: str = f"chatlytics-hermes/{__version__}"
+
+
+class BodyTooLarge(Exception):
+    """An answer of :meth:`ChatlyticsClient.get_limited` was longer than allowed."""
 
 
 class ChatlyticsClient:
@@ -199,6 +203,22 @@ class ChatlyticsClient:
         callers keep the client-level :data:`DEFAULT_TIMEOUT_SECONDS`.
         """
         return await self._get_client().get(path, params=params, timeout=timeout)
+
+    async def get_limited(self, path: str, *, max_bytes: int) -> Tuple[int, str, bytes]:
+        """GET a file: ``(status, content type, body)``. The body is read only on a 200, and never beyond
+        ``max_bytes`` (:class:`BodyTooLarge`). Redirects are not followed: the token stays with this server."""
+        async with self._get_client().stream(
+            "GET", path, headers={"Accept": "*/*"}, follow_redirects=False,
+        ) as resp:
+            content_type = resp.headers.get("content-type", "")
+            if resp.status_code != 200:
+                return resp.status_code, content_type, b""
+            data = bytearray()
+            async for chunk in resp.aiter_bytes():
+                data += chunk
+                if len(data) > max_bytes:
+                    raise BodyTooLarge
+            return 200, content_type, bytes(data)
 
     async def post(
         self,
