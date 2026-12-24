@@ -103,7 +103,7 @@ async def test_the_host_takes_the_file_as_an_image() -> None:
     [
         (httpx.Response(404), "the server no longer has it", 1),
         (httpx.Response(410), "it has expired on WhatsApp", 1),
-        (httpx.Response(422), "the server is set not to download pictures", 1),
+        (httpx.Response(422), "the server is set not to download it", 1),
         (httpx.Response(401), "the server refused it, HTTP 401", 1),
         (httpx.Response(302, headers={"location": "https://elsewhere.example.com/x"}), "HTTP 302", 1),
         (httpx.Response(502), "the server could not deliver it, HTTP 502", 2),
@@ -161,7 +161,7 @@ async def test_after_a_slow_picture_the_next_ones_do_not_wait(monkeypatch: pytes
     assert "took too long" in events[0].text and "too slow right now" in events[1].text
     assert len(slow.requests) == 1
 
-    a._client.pictures_paused_until = 0.0  # the pause is over
+    a._client.media_paused_until.clear()  # the pause is over
     await a._dispatch_envelope(_picture(message_id="third"))
     assert len(events[2].media_urls) == 1
 
@@ -169,7 +169,7 @@ async def test_after_a_slow_picture_the_next_ones_do_not_wait(monkeypatch: pytes
     conn = _BotConn("sk_bot_second", index=1)
     conn.client = other.client("sk_bot_second")
     a._conns.append(conn)
-    a._client.pictures_paused_until = float("inf")
+    a._client.media_paused_until["image"] = float("inf")
     await a._dispatch_envelope(_picture(message_id="fourth"), conn)
     assert len(events[3].media_urls) == 1
 
@@ -208,7 +208,6 @@ async def test_an_address_typed_by_the_sender_is_never_fetched() -> None:
     "env",
     [
         _env("url=https://evil.example.com/api/v1/bot/media/other"),
-        _picture(media_type="video"),
         _picture(media_type="audio"),
         _picture(message_id=None),
         _picture(has_media=False),
@@ -288,3 +287,76 @@ async def test_a_summon_fetches_nothing(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(adapter_module.memory_strip, "summon_refusal", lambda _env: None)
     await a._dispatch_envelope(_picture(trigger_source="from_me"))
     assert len(events) == 1 and server.requests == []
+
+
+# --- videos and documents ---------------------------------------------------------------------------
+
+PDF = b"%PDF-1.7 test"
+
+
+def _file(kind: str, mime: str, text: str = "") -> Dict[str, Any]:
+    return _picture(f"{text}[media] mime={mime} url=https://app.example.com{PATH}", media_type=kind)
+
+
+@pytest.mark.parametrize("kind, mime, folder, ext", [
+    ("video", "video/mp4", "get_video_cache_dir", ".mp4"),
+    ("document", "application/pdf", "get_document_cache_dir", ".pdf"),
+    ("document", "application/x-never-heard-of", "get_document_cache_dir", ".bin"),
+])
+async def test_a_video_or_document_is_a_file_too(kind: str, mime: str, folder: str, ext: str) -> None:
+    from gateway.platforms import base
+
+    event = await _run(Server(_ok(PDF, mime)), _file(kind, mime, "see this\n"))
+    [path] = event.media_urls
+    assert event.media_types == [mime] and "url=" not in event.text
+    assert event.text.startswith(f"see this\n[media] mime={mime}")
+    assert Path(path).read_bytes() == PDF and path.endswith(ext)
+    assert Path(path).parent == Path(getattr(base, folder)())
+
+
+@pytest.mark.parametrize("kind, mime", [("video", "video/mp4"), ("document", "application/pdf")])
+async def test_the_agent_is_told_where_the_file_is(kind: str, mime: str) -> None:
+    """By the host's own note, or by the text where the host writes none for this event."""
+    event = await _run(Server(_ok(PDF, mime)), _file(kind, mime))
+    try:
+        from gateway.run_inbound import GatewayInboundMixin as host
+    except ImportError:
+        host = None
+    if host is None or not hasattr(host, "_prepend_inbound_document_notes"):
+        from gateway import run
+        if hasattr(run, "_event_media_is_video"):
+            pytest.skip("this host builds its notes elsewhere")
+        assert event.media_urls[0] in event.text
+        return
+    assert event.media_urls[0] not in event.text
+    videos = host._classify_inbound_media(event, False)[3]
+    text = host._prepend_inbound_media_file_notes(event.text, [], videos)
+    assert event.media_urls[0] in host._prepend_inbound_document_notes(event, text)
+
+
+async def test_audio_is_never_handed_to_the_host_which_would_post_the_transcript() -> None:
+    server = Server(_ok(b"OggS", "audio/ogg; codecs=opus"))
+    voice = await _run(server, _picture("[media] mime=audio/ogg url=x", media_type="audio"))
+    assert server.requests == [] and not voice.media_urls
+    sent_as_document = await _run(server, _file("document", "audio/ogg"))
+    assert not sent_as_document.media_urls and "audio is not opened" in sent_as_document.text
+
+
+async def test_a_video_that_is_not_one_is_not_kept() -> None:
+    event = await _run(Server(_ok(b"<html>", "text/html")), _file("video", "video/mp4"))
+    assert not event.media_urls and "not a video" in event.text
+
+
+async def test_a_slow_video_does_not_pause_pictures(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def never(_request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(60)
+        return _ok()
+
+    monkeypatch.setattr(pictures, "BUDGET_S", 0.05)
+    a = _adapter(media_coalesce_ms=0)
+    a._client = Server(never, _ok()).client()
+    events = _record(a)
+    await a._dispatch_envelope(_file("video", "video/mp4"))
+    monkeypatch.setattr(pictures, "BUDGET_S", 3.0)
+    await a._dispatch_envelope(_picture(message_id="next"))
+    assert "this video could not be loaded" in events[0].text and len(events[1].media_urls) == 1
