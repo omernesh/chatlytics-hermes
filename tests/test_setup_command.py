@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.util
+import os
 import re
 import sqlite3
 import sys
@@ -18,7 +20,8 @@ from tests.test_media import BASE_URL
 from tests.test_setup_check import home  # noqa: F401
 
 pytest.importorskip("hermes_cli.config")
-from chatlytics_hermes.setup import _has_received, _restart_gateway, owner_ids, setup  # noqa: E402
+from chatlytics_hermes import doctor  # noqa: E402
+from chatlytics_hermes.setup import _KEY, _PLACES, _has_received, _restart_gateway, owner_ids, setup  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -48,9 +51,9 @@ def _env(home: Path) -> str:  # noqa: F811
 def new(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:  # noqa: F811
     (home / ".env").write_text(f"CHATLYTICS_BASE_URL={BASE_URL}\n")
     monkeypatch.setenv("CHATLYTICS_BASE_URL", BASE_URL)
+    monkeypatch.setattr("gateway.pairing.PAIRING_DIR", home / "pairing", raising=False)  # 0.14 sets it once
+    (home / "pairing").mkdir(exist_ok=True)
     yield home
-    import os
-
     for name in ("CHATLYTICS_BOT_TOKEN", "CHATLYTICS_INBOUND_MODE"):
         os.environ.pop(name, None)  # the host's save_env_value sets them for this process too
 
@@ -149,6 +152,77 @@ def test_an_owner_with_a_second_id_enters_the_pairing_code(new: Path) -> None:
     extra = yaml.safe_load((new / "config.yaml").read_text())["platforms"]["chatlytics"]["extra"]
     assert is_owner("15550001111@c.us", "dm", extra) and is_owner("123456789012345@lid", "dm", extra)
     assert _run(new)[0] == 0  # nobody waits any more, so it has nothing to ask
+
+
+PHONE, SECOND = "15550001111@c.us", "123456789012345@lid"
+
+
+@pytest.mark.parametrize("held", ["15550001111@c.us", ["15550001111@c.us"], 15550001111, [15550001111], ["+15550001111", "4915550001112"]])
+@pytest.mark.parametrize("place", _PLACES)
+def test_the_code_adds_to_the_owner_wherever_it_is_set(new: Path, place: str, held: Any) -> None:
+    from gateway.pairing import PairingStore
+
+    from chatlytics_hermes.owner import is_owner
+
+    settings: Any = {_KEY: held, "keep": "me"}
+    for part in reversed(place.split(".")):
+        settings = {part: settings}
+    (new / "config.yaml").write_text(yaml.safe_dump({"model": {"default": "m"}, **settings}))
+    if not doctor.owner_is_set():
+        assert importlib.util.find_spec("gateway.config_loader") is None  # 0.14 reads only two of the places
+        return
+    environment = dict(os.environ)
+    assert is_owner(PHONE, "dm", doctor._extra())
+    (new / ".env").write_text(f"CHATLYTICS_BASE_URL={BASE_URL}\nCHATLYTICS_BOT_TOKEN=sk_bot_x\nCHATLYTICS_INBOUND_MODE=longpoll\n")
+    code = PairingStore().generate_code("chatlytics", SECOND, "Me")
+    result, said = _run(new, code, "n")
+    assert result == 0 and f"Saved. {SECOND} is now you as well." in said, said
+    extra = doctor._extra()
+    assert is_owner(PHONE, "dm", extra) and is_owner(SECOND, "dm", extra) and not is_owner("15550002222@c.us", "dm", extra)
+    if isinstance(held, list) and len(held) == 2:
+        assert is_owner("4915550001112@c.us", "dm", extra)
+    raw: Any = yaml.safe_load((new / "config.yaml").read_text())
+    assert raw["model"]["default"] == "m"
+    for part in place.split("."):
+        raw = raw[part]
+    assert raw["keep"] == "me"
+    assert dict(os.environ) == environment
+    assert _run(new)[0] == 0
+
+
+def test_settings_in_a_block_of_their_own_are_seen(new: Path) -> None:
+    (new / ".env").write_text(f"CHATLYTICS_BASE_URL={BASE_URL}\nCHATLYTICS_BOT_TOKEN=sk_bot_x\n")
+    (new / "config.yaml").write_text(yaml.safe_dump({"chatlytics": {_KEY: [PHONE], "inbound_mode": "webhook"}}))
+    if doctor._extra().get("inbound_mode") != "webhook":
+        pytest.skip("this hermes-agent reads only its own keys there")
+    code, said = _run(new)
+    assert code == 0 and "already set to webhook" in said and "Owner: already set" in said
+    assert "INBOUND_MODE" not in _env(new)
+
+
+def test_after_five_wrong_codes_it_says_that_codes_are_locked(new: Path) -> None:
+    from gateway.pairing import PairingStore
+
+    _run(new, "15550001111", "y")
+    code = PairingStore().generate_code("chatlytics", SECOND, "Me")
+    said = [_run(new, "WRONGONE")[1] for _ in range(5)]
+    assert "isn't valid" in said[0] and "for up to an hour" in said[4] and "isn't valid" not in said[4]
+    done, last = _run(new, code)
+    assert done == 0 and "for up to an hour" in last and not doctor.owner_setting().count(SECOND)
+
+
+def test_when_the_host_doesnt_take_the_owner_it_says_what_to_do(new: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gateway.pairing import PairingStore
+
+    _run(new, "15550001111", "y")
+    code = PairingStore().generate_code("chatlytics", SECOND, "Me")
+
+    def refuse(*_args: Any) -> None:
+        raise SystemExit(1)
+
+    monkeypatch.setattr("hermes_cli.config.set_config_value", refuse)
+    done, said = _run(new, code)
+    assert done == 1 and f"Add {SECOND} to allow_admin_from" in said
 
 
 def test_a_working_gateway_is_only_switched_after_a_yes(new: Path) -> None:

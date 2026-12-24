@@ -14,6 +14,8 @@
 - **If the bot sends you, its owner, a pairing code, enter it in `hermes chatlytics setup`.** WhatsApp can deliver you under
   a second id (`@lid`), which the plugin didn't know as yours. `hermes pairing approve` let you in, but without full
   reading and your memory.
+- **`hermes chatlytics setup` and `doctor` read the settings through hermes-agent**, so they find them in every place in
+  `config.yaml` that your version reads. A second id is added next to the owner's first one, as text or in a list.
 - **When it isn't clear whether a file in a reply arrived, the chat says exactly that.** Until now it said that the file
   couldn't be delivered, also when it had arrived.
 - **Files that the burst cap refuses wait in a queue (#41)** and are sent when there is room, while the chat goes on. In

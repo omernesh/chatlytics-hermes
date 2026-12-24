@@ -6,16 +6,20 @@ already receive by webhook to pull mode without a yes: running it on a working g
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import re
 import sqlite3
 import subprocess
 import sys
 from contextlib import closing
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import httpx
 
 from . import doctor
+from .owner import _coerce_ids
 
 _ID = re.compile(r"[1-9]\d{7,14}(@(c\.us|s\.whatsapp\.net))?|\d{5,20}@lid")  # a phone number has 8 to 15 digits
 
@@ -69,6 +73,63 @@ def _pairing() -> Any:
         return None
 
 
+def _locked(store: Any) -> bool:
+    """hermes-agent takes no code at all for an hour after five wrong ones."""
+    try:
+        return bool(store._is_locked_out("chatlytics"))
+    except Exception:  # noqa: BLE001 -- another host's store
+        return False
+
+
+_KEY = "allow_admin_from"
+_PLACES = ("platforms.chatlytics.extra", "platforms.chatlytics", "gateway.chatlytics.extra", "gateway.chatlytics",
+           "chatlytics.extra", "chatlytics", "gateway.platforms.chatlytics.extra", "gateway.platforms.chatlytics")
+
+
+def _owner_places() -> Dict[str, Any]:
+    """Each place in ``config.yaml`` that names an owner, with what it holds."""
+    from hermes_cli.config import load_config
+
+    found = {}
+    for place in _PLACES:
+        block: Any = load_config()
+        for part in place.split("."):
+            block = block.get(part) if isinstance(block, dict) else None
+        if isinstance(block, dict) and block.get(_KEY):
+            found[place] = block[_KEY]
+    return found
+
+
+def add_owner(new: List[str]) -> bool:
+    """Add ``new`` to the owner's ids, where they are already set. Whether the gateway will know them afterwards.
+
+    hermes-agent reads several places. DO NOT write only to ``platforms.chatlytics.extra``: another one can win.
+    """
+    from hermes_cli.config import set_config_value
+
+    now = doctor.owner_setting()
+    old = now.split(",") if isinstance(now, str) else list(now) if isinstance(now, (list, tuple)) else [now]
+    ids = list(dict.fromkeys(i for i in (str(o).strip() for o in old if o) if i))
+    ids += [i for i in new if i not in ids]
+
+    def known() -> bool:
+        return _coerce_ids(ids) <= _coerce_ids(doctor.owner_setting())
+
+    places = _owner_places()
+    used = [place for place, value in places.items() if _coerce_ids(value) == _coerce_ids(now)]
+    for place in dict.fromkeys([*used, *_PLACES[:1], *places]):
+        # The host refuses text where a list is. 0.14 stores a list as text, so there it becomes text.
+        for value in ([json.dumps(ids)] if isinstance(places.get(place), list) else []) + [",".join(ids)]:
+            # Its notices would only confuse: it says "may not read it" of places that it reads, checked below.
+            quiet = io.StringIO()
+            with contextlib.suppress(SystemExit, ValueError, TypeError), contextlib.redirect_stdout(quiet), \
+                    contextlib.redirect_stderr(quiet):
+                set_config_value(f"{place}.{_KEY}", value)
+            if known():
+                return True
+    return False
+
+
 def _restart_gateway() -> int:
     """``hermes gateway restart`` for this profile. Without a service it runs the gateway in this terminal."""
     return subprocess.call([sys.executable, "-m", "hermes_cli.main", "gateway", "restart"])
@@ -83,9 +144,15 @@ def _shown(owner_id: str) -> str:
     return owner_id if domain == "lid" else f"+{number}"
 
 
+_LOCKED = ("hermes-agent takes no pairing codes for up to an hour, because five were wrong. After that, write to the bot "
+           "again and run this setup with the new code.")
+_NOT_SAVED = ("   hermes-agent didn't take the setting. Add {} to allow_admin_from in config.yaml by hand and restart the "
+              "gateway.")
+
+
 def setup(ask: Callable[[str], str] = input, ask_secret: Callable[[str], str] = doctor.ask_secret, say: Callable[[str], Any] = print,
           restart: Callable[[], int] = _restart_gateway) -> int:
-    from hermes_cli.config import save_env_value, set_config_value
+    from hermes_cli.config import save_env_value
 
     say("Chatlytics setup. Settings that are already there stay as they are.\n")
     changed = False
@@ -124,18 +191,22 @@ def setup(ask: Callable[[str], str] = input, ask_secret: Callable[[str], str] = 
         if doctor.owner_is_set():
             say("3. Owner: already set.")
             waiting = _pairing()
-            if waiting:
+            if waiting and _locked(waiting):
+                say(f"   {_LOCKED}")
+            elif waiting:
                 # WhatsApp can deliver the owner under an @lid id. `hermes pairing approve` lets that id in, but only
                 # allow_admin_from makes it the owner.
                 say("   Someone wrote to the bot and got a pairing code. If that was you, WhatsApp uses a second id for you.")
                 code = ask("   The code, only if the bot sent it to you (Enter to skip): ").strip()
                 person = waiting.approve_code("chatlytics", code) if code else None
                 if person:
-                    known = doctor.owner_setting()
-                    known = known.split(",") if isinstance(known, str) else list(known)
-                    ids = [str(k).strip() for k in known if str(k).strip()] + [person["user_id"]]
-                    set_config_value("platforms.chatlytics.extra.allow_admin_from", ",".join(dict.fromkeys(ids)))
+                    if not add_owner([person["user_id"]]):
+                        say(_NOT_SAVED.format(person["user_id"]))
+                        return 1
+                    say(f"   Saved. {person['user_id']} is now you as well.")
                     changed = True
+                elif code and _locked(waiting):
+                    say(f"   {_LOCKED}")
                 elif code:
                     say("   That code isn't valid, or it has expired. Write to the bot again to get a new one.")
         else:
@@ -145,7 +216,10 @@ def setup(ask: Callable[[str], str] = input, ask_secret: Callable[[str], str] = 
             if ids and not _yes(ask(f"   Whoever has {' and '.join(map(_shown, ids))} becomes the owner. Correct? (y/N): ")):
                 ids = []
             if ids:
-                set_config_value("platforms.chatlytics.extra.allow_admin_from", ",".join(ids))
+                if not add_owner(ids):
+                    say(_NOT_SAVED.format(", ".join(ids)))
+                    return 1
+                say("   Saved.")
                 changed = True
             else:
                 say("   Not set." if ids == [] else "   That isn't a phone number with country code (8 to 15 digits). Not set.")
