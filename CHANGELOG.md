@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- **A local file that is too large gets a clear error.** The server takes at most 764 KB for a file from disk. The
+  plugin sent any size, and the agent only read "Request body too large". It now says the limit and what to do
+  instead, before sending. A file sent as a link can be larger, as before.
 - **A captured webhook can't be sent again later (#6).** With `CHATLYTICS_WEBHOOK_SECRET` set, the plugin checks
   `X-Chatlytics-Signature-V2`, which includes the time, and refuses a post signed more than 5 minutes ago.
   A post with only the older `X-Chatlytics-Signature` gets a 401.
