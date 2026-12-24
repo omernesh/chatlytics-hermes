@@ -465,7 +465,7 @@ def test_a_main_server_without_the_word_is_known_only_by_its_tool_names(real_che
         ("from_me_dm", "abc@c.us"),
         ("from_me_dm", "abc@s.whatsapp.net"),
         ("from_me_dm", "@c.us"),
-        ("from_me_dm", "12025550113abc@c.us"),
+        ("from_me_dm", f"{PHONE}abc@c.us"),
         ("from_me_dm_lid", "abc@c.us"),
         ("from_me_dm_lid_unmapped", "abc@c.us"),
         ("from_me_dm_lid_unmapped", "abc@s.whatsapp.net"),
