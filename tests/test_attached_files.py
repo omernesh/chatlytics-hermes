@@ -500,6 +500,28 @@ async def test_the_tool_tells_the_agent_not_the_chat(adapter: ChatlyticsAdapter,
     assert "at most 764 KB" in (result.error or "") and server.sent == []
 
 
+async def test_a_file_that_may_have_arrived_is_not_called_lost(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("a.pdf", "a.png", "b.png"):
+        (tmp_path / "files" / name).write_bytes(b"data")
+    real = adapter_module.post_send
+
+    async def lost(client: Any, body: Any, **options: Any) -> Any:
+        if "file" in body:
+            raise adapter_module.DeliveryUnknown("no answer")
+        return await real(client, body, **options)
+
+    monkeypatch.setattr(adapter_module, "post_send", lost)
+    result = await adapter.send_document(CHAT_ID, file_path=str(tmp_path / "files" / "a.pdf"))
+    assert result.raw_response["failure_notice_sent"] is True and not result.retryable
+    images = [(f"file://{tmp_path / 'files' / n}", "") for n in ("a.png", "b.png")]
+    await adapter.send_multiple_images(chat_id=CHAT_ID, images=[*images, (f"file://{_big(tmp_path, 'c.png')}", "")])
+    assert [b["text"] for b in server.sent] == [
+        "\u26a0\ufe0f I'm not sure that `a.pdf` arrived.", f"\u26a0\ufe0f I couldn't send `c.png`: {_TOO_BIG}",
+        "\u26a0\ufe0f I'm not sure that `a.png` arrived.\nI'm not sure that `b.png` arrived."]
+
+
 async def test_another_failure_keeps_the_hosts_notice(adapter: ChatlyticsAdapter, server: Server, tmp_path: Path) -> None:
     file = tmp_path / "files" / "a.pdf"
     file.write_bytes(b"data")
