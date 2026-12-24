@@ -133,15 +133,16 @@ never blocks an otherwise-working load.
 ## Self-check (doctor)
 
 When the bot goes silent — classic symptom: the gateway boots with
-"2 platforms" instead of 3 — run the doctor from the gateway venv:
+"2 platforms" instead of 3 — run the doctor:
 
 ```bash
-python -m chatlytics_hermes.doctor
-# or explicitly:
-python -m chatlytics_hermes.doctor --base-url https://node.chatlytics.ai --token sk_bot_...
+hermes chatlytics doctor
+hermes -p <profile> chatlytics doctor   # another profile
 ```
 
-It prints `PASS`/`FAIL` per check and exits non-zero on any failure:
+No such command? Then the plugin didn't load: see [docs/troubleshooting.md](docs/troubleshooting.md).
+
+It prints `PASS`/`FAIL` per check and exits non-zero on any failure. `WARN` lines name a setting to look at:
 
 | Check         | What it verifies                                                              |
 | ------------- | ----------------------------------------------------------------------------- |

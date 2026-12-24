@@ -82,6 +82,7 @@ from .client import ChatlyticsClient, USER_AGENT
 from .diagnostics import (
     check_hermes_agent_version,
     extract_bot_name,
+    inbound_warning,
     map_connect_error,
 )
 from . import inbound as _inbound_module
@@ -107,7 +108,7 @@ from .stream import (
     reconnect_delay,
     run_stream_once,
 )
-from . import memory_strip, read_scope
+from . import doctor, memory_strip, read_scope
 from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_send
 from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
 from .owner import (
@@ -4078,7 +4079,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 "%s no auth token configured (degraded no-credential load). "
                 "Fix: set CHATLYTICS_BOT_TOKEN (sk_bot_...) in the gateway "
                 "profile config/.env and restart. Run "
-                "`python -m chatlytics_hermes.doctor` to verify.",
+                "`hermes chatlytics doctor` to verify.",
                 _LOAD_FAIL_PREFIX,
             )
             # v4.5.2: registered even in the degraded state so health/login
@@ -4339,6 +4340,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 bot_name,
                 _token_fingerprint(self._auth_token, 8),
             )
+            inbound = inbound_warning(self.inbound_mode, payload)
+            if inbound:
+                logger.warning("chatlytics: %s", inbound)
         elif resp.status_code in (401, 403):
             logger.error(
                 "%s bot token rejected (HTTP %d on /api/v1/bot/me, fp=%s) — %s",
@@ -6249,6 +6253,11 @@ def _register_impl(ctx: Any) -> None:
         **_target_syntax_hook(),
     )
 
+    # `hermes chatlytics doctor` (issue #108): the only start that works from a directory install.
+    register_cli = getattr(ctx, "register_cli_command", None)
+    if callable(register_cli):
+        register_cli("chatlytics", "Check the Chatlytics WhatsApp plugin", doctor.setup_cli, doctor.run_cli)
+
     # --- HERMES-05: tool surface -------------------------------------
     # Iterate the locked-24 TOOLS registry (v4.7.0 added
     # chatlytics_resolve_entity for issue #35, v5.1.0 access/gates for #17) and register each as a Hermes
@@ -6318,7 +6327,8 @@ def register(ctx: Any) -> None:
         logger.error(
             "%s register(ctx) raised %s: %s — the gateway will boot WITHOUT "
             "the chatlytics platform (\"2 platforms\" symptom; bot goes "
-            "silent). Run `python -m chatlytics_hermes.doctor` to diagnose.",
+            "silent). `hermes chatlytics doctor` needs a loaded plugin, so diagnose "
+            "with the command for this case in docs/troubleshooting.md.",
             _LOAD_FAIL_PREFIX,
             type(exc).__name__,
             exc,
