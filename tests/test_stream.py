@@ -634,7 +634,8 @@ async def test_multiplex_two_sockets_and_reply_bearer(server: FakeServer) -> Non
     server.push(TOKEN_B, _envelope(CHAT_B, SESSION_B, "to B", "mb"))
     assert await a.connect()
     try:
-        await _until(lambda: len(server.sends) == 2)
+        # The ack follows the reply, so wait for both acks too: seeing two replies is not enough.
+        await _until(lambda: len(server.sends) == 2 and len(server.acks) == 2)
         assert len(server.conns_for(TOKEN_A)) == 1 and len(server.conns_for(TOKEN_B)) == 1
         by_chat = {body["chatId"]: tok for tok, body in server.sends}
         assert by_chat == {CHAT_A: TOKEN_A, CHAT_B: TOKEN_B}
