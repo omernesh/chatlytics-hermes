@@ -1,5 +1,15 @@
 ## [Unreleased]
 
+## [5.8.0] - 2026-12-26
+
+### Before you upgrade from 5.7.0
+
+- Restart the whole gateway. Until then the old code runs.
+- With `gateway.multiplex_profiles: true`, each profile needs its own settings, `CHATLYTICS_INBOUND_MODE=longpoll` first
+  of all. Without it, that profile's bot waits for webhooks and gets no messages.
+- Set `allow_admin_from` for each bot. Without it, the bot doesn't use the owner's memory in any chat.
+- With `CHATLYTICS_WEBHOOK_SECRET` set, a webhook needs `X-Chatlytics-Signature-V2`.
+
 ### Fixed
 
 - **The agent can open a picture, video or document that someone sends.** The message only named an address
@@ -210,12 +220,6 @@
     config that has them still loads.
   - The doctor's `longpoll` check is now a `stream` check: it passes when the bot stream is
     enabled (426) and fails when it isn't (404).
-
-### Known gap
-
-- Compaction's summary call and MoA's reference calls don't go through `llm_request`
-  middleware, so they still see the owner's memory on a stripped turn, and a compaction
-  summary can carry it into later turns. No plugin hook can close it: omernesh/chatlytics-hermes#49.
 
 ## [5.7.0] - 2026-12-03
 
