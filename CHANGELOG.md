@@ -683,8 +683,8 @@ Reactions are proven: `chatlytics_react` returned success on the bot's own sessi
   has round-tripped through JSON (e.g. via the v4.7.1 envelope-unwrap
   path) -- so the exclusion never matched and the winning candidate was
   listed a second time as an "other," reading to an LLM as two different
-  people (confirmed live: query "Zeev", 1 match, rendered "Best match:
-  Zeev Nesher ... 1 other candidate(s): Zeev Nesher ..."). Now excludes
+  people (confirmed live: query "Dana", 1 match, rendered "Best match:
+  Dana Levi ... 1 other candidate(s): Dana Levi ..."). Now excludes
   by `jid` instead.
 
 ## [4.7.1] - 2026-09-07
