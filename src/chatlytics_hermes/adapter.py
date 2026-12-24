@@ -107,7 +107,7 @@ from .stream import (
     reconnect_delay,
     run_stream_once,
 )
-from . import memory_strip, read_scope
+from . import memory_strip, pictures, read_scope
 from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_send
 from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
 from .owner import (
@@ -2930,13 +2930,20 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         # #5: a refusal must never be silent — WARN with the reason before the
         # gateway (which logs only "Unauthorized user") drops it.
-        report_gateway_refusal(
+        admitted = report_gateway_refusal(
             self,
             event,
             getattr(self.config, "extra", None) or {},
             sender_authenticated=True,
             pinned=_owner_pinned,
         )
+        # A picture as a file, not as an address that needs the bot's token (see pictures.py). Last, so a
+        # turn that is refused fetches nothing, and before "dispatched", so a message whose connection drops
+        # meanwhile is sent again. Not for a summon: that message is on the owner's session, which this
+        # bot's token can't read.
+        if admitted is not False and not is_summon and pictures.is_picture(env):
+            client = conn.client if conn is not None else self._client_for_chat(body["chatId"])
+            event = await pictures.attach_picture(event, env, client)
         progress["dispatched"] = True
         await self._handle_or_coalesce(event, env, conn, replay=replay)
 
