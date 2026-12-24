@@ -7,7 +7,7 @@
 ```bash
 python -m chatlytics_hermes.doctor
 # explicit overrides:
-python -m chatlytics_hermes.doctor --base-url http://192.168.1.133:8050 --token sk_bot_... --plugins-dir ~/.hermes/plugins/chatlytics
+python -m chatlytics_hermes.doctor --base-url https://node.chatlytics.ai --token sk_bot_... --plugins-dir ~/.hermes/plugins/chatlytics
 ```
 
 Six checks, `PASS`/`FAIL` per line, exits non-zero on any failure:
@@ -35,7 +35,7 @@ failures through the same mapper (`diagnostics.map_connect_error`):
 
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
-| connect **timeout** | dead Tailscale-style IP in `CHATLYTICS_BASE_URL` (TCP half-connects, HTTP hangs) | use the LAN URL on-prem (e.g. `http://192.168.1.133:8050`) or `https://node.chatlytics.ai` |
+| connect **timeout** | dead Tailscale-style IP in `CHATLYTICS_BASE_URL` (TCP half-connects, HTTP hangs) | use `https://node.chatlytics.ai`, or your own gateway's address if you host it yourself |
 | **connection refused** | wrong host/port | fix `CHATLYTICS_BASE_URL` |
 | **401** | bad/rotated token | rotate via the chatlytics admin; update `CHATLYTICS_BOT_TOKEN` |
 | **502** | the proxy or tunnel in front of the gateway can't reach it | check the chatlytics service; on-prem, use the LAN base_url |
@@ -136,7 +136,8 @@ session is pinned server-side and this error should not occur.
 
 Without `CHATLYTICS_WEBHOOK_SECRET`, `chatId` and `senderId` must be WhatsApp ids such as `15551234567@c.us`,
 `123456789012345@lid` or `120363000000000000@g.us`. The host writes both into the system prompt, so anything else
-is refused. Your own test posts need real-looking ids too.
+is refused. Your own test posts need real-looking ids too. In the same way a `chatType` must be `dm`, `group`,
+`channel`, `thread`, `newsletter` or `broadcast`, and a `mediaUrl` an http(s) address.
 
 ### Local file upload returns "Permission denied: Local file uploads are disabled"
 

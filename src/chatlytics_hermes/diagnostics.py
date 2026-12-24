@@ -36,10 +36,8 @@ import httpx
 HERMES_AGENT_FLOOR: Tuple[int, int] = (0, 14)
 HERMES_AGENT_DIST: str = "hermes-agent"
 
-# Canonical base_url values (see chatlytics.ai CLAUDE.md / QMD
-# "chatlytics DNS names"): LAN for on-prem gateways, DNS for everything else. Tailscale IPs are the known-bad shape —
-# the hpg5↔hpg6 Tailscale data-plane half-connects TCP and hangs HTTP.
-LAN_BASE_URL: str = "http://192.168.1.133:8050"
+# The address the hints name (issue #9). DO NOT add a private one: chatlytics runs in the cloud, and a
+# gateway there was told to use an address on somebody's home network.
 DNS_BASE_URL: str = "https://node.chatlytics.ai"
 
 
@@ -131,8 +129,8 @@ def map_connect_error(
     if status_code == 502:
         return (
             "HTTP 502: the proxy or tunnel in front of the chatlytics gateway "
-            "could not reach it (service restarting or down). Check the "
-            f"service; on-prem gateways can use the LAN URL {LAN_BASE_URL}."
+            "could not reach it (service restarting or down). The plugin "
+            "reconnects automatically; if it lasts, check the service."
         )
     if status_code is not None:
         return (
@@ -143,16 +141,15 @@ def map_connect_error(
         text = str(exc).lower()
         if isinstance(exc, httpx.TimeoutException) or "timed out" in text or "timeout" in text:
             return (
-                "timed out reaching CHATLYTICS_BASE_URL — likely a dead "
-                "Tailscale-style IP whose data-plane silently drops traffic "
-                "(TCP half-connects, HTTP hangs). Use the LAN URL "
-                f"{LAN_BASE_URL} on-prem, or {DNS_BASE_URL}."
+                "timed out reaching CHATLYTICS_BASE_URL — the network drops the "
+                "traffic, or the address is one that connects and never "
+                f"answers, such as a dead Tailscale IP. Expected {DNS_BASE_URL}."
             )
         if "refused" in text:
             return (
                 "connection refused — wrong host/port in CHATLYTICS_BASE_URL "
                 "(or the chatlytics service is down). Expected "
-                f"{LAN_BASE_URL} on-prem or {DNS_BASE_URL}."
+                f"{DNS_BASE_URL}."
             )
         if "reset" in text or "closed" in text or "disconnected" in text:
             return (
@@ -161,7 +158,7 @@ def map_connect_error(
             )
         return (
             f"transport error ({type(exc).__name__}) — verify "
-            f"CHATLYTICS_BASE_URL ({LAN_BASE_URL} on-prem, or {DNS_BASE_URL}) "
+            f"CHATLYTICS_BASE_URL (expected {DNS_BASE_URL}) "
             "and that the chatlytics service is up."
         )
     return "unknown failure — run `python -m chatlytics_hermes.doctor`."

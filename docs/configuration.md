@@ -37,13 +37,15 @@ first):
 
 With `gateway.multiplex_profiles: true` every profile has its own settings: its own `.env`, then its own
 `config.yaml`, then the default. An extra profile never uses the default profile's values.
-`CHATLYTICS_OWNER_TAGGING` is the exception: it is read from the gateway's environment.
+Its cron jobs use its own bot too. There are two exceptions. While only one Chatlytics bot is connected,
+every profile's `chatlytics_*` tools run on that bot, with its settings. And `CHATLYTICS_OWNER_TAGGING` is
+read from the gateway's environment.
 
 | Variable | Required | Description |
 | -------- | -------- | ----------- |
 | `CHATLYTICS_BOT_TOKEN` | yes\* | Per-bot bearer (`sk_bot_...`). **Preferred auth.** |
 | `CHATLYTICS_API_KEY` | yes\* | Legacy operator bearer. Fallback when `CHATLYTICS_BOT_TOKEN` is unset; removed in plugin v5.0. |
-| `CHATLYTICS_BASE_URL` | no | Chatlytics gateway base URL. Default `https://node.chatlytics.ai`. Override to self-host or target a non-default node. **On-prem gateways should use the LAN URL** (e.g. `http://192.168.1.133:8050`). |
+| `CHATLYTICS_BASE_URL` | no | Chatlytics gateway base URL. Default `https://node.chatlytics.ai`. Override to self-host or target a non-default node. If you host the gateway yourself, use its local address, e.g. `http://chatlytics.lan:8050`. |
 | `CHATLYTICS_INBOUND_MODE` | no | `webhook` (default — aiohttp PUSH server) or `longpoll` (pull mode over the bot stream; the value keeps its old name). |
 | `CHATLYTICS_TRANSPORT` | no | Pull-mode transport. `auto` (default) and `stream` both mean the WebSocket bot stream. Config: `extra.transport`. An old `longpoll` value is ignored with one WARNING: the server retired long-poll. Remove it. |
 | `CHATLYTICS_SESSION` | no | **Deprecated (v4.5.8).** Default WAHA session name (e.g. `3cf11776_logan`) used for outbound `/api/v1/send` in **legacy webhook mode only** (no `CHATLYTICS_BOT_TOKEN`). A no-op when bot-token auth is active — bot tokens pin the session server-side. Will be removed in v5.0. |
@@ -52,14 +54,15 @@ With `gateway.multiplex_profiles: true` every profile has its own settings: its 
 | `CHATLYTICS_WEBHOOK_HOST` | no | Webhook bind host (default `0.0.0.0`). Webhook mode only. |
 | `CHATLYTICS_WEBHOOK_PORT` | no | Webhook listener port (default `8765`). Webhook mode only. |
 | `CHATLYTICS_WEBHOOK_PATH` | no | Webhook route (default `/webhook`). Validated at boot — must start with `/`, no `?`/`#`/control chars, must not collide with `/health`. |
-| `CHATLYTICS_WEBHOOK_SECRET` | no | HMAC-SHA256 shared secret for `X-Chatlytics-Signature` verification. Webhook mode only. |
+| `CHATLYTICS_WEBHOOK_SECRET` | no | HMAC-SHA256 shared secret for `X-Chatlytics-Signature-V2` verification. Webhook mode only. |
 | `CHATLYTICS_STATUS_EDIT_IN_PLACE` | no | Progress-bubble edit-in-place (default **`true`**). `false` disables both the bubble and the edit (v4.3.0 behavior). |
+| `CHATLYTICS_TEXT_COALESCE_MS` | no | Default `800`. A text waits this many milliseconds for another one. Texts that the same sender sends in quick succession reach the agent as **one** turn, so the agent answers once. Each new text starts the wait again, for at most 5 seconds in all. Commands never wait. `0` turns this off; the maximum is `5000`. Pull mode only. `extra.text_coalesce_ms` equivalent. |
 | `CHATLYTICS_STATUS_BUBBLE_AFTER_S` | no | Seconds an agent turn must run before the "working…" bubble fires (default `8`). Values `<= 0` disable the bubble. |
 | `CHATLYTICS_STATUS_BUBBLE_TEXT` | no | Text of the progress bubble (default `⏳ working…`). |
 | `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` | no | OS-pathsep-separated absolute paths that media tools may read from disk. **Default-deny when unset.** See below. |
-| `CHATLYTICS_INJECT_SENDER_IDS` | no | When truthy (`1`/`true`/`yes`/`on`), prefixes every inbound message's text with the sender's platform id — `[15550001111@c.us] hello` — so agent sessions can identify WHO is speaking (display names are absent/spoofable on WhatsApp; the envelope `sender_jid` is the platform truth). Per-profile opt-in; `extra.inject_sender_ids` equivalent. |
-| `CHATLYTICS_INJECT_MEDIA_MARKERS` | no | When truthy, appends `[media: document \| id: <message_id>]` to inbound messages that carry media (`has_media` on the envelope), so agent sessions know a file arrived even though the envelope carries no media URL. Per-profile opt-in; `extra.inject_media_markers` equivalent. |
-| `CHATLYTICS_MEDIA_COALESCE_MS` | no | Default `1500`. A media message is held this many milliseconds. If the same sender then sends text in the same chat, the two reach the agent as **one** turn, so the agent answers once. Media with no follow-up goes alone when the time is up. `0` turns this off; the maximum is `10000`. `extra.media_coalesce_ms` equivalent. |
+| `CHATLYTICS_INJECT_SENDER_IDS` | no | When truthy (`1`/`true`/`yes`/`on`), prefixes every inbound message's text with the sender's platform id — `[15550001111@c.us] hello` — so agent sessions can identify WHO is speaking (display names are absent/spoofable on WhatsApp; the envelope `sender_jid` is the platform truth). Pull mode only. Per-profile opt-in; `extra.inject_sender_ids` equivalent. |
+| `CHATLYTICS_INJECT_MEDIA_MARKERS` | no | When truthy, appends `[media: document \| id: <message_id>]` to inbound messages that carry media (`has_media` on the envelope), so agent sessions know a file arrived even though the envelope carries no media URL. Pull mode only. Per-profile opt-in; `extra.inject_media_markers` equivalent. |
+| `CHATLYTICS_MEDIA_COALESCE_MS` | no | Default `1500`. A media message is held this many milliseconds. If the same sender then sends text in the same chat, the two reach the agent as **one** turn, so the agent answers once. Media with no follow-up goes alone when the time is up. `0` turns this off; the maximum is `10000`. Pull mode only. `extra.media_coalesce_ms` equivalent. |
 | `CHATLYTICS_OWNER_TAGGING` | no | Owner tagging (default **on** whenever `allow_admin_from` or `group_allow_admin_from` is configured). `0`/`false`/`no`/`off` disables; `extra.owner_tagging` equivalent. See [Owner tagging](#owner-tagging). |
 | `CHATLYTICS_LEXTROVE_LIMITED_SERVER` | no | The MCP server a summon reads through (default `lextrove_limited`). See [Two keys](summoned-turns.md#two-keys). A name that can't be one refuses a summon's reads rather than falling back. |
 | `CHATLYTICS_LEXTROVE_LIMITED_KEY_NAME` | no | The NAME of the variable holding that server's session-limited key, not the key (default `LEXTROVE_LIMITED_API_KEY`). The same on a bad name. |
@@ -82,7 +85,7 @@ platforms:
       # bot_token is the preferred auth; base_url is optional and defaults
       # to https://node.chatlytics.ai when omitted.
       bot_token: ${CHATLYTICS_BOT_TOKEN}
-      # base_url: http://192.168.1.133:8050    # LAN URL for on-prem gateways
+      # base_url: http://chatlytics.lan:8050    # only if you host the gateway yourself
       # inbound_mode: longpoll                 # default: webhook
       # session: 3cf11776_logan                # WAHA session fallback (legacy mode only; deprecated)
       account_id: 3cf11776_logan
@@ -102,8 +105,24 @@ The plugin runs an aiohttp server inside `connect()` (same event loop as
 outbound — no threads) that chatlytics POSTs inbound messages to. Configure
 the bot/session's webhook URL on the chatlytics side to point at
 `http://<gateway-host>:<CHATLYTICS_WEBHOOK_PORT><CHATLYTICS_WEBHOOK_PATH>`.
-Optionally set `CHATLYTICS_WEBHOOK_SECRET` to enable HMAC verification.
-Requires the gateway host to be reachable from chatlytics. In legacy
+Set `CHATLYTICS_WEBHOOK_SECRET` to the secret the webhook is signed with, and a post without a valid
+`X-Chatlytics-Signature-V2`, or signed more than 5 minutes ago, gets a 401 (so keep this host's clock right).
+The older `X-Chatlytics-Signature` alone isn't enough: it has no time in it. Without the secret anyone who can reach the port can post, so the ids must be
+WhatsApp ids, the chat type a known one and a media address http(s), or the post gets a 400.
+Requires the gateway host to be reachable from chatlytics.
+
+The server posts one of two bodies there, and the plugin reads both:
+
+- The bot's own `webhook_url`: the bot stream's envelope. It has the session, edits, the channel prompt and
+  summons. An unsigned webhook's channel prompt is ignored, and its summons are refused.
+- A webhook subscription with the `hermes` transform: the message, chat and sender only. Edits are not sent.
+
+Use one of them per bot, not both, or a message can arrive as two turns. A webhook rule must not point here:
+its deliveries are refused. `/new`, `/stop`, `/retry` and question answers need pull mode. So do
+`CHATLYTICS_INJECT_SENDER_IDS`, `CHATLYTICS_INJECT_MEDIA_MARKERS` and `CHATLYTICS_MEDIA_COALESCE_MS`, which
+have no effect here.
+
+In legacy
 operator-key mode (`CHATLYTICS_API_KEY`), set `CHATLYTICS_SESSION` (or
 `extra.session`) so the adapter can resolve the WAHA session for outbound
 replies. When using bot-token auth (`CHATLYTICS_BOT_TOKEN`), the session
@@ -171,7 +190,7 @@ resolved phone on the envelope.)
 
 **Spoof resistance**: the decision uses only the sender id the hub
 delivered on an authenticated transport: the bot stream (bot bearer) or a webhook
-whose `X-Chatlytics-Signature` verified. **Without
+whose `X-Chatlytics-Signature-V2` verified. **Without
 `CHATLYTICS_WEBHOOK_SECRET`, webhook senders are unauthenticated and never
 tagged** (a warning is logged once). Message text never sets the flag. On
 top of that, while tagging is active a typed `[owner reply]` / `[owner]` at

@@ -138,7 +138,7 @@ When the bot goes silent — classic symptom: the gateway boots with
 ```bash
 python -m chatlytics_hermes.doctor
 # or explicitly:
-python -m chatlytics_hermes.doctor --base-url http://192.168.1.133:8050 --token sk_bot_...
+python -m chatlytics_hermes.doctor --base-url https://node.chatlytics.ai --token sk_bot_...
 ```
 
 It prints `PASS`/`FAIL` per check and exits non-zero on any failure:
@@ -174,7 +174,7 @@ Quick reference (full table + per-profile YAML examples in
 | -------- | -------- | ----------- |
 | `CHATLYTICS_BOT_TOKEN` | yes\* | Per-bot bearer (`sk_bot_...`). **Preferred auth.** |
 | `CHATLYTICS_API_KEY` | yes\* | Legacy operator bearer. Fallback; removed in plugin v5.0. |
-| `CHATLYTICS_BASE_URL` | no | Gateway base URL. Default `https://node.chatlytics.ai`. On-prem gateways should use the LAN URL. |
+| `CHATLYTICS_BASE_URL` | no | Gateway base URL. Default `https://node.chatlytics.ai`. Change it only if you host the gateway yourself. |
 | `CHATLYTICS_INBOUND_MODE` | no | `webhook` (default) or `longpoll` (pull mode over the bot stream — use behind NAT; the value keeps its old name). |
 | `CHATLYTICS_SESSION` | no | **Deprecated (v4.5.8).** Legacy webhook mode only; no-op when `CHATLYTICS_BOT_TOKEN` is set. Will be removed in v5.0. |
 | `CHATLYTICS_EXTRA_BOT_TOKENS` | no | **v4.6.0.** Additional `sk_bot_...` bearers this one platform instance also serves, comma-separated (config: `extra.extra_bot_tokens`, a YAML list). Requires pull mode (`longpoll` inbound mode). |

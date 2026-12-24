@@ -70,12 +70,13 @@ import uuid
 import dataclasses
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
 
 import httpx
 from aiohttp import web
 
 from ._version import __version__
+from .host_names import APPROVAL, CLARIFY, host_attr
 from .client import ChatlyticsClient, USER_AGENT
 from .diagnostics import (
     check_hermes_agent_version,
@@ -86,6 +87,7 @@ from . import inbound as _inbound_module
 from .inbound import (
     ChatOrder,
     delivery_key,
+    envelope_to_body,
     forget_delivery,
     is_duplicate_delivery,
     make_deduplicator,
@@ -109,6 +111,7 @@ from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
 from .owner import (
     apply_owner_access,
     apply_owner_tagging,
+    canonical_identity,
     neutralize_event_text,
     reauthorize_owner_role,
     report_gateway_refusal,
@@ -635,6 +638,60 @@ def _transport_failure(exc: httpx.RequestError) -> "SendResult":
 
 # chatlytics#451: default media + follow-up text coalescing window.
 _DEFAULT_MEDIA_COALESCE_MS = 1500
+# chatlytics-hermes#65: default quiet time before a text turn starts, and the longest a run of
+# quick texts is collected.
+_DEFAULT_TEXT_COALESCE_MS = 800
+_TEXT_BURST_MAX_S = 5.0
+
+
+def _coalesce_window_s(env_name: str, extra: Dict[str, Any], key: str, default_ms: int, max_ms: int) -> float:
+    """A hold window in seconds, from the environment, else ``extra``; a bad value gives the default."""
+    raw = _host_secret(env_name)
+    if raw is None or not raw.strip():
+        raw = extra.get(key)
+    try:
+        ms = default_ms if raw is None or str(raw).strip() == "" else int(str(raw).strip())
+    except (TypeError, ValueError):
+        logger.warning("%s=%r is not an integer; using %d", key, raw, default_ms)
+        ms = default_ms
+    return max(0, min(ms, max_ms)) / 1000.0
+
+
+class _Held(NamedTuple):
+    """An event waiting for a follow-up."""
+
+    event: Any
+    timer: "asyncio.Task[None]"
+    env: Dict[str, Any]
+    since: float
+
+
+def _merge_texts(first: Any, second: Any) -> Any:
+    """``first`` with the text of the message that followed it (chatlytics-hermes#65)."""
+    import dataclasses
+
+    a = getattr(first, "text", "") or ""
+    b = getattr(second, "text", "") or ""
+    # Both carry the same "[sender id] " / "[owner reply] " tags; keep one.
+    tags = _LEADING_TAGS.match(a)
+    if tags and b.startswith(tags.group(0)):
+        b = b[len(tags.group(0)):]
+    text = f"{a}\n{b}" if a and b else (a or b)
+    try:
+        return dataclasses.replace(first, text=text)
+    except Exception:  # noqa: BLE001 -- non-dataclass event (harness drift)
+        first.text = text
+        return first
+
+
+def _merge_text_envs(first: Dict[str, Any], second: Dict[str, Any]) -> Dict[str, Any]:
+    """The envelope of :func:`_merge_texts`'s event, as /retry sends it again."""
+    pair = (first, second)
+    return {
+        **first,
+        "text": "\n".join(e.get("text") or "" for e in pair),
+        "agent_text": "\n".join(e.get("agent_text") or e.get("text") or "" for e in pair),
+    }
 
 
 _PLAINTEXT_GATEWAY_FALLBACK = (
@@ -685,42 +742,6 @@ def _merge_media_and_text(media_event: Any, text_event: Any) -> Any:
         for k, v in changes.items():
             setattr(text_event, k, v)
         return text_event
-
-
-def _envelope_to_body(
-    env: Dict[str, Any], *, text: Optional[str] = None
-) -> Dict[str, Any]:
-    """Translate one InboundEnvelope into a webhook-shaped body.
-
-    v4.5.1 (review-d3 X20): single implementation shared by
-    ``_dispatch_envelope`` (message dispatch) and ``_control_event``
-    (control-envelope SessionSource derivation) — previously two hand-kept
-    copies with a "keep in sync!" comment. The shape feeds
-    :func:`inbound.normalize_payload`, so the SessionSource (and therefore
-    the hermes session key) is identical on both paths by construction.
-
-    ``text`` overrides the envelope's text (control events pass a cosmetic
-    "/new" / "/stop" label; message dispatch uses the envelope's own text).
-    """
-    return {
-        "chatId": env["entity_jid"],          # required by normalize_payload
-        # Prefer the server's agent-facing copy (`agent_text`) — it carries the
-        # data-framing directive + the media fold (`[media] mime=.. url=<bot
-        # media proxy>` for file messages). `text` is the raw ROUTING body
-        # (may be empty for captionless media); the server intends agent_text
-        # as "the copy the agent receives" (v4.2 INJ-08 / CR-01).
-        "text": (env.get("agent_text") or env.get("text", "")) if text is None else text,
-        "senderId": env.get("sender_jid"),
-        # #5 review: no bare "dm" default here — normalize_payload's
-        # derive_chat_type decides from the chat JID first (a @g.us chat is a
-        # group whatever chat_type says), then this declared value.
-        "chatType": (
-            "channel"
-            if env.get("chat_type") == "newsletter"
-            else env.get("chat_type")
-        ),
-        "session": env.get("session_id"),
-    }
 
 
 # This guard does not only trip when hermes-agent is absent. The trip can be
@@ -775,6 +796,12 @@ _SUMMONS_PER_CHAT_MAX = 16
 _ROUTE_EXPIRED = read_scope.ROUTE_EXPIRED
 _ROUTE_CLOSED_ERROR = read_scope.SummonRouteClosed.error
 _SUMMON_REFUSALS = {cls.error: cls.code for cls in (read_scope.SummonScopeLost, read_scope.SummonTargetUnclear)}
+
+
+def _same_sender(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """True when both envelopes name the same WhatsApp user. An id that can't be read matches nobody."""
+    who = canonical_identity(one.get("sender_jid"))
+    return who is not None and who == canonical_identity(other.get("sender_jid"))
 
 
 def _with_retry_opt_in(memo: Mapping[str, Any], retry: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1275,30 +1302,20 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # chatlytics#451 — media + follow-up text coalescing window (seconds).
         # See _handle_or_coalesce. CHATLYTICS_MEDIA_COALESCE_MS /
         # extra.media_coalesce_ms; 0 turns it off; clamped to 10 s.
-        _coalesce_raw = _host_secret("CHATLYTICS_MEDIA_COALESCE_MS")
-        if _coalesce_raw is None or not _coalesce_raw.strip():
-            _coalesce_raw = extra.get("media_coalesce_ms")
-        try:
-            _coalesce_ms = (
-                _DEFAULT_MEDIA_COALESCE_MS
-                if _coalesce_raw is None or str(_coalesce_raw).strip() == ""
-                else int(str(_coalesce_raw).strip())
-            )
-        except ValueError:
-            logger.warning(
-                "media_coalesce_ms=%r is not an integer; using %d",
-                _coalesce_raw,
-                _DEFAULT_MEDIA_COALESCE_MS,
-            )
-            _coalesce_ms = _DEFAULT_MEDIA_COALESCE_MS
-        self.media_coalesce_s: float = max(0, min(_coalesce_ms, 10_000)) / 1000.0
+        self.media_coalesce_s: float = _coalesce_window_s(
+            "CHATLYTICS_MEDIA_COALESCE_MS", extra, "media_coalesce_ms", _DEFAULT_MEDIA_COALESCE_MS, 10_000
+        )
+        # chatlytics-hermes#65: the same for texts (CHATLYTICS_TEXT_COALESCE_MS / extra.text_coalesce_ms).
+        self.text_coalesce_s: float = _coalesce_window_s(
+            "CHATLYTICS_TEXT_COALESCE_MS", extra, "text_coalesce_ms", _DEFAULT_TEXT_COALESCE_MS, 5_000
+        )
         # chatlytics-hermes#51: ONE message-id dedup for the webhook and stream
         # paths (a host MessageDeduplicator where available; any hand-over on reconnect is the host's).
         self._dedup: Any = make_deduplicator()
         # chatlytics-hermes#52: per-chat arrival order of concurrent webhook POSTs.
         self._webhook_order: ChatOrder = ChatOrder()
-        # (bot conn id, chat, sender) -> (held media event, release timer)
-        self._held_media: Dict[tuple, Tuple[Any, "asyncio.Task[None]"]] = {}
+        # (bot conn id, chat, sender, session) -> the media or text waiting for a follow-up
+        self._held_media: Dict[tuple, _Held] = {}
 
         # HTTP client is constructed lazily on ``connect()`` so that
         # misconfigured adapters (empty base_url/api_key) raise only at
@@ -2585,7 +2602,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # exactly what /retry exists to re-run.
         self._remember_last_message(env)
 
-        body = _envelope_to_body(env)
+        body = envelope_to_body(env)
         # Thread the WAHA session BEFORE dispatch so the reply path resolves
         # it. InboundEnvelope always carries session_id.
         # chatlytics#956: a summon names its own session (_build_send_body), so it must not change
@@ -2780,15 +2797,15 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             pinned=_owner_pinned,
         )
         progress["dispatched"] = True
-        await self._handle_or_coalesce(event, env, conn)
+        await self._handle_or_coalesce(event, env, conn, replay=replay)
 
     # --- Media + follow-up text coalescing (chatlytics#451) ----------------
 
     async def _handle_or_coalesce(
-        self, event: Any, env: Dict[str, Any], conn: Optional["_BotConn"]
+        self, event: Any, env: Dict[str, Any], conn: Optional["_BotConn"], *, replay: bool = False
     ) -> None:
         """Hand ``event`` to core, folding a media message and the text that
-        follows it into ONE turn.
+        follows it, or a few quick texts, into ONE turn.
 
         WHY: a video and the text the owner sends right after it ("forward
         this to X") reached the agent as two turns, and it answered twice.
@@ -2804,41 +2821,63 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         as one event: the text's event, with the media's text appended. If
         nothing arrives, the media goes alone when the window ends. A second
         media message releases the first one on its own (unchanged behaviour
-        for media bursts). Text that arrives FIRST is never held, so plain text
-        never waits.
+        for media bursts).
+
+        TEXT (chatlytics-hermes#65): two texts sent 0.3 s apart were two turns, and
+        the second was answered without the first. A text waits ``text_coalesce_s``
+        (default 0.8 s) for another one from the same sender; each new one starts the
+        wait again, up to ``_TEXT_BURST_MAX_S`` in all. The first text's event is the
+        base. Not merged: an edit, an owner's summon
+        (it has its own session and read scope), a /retry, or one with another
+        channel prompt. Anything else that arrives in the chat releases the held text
+        first, so the order in the chat stays.
 
         The envelope timestamp is the server's routing time, not WhatsApp's,
         so the window is measured here, on arrival. The held turn is already
-        acked upstream, so a process crash inside the window loses it: at most
-        ``media_coalesce_s`` (default 1.5 s) of one lone media message per
-        sender/chat. disconnect() releases anything still held, and a control
-        envelope (/stop, /new) releases its chat's held media first. Text that
+        acked upstream, so a process crash inside the window loses it.
+        disconnect() releases anything still held, and a control
+        envelope (/stop, /new) releases its chat's held turns first. Text that
         is a slash command or a plaintext gateway command is never merged.
         """
         key = self._coalesce_key(env, conn)
         if key is None:
             await self.handle_message(event)
             return
-        held = self._held_media.pop(key, None)
-        if held is not None:
-            held_event, timer = held
-            timer.cancel()
-            if not env.get("has_media"):
-                if _is_command_text(env.get("text")):
-                    # A slash command or plaintext gateway command must reach
-                    # core on its own (args and phrase matching read the whole
-                    # text): media first, then the command, never merged.
-                    await self.handle_message(held_event)
-                    await self.handle_message(event)
-                    return
-                await self.handle_message(_merge_media_and_text(held_event, event))
-                return
-            await self.handle_message(held_event)
-        if env.get("has_media"):
-            timer = asyncio.ensure_future(self._release_held_media(key, event))
-            self._held_media[key] = (event, timer)
+        has_media = bool(env.get("has_media"))
+        command = not has_media and _is_command_text(env.get("text"))
+        alone = replay or command or bool(env.get("edited")) or env.get("trigger_source") == FROM_ME
+        for other in [k for k, h in self._held_media.items()
+                      if k != key and k[:2] == key[:2] and not h.env.get("has_media")]:
+            await self._release_now(other)
+        since = time.monotonic()
+        held = self._held_media.get(key)
+        if held is None:
+            pass
+        elif not (has_media or command) and held.env.get("has_media"):
+            self._drop_held(key)
+            event = _merge_media_and_text(held.event, event)
+        elif (
+            has_media
+            or alone
+            or getattr(event, "channel_prompt", None) != getattr(held.event, "channel_prompt", None)
+        ):
+            # A slash command or plaintext gateway command must reach core on its
+            # own (args and phrase matching read the whole text): never merged.
+            await self._release_now(key)
+        else:
+            self._drop_held(key)
+            event, since = _merge_texts(held.event, event), held.since
+            env = _merge_text_envs(held.env, env)
+            self._remember_last_message(env)  # /retry repeats all of it
+        if has_media:
+            wait = self.media_coalesce_s
+        else:
+            wait = 0.0 if alone else min(self.text_coalesce_s, since + _TEXT_BURST_MAX_S - time.monotonic())
+        if wait <= 0:
+            await self.handle_message(event)
             return
-        await self.handle_message(event)
+        timer = asyncio.ensure_future(self._release_held_media(key, event, wait))
+        self._held_media[key] = _Held(event, timer, env, since)
 
     async def reauthorize_native_roles(self, source: Any) -> bool:
         """hermes >= 0.22.5 native-admission hook for a pinned owner (#5).
@@ -2857,41 +2896,49 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
     ) -> Optional[tuple]:
         # Not running: disconnect() has flushed (or is flushing); nothing may
         # be held after that or it would be lost.
-        if self.media_coalesce_s <= 0 or not self._running:
+        if max(self.media_coalesce_s, self.text_coalesce_s) <= 0 or not self._running:
             return None
         chat, sender = env.get("entity_jid"), env.get("sender_jid")
         if not (isinstance(chat, str) and chat and isinstance(sender, str) and sender):
             return None
-        return (id(conn) if conn is not None else None, chat, sender)
+        # The session too: a chat that two sessions see is answered from the one it came through.
+        return (id(conn) if conn is not None else None, chat, sender, env.get("session_id"))
 
-    async def _release_held_media(self, key: tuple, event: Any) -> None:
-        await asyncio.sleep(self.media_coalesce_s)
+    async def _release_held_media(self, key: tuple, event: Any, wait: float) -> None:
+        await asyncio.sleep(wait)
         held = self._held_media.get(key)
-        if held is None or held[0] is not event:
+        if held is None or held.event is not event:
             return
         del self._held_media[key]
         try:
             await self.handle_message(event)
         except Exception:  # noqa: BLE001 -- a background release must not die silently
-            logger.exception("held media turn failed to dispatch")
+            logger.exception("held turn failed to dispatch")
 
     async def _flush_held_media(self, chat: Optional[str] = None) -> None:
-        """Dispatch held media turns now, in arrival order. Never raises.
+        """Dispatch held turns now, in arrival order. Never raises.
 
         ``chat=None`` flushes everything (teardown); otherwise only that
-        chat's (a control envelope must not overtake its media).
+        chat's (a control envelope must not overtake them).
         """
         keys = [k for k in self._held_media if chat is None or k[1] == chat]
         for k in keys:
-            held = self._held_media.pop(k, None)
-            if held is None:
-                continue
-            event, timer = held
-            timer.cancel()
-            try:
-                await self.handle_message(event)
-            except Exception:  # noqa: BLE001 -- flush never raises
-                logger.exception("held media turn failed to dispatch at flush")
+            await self._release_now(k)
+
+    def _drop_held(self, key: tuple) -> Optional[_Held]:
+        held = self._held_media.pop(key, None)
+        if held is not None:
+            held.timer.cancel()
+        return held
+
+    async def _release_now(self, key: tuple) -> None:
+        held = self._drop_held(key)
+        if held is None:
+            return
+        try:
+            await self.handle_message(held.event)
+        except Exception:  # noqa: BLE001 -- must not stop the message that released it
+            logger.exception("held turn failed to dispatch at flush")
 
     # --- Control envelopes (v4.3.0 — chatlytics v5.4 P6) -------------------
 
@@ -2933,7 +2980,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
     def _control_event(self, env: Dict[str, Any], text: str) -> Any:
         """Build a MessageEvent (for its SessionSource) from a control envelope.
 
-        Shares :func:`_envelope_to_body` with :meth:`_dispatch_envelope`
+        Shares :func:`envelope_to_body` with :meth:`_dispatch_envelope`
         (v4.5.1 review-d3 X20 dedup — previously two hand-kept copies) so
         the SessionSource — and therefore the session key — derived for a
         control envelope is IDENTICAL to the one the chat's normal messages
@@ -2941,7 +2988,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         agent; it only feeds harness APIs that take an event/source).
         """
         return normalize_payload(
-            _envelope_to_body(env, text=text), self.platform, build_source=self.build_source
+            envelope_to_body(env, text=text), self.platform, build_source=self.build_source
         )
 
     def _control_session_key(self, source: Any) -> str:
@@ -3251,6 +3298,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 "control retry_last: refused to replay a summoned turn for chat %s "
                 "from another session",
                 chat_id,
+            )
+            return
+        # Issue #23: a group shares one memo. The replay runs with the rights of whoever wrote the message, so
+        # anyone else's /retry would run an owner's words as the owner. DO NOT REMOVE.
+        if "dm" not in (env.get("chat_type"), memo.get("chat_type")) and not _same_sender(env, memo):
+            logger.warning(
+                "control retry_last: refused in chat %s: the last message there is someone else's", chat_id
             )
             return
         logger.info(
@@ -3760,12 +3814,12 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 choice = "once" if resolution == "approved" else "deny"
                 try:
                     # Lazy import: tolerate harness drift (an older/newer
-                    # hermes-agent without tools.approval must not break
+                    # hermes-agent without this function must not break
                     # control routing for the other actions).
-                    from tools.approval import resolve_gateway_approval
+                    resolve_gateway_approval = host_attr(APPROVAL, "resolve_gateway_approval")
                 except ImportError:
                     logger.warning(
-                        "question_resolved %s: tools.approval unavailable in "
+                        "question_resolved %s: resolve_gateway_approval unavailable in "
                         "this hermes-agent — cannot resolve the pending "
                         "approval (it will time out to deny)",
                         request_id,
@@ -3803,10 +3857,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             if kind == "clarify":
                 clarify_id = entry.get("clarify_id") or ""
                 try:
-                    from tools.clarify_gateway import resolve_gateway_clarify
+                    resolve_gateway_clarify = host_attr(CLARIFY, "resolve_gateway_clarify")
                 except ImportError:
                     logger.warning(
-                        "question_resolved %s: tools.clarify_gateway "
+                        "question_resolved %s: resolve_gateway_clarify "
                         "unavailable in this hermes-agent — cannot resolve "
                         "the pending clarify (it will time out on its own)",
                         request_id,
@@ -4558,7 +4612,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         metadata: Optional[Dict[str, Any]] = None,
         duration: float = 3.0,
     ) -> None:
-        """POST /api/v1/typing with ``{chatId, duration}``.
+        """POST /api/v1/typing with ``{chatId, action, duration}``.
 
         Compatible with the base class signature (which uses ``metadata``)
         and the Chatlytics-specific ``duration`` knob (default 3.0 s).
@@ -4613,7 +4667,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # chatlytics#956: from the account the reply will leave from. Only in bot mode: the legacy
         # path has never named a session here.
         key = self._summon_key_of(metadata)
-        typing_body: Dict[str, Any] = {"chatId": chat_id, "duration": float(duration)}
+        # The server answers 400 without ``action`` (issue #30). It has no use for ``duration``.
+        typing_body: Dict[str, Any] = {"chatId": chat_id, "action": "start", "duration": float(duration)}
         if read_scope.route_closed(key, chat_id):
             return False
         if self._is_bot_token_mode():
@@ -5784,26 +5839,27 @@ def _note_summon_adapter(key: str, adapter: "ChatlyticsAdapter") -> None:
 
 
 def _live_adapter_of_turn(tool: str) -> Optional["ChatlyticsAdapter"]:
-    """The adapter of the running turn's profile; a turn that names none gets the default profile's.
+    """The adapter of the running turn's profile, or None (the tool's not-connected error).
 
     chatlytics#956: DO NOT use the slot while several adapters are live. It holds whichever connected
     last, so a turn with no adapter of its own would run on another bot's bearer and the hub would move
-    its send to that bot's number. No adapter is the tool's not-connected error. The slot stays for the
-    one-adapter gateway, whose adapter may serve a turn of a profile it isn't keyed under.
+    its send to that bot's number. DO NOT use the default profile's for a turn whose profile isn't known
+    either: that is another bot, and other upload folders (#85). The slot stays for the one-adapter
+    gateway, whose adapter may serve a turn of a profile it isn't keyed under.
     """
     profile = read_scope.tool_turn_profile()
-    adapter = _LIVE_BY_PROFILE.get("" if profile is None else profile)
-    several = len(_LIVE_BY_PROFILE) > 1
-    if profile is None and several:
-        # A cron job binds no session, and neither does a thread that lost the context. Whose turn this
-        # is can't be known here, so a wrong pick has to show. DO NOT add the tool's arguments.
+    if profile is not None and profile in _LIVE_BY_PROFILE:
+        return _LIVE_BY_PROFILE[profile]
+    if len(_LIVE_BY_PROFILE) <= 1:
+        return _LIVE_ADAPTERS.get("chatlytics")
+    if profile is None:
+        # A thread that lost the context, or a host that doesn't say whose secrets are bound. It has to
+        # show. DO NOT add the tool's arguments.
         logger.warning(
-            "chatlytics#956: tool %s has no profile on its turn with %d adapters live, using %s",
-            tool, len(_LIVE_BY_PROFILE), "the default profile's" if adapter is not None else "none (not connected)",
+            "chatlytics#956: tool %s has no profile on its turn with %d adapters live, refused (not connected)",
+            tool, len(_LIVE_BY_PROFILE),
         )
-    if adapter is not None:
-        return adapter
-    return None if several else _LIVE_ADAPTERS.get("chatlytics")
+    return None
 
 
 def _make_tool_handler(ctx: Any, name: str, handler: Any) -> Any:

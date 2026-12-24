@@ -2,6 +2,18 @@
 
 ### Fixed
 
+- **A captured webhook can't be sent again later (#6).** With `CHATLYTICS_WEBHOOK_SECRET` set, the plugin checks
+  `X-Chatlytics-Signature-V2`, which includes the time, and refuses a post signed more than 5 minutes ago.
+  A post with only the older `X-Chatlytics-Signature` gets a 401.
+- **`CHATLYTICS_WEBHOOK_SECRET` works (#7).** The server signs a webhook with `sha256=<hex>`. The plugin compared
+  that with the bare hex, so with a secret set every message got a 401. Both forms are accepted now.
+- **An unsigned webhook's chat type and media address are checked too.** Without a secret, a `chatType` that isn't a
+  known one, or a `mediaUrl` that isn't an http(s) address, now gets a 400. hermes-agent opens a media address that
+  is a path as a local file.
+- **A bot whose own `webhook_url` points at the plugin gets its messages (#59).** The server sends that address
+  the bot stream's envelope, which has no `chatId`, so every message got a 400. Webhook rules and the bot's own
+  sent messages have a similar body and are still refused, so they can't start a turn. So is a summon on an
+  unsigned webhook.
 - **An unsigned webhook can no longer put its own text into the system prompt (#60).** hermes-agent writes the
   raw chat and sender ids there. Without `CHATLYTICS_WEBHOOK_SECRET`, a webhook whose `chatId` or `senderId` isn't
   a WhatsApp id now gets a 400, and its `channel_prompt` is ignored. `channel_prompts` from `config.yaml` still apply.
@@ -20,6 +32,9 @@
   provider's notes and stored text from memory tool results. Turns in the owner's own DM, chats where the owner
   shares their memory, and other platforms' sessions are unchanged. `/compress` and compaction from an app
   leave memory text out of the summary in every Chatlytics chat. Summaries written earlier are not rewritten.
+- **Texts sent in quick succession get one answer (#65).** Two texts 0.3 s apart were two turns, and the second
+  was answered without the first. A text now waits 0.8 s for another one from the same sender.
+  `CHATLYTICS_TEXT_COALESCE_MS=0` turns it off. Pull mode only.
 - **A second profile no longer takes the default profile's address, account, home channel or webhook settings
   (#63).** With `gateway.multiplex_profiles: true` each profile now uses its own environment, then its own
   `config.yaml`, then the built-in default. A profile that relied on the default profile's value must set its own.
@@ -28,6 +43,11 @@
   upload is refused. The inbound mode, transport, session, status bubble, sender id, media marker and media wait
   settings follow the same rule. **Check before upgrading:** an extra profile that relied on the default profile's
   `CHATLYTICS_INBOUND_MODE=longpoll` must set it itself, or it waits for webhooks and receives nothing.
+- **A cron job of an extra profile uses its own bot and upload folders (#85).** With
+  `gateway.multiplex_profiles: true` and several bots connected, its `chatlytics_*` tools ran on the default
+  profile's bot, with the default profile's upload folders. They now run on the bot of the job's profile. If
+  that bot isn't connected, or the host doesn't say whose job it is, the tool answers "not connected" and
+  nothing is sent.
 - **A turn that is answered without the owner's memory stays without it when it runs out of steps.** The
   host then asks the model for a closing summary, past the point where this plugin removes the memory.
   Such a turn now replies "I ran out of steps before I could finish this. Send another message and I'll
@@ -38,26 +58,39 @@
   `CHATLYTICS_HOME_CHANNEL` when it names none, and the token, URL, session and account also come
   from the platform's config. Attachments still need a running gateway: the result now says they were
   left out. A reply to a summoned turn is refused on this path.
+- **`/retry` in a group only repeats your own message (#23).** It repeated the group's last message whoever wrote it,
+  with that person's rights, so any member could run an owner's message again as the owner. If someone else wrote
+  last, `/retry` now does nothing and the log says why. DMs are unchanged.
 - **`hermes send -t chatlytics:<WhatsApp id>` accepts the id (#67)** on hosts that let a plugin
   declare its id format (hermes-agent 0.23 and later).
 - **A reply refused by the burst cap is no longer lost (#41)** on hosts whose `SendResult` has
   `retry_after`. The host used to resend it at once, and the same cap refused that too. The reply now
   waits for the cap's window (at most 60 seconds) and is sent then. Hourly, daily and quiet-hours
   refusals fail at once, as before.
+- **Connection errors name the cloud address only (#9).** The log and the doctor told cloud gateways to try an
+  address on a private network. The commands in the docs no longer use it either.
 - **A bot whose stream stays down now says so (#41).** After the first WARNING a lasting outage was
   logged only at DEBUG. After 5 minutes without a stream the log now has an ERROR with the last failure,
   repeated every hour, and a WARNING when the bot receives again. `chatlytics_health` reports `down_s`,
   the seconds without a stream, for each bot.
+- **Ready for hermes-agent to drop its old module names (#48).** An owner's answer to an approval or a question,
+  and one check of a cut MCP tool name, imported modules by names that hermes-agent moved and keeps for a
+  limited time only. The plugin now uses the new names, and the old ones on an older host.
+- **The memory filter keeps hermes-agent's newer "Tool loop steer" note (#48).** On a memory tool's result, the
+  note was removed together with the whole result.
 - **Short `hermes` commands no longer log a failed import (#42).** With the plugin installed by pip,
   `hermes status`, `hermes gateway status` and others logged "importing hermes-agent's modules failed"
   each time they ran, because the host loads the package while it is itself half imported. The adapter
   is now imported only when the host registers the plugin. A failure that does last is logged once per
   distinct error, and once more when it is over.
+- **The typing indicator works (#30).** The request left out a field the server requires, so every one was refused.
 - **Four gaps in the memory guard are closed (#50).** A memory change hidden in JSON escapes, or a patch that
   completes a Chatlytics context line from two harmless pieces, is now refused. On turns that don't carry the
   owner's memory, a full memory no longer tells whether a text is already stored (hermes-agent 0.23 and later).
   A change too deeply nested to check is refused inside `tool_call` too. A broken `config.yaml` gives a WARNING
   when the platform connects.
+- **A summoned turn leaves images and voice notes alone unless the message asks for them (#34).** Opening each one
+  cost a call. The turn's context line now says to work from the text messages.
 
 ### Changed
 

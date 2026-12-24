@@ -5,8 +5,6 @@ The host writes the raw chat and sender ids there, and ``channel_prompt`` is sys
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -16,8 +14,8 @@ import respx
 from aiohttp.test_utils import unused_port
 
 from chatlytics_hermes.adapter import ChatlyticsAdapter
-from chatlytics_hermes.inbound import bad_unsigned_id
-from tests._fixtures import FakePlatformConfig
+from chatlytics_hermes.inbound import bad_unsigned_field
+from tests._fixtures import FakePlatformConfig, signed_headers
 
 BASE_URL = "https://gateway.test.chatlytics.ai"
 CHAT = "120363100000000000@g.us"
@@ -38,18 +36,18 @@ NOT_IDS = [
 
 @pytest.mark.parametrize("value", IDS)
 def test_every_whatsapp_id_passes(value: str) -> None:
-    assert bad_unsigned_id({"chatId": value, "senderId": value}) is None
+    assert bad_unsigned_field({"chatId": value, "senderId": value}) is None
 
 
 @pytest.mark.parametrize("value", NOT_IDS)
 def test_anything_else_is_named(value: Any) -> None:
-    assert bad_unsigned_id({"chatId": value, "senderId": SENDER}) == "chatId"
-    assert bad_unsigned_id({"chatId": CHAT, "senderId": value}) == "senderId"
+    assert bad_unsigned_field({"chatId": value, "senderId": SENDER}) == "'chatId' is not a WhatsApp id"
+    assert bad_unsigned_field({"chatId": CHAT, "senderId": value}) == "'senderId' is not a WhatsApp id"
 
 
 @pytest.mark.parametrize("body", [{"chatId": CHAT}, {"chatId": CHAT, "senderId": None}, {"chatId": CHAT, "senderId": ""}, {}])
 def test_a_missing_id_is_not_a_bad_one(body: Dict[str, Any]) -> None:
-    assert bad_unsigned_id(body) is None
+    assert bad_unsigned_field(body) is None
 
 
 async def _posted(body: Dict[str, Any], *, secret: Optional[str] = None, **extra: Any) -> Tuple[int, List[Any]]:
@@ -67,7 +65,7 @@ async def _posted(body: Dict[str, Any], *, secret: Optional[str] = None, **extra
     raw = json.dumps(body).encode()
     headers = {"Content-Type": "application/json"}
     if secret:
-        headers["X-Chatlytics-Signature"] = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+        headers.update(signed_headers(secret, raw))
     with respx.mock(assert_all_called=False) as router:
         router.get(f"{BASE_URL}/health").mock(return_value=httpx.Response(200, json={}))
         router.route().pass_through()

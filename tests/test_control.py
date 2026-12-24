@@ -308,6 +308,29 @@ async def test_control_retry_last_without_memo_is_ignored(
     )
 
 
+@pytest.mark.parametrize("asker", ["972500000099@c.us", "123456789012345@lid", "", None, "garbage"])
+async def test_a_retry_in_a_group_does_not_repeat_someone_elses_message(
+    asker: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue #23: the replay would run with the rights of whoever wrote the message."""
+    adapter = _make_adapter()
+    events, _ = _install_recorders(adapter)
+    await adapter._dispatch_envelope(_msg_envelope("delete the report"))
+    with caplog.at_level("WARNING", logger="chatlytics_hermes.adapter"):
+        await adapter._dispatch_envelope(_control_envelope("retry_last", sender_jid=asker))
+    assert [ev.text for ev in events] == ["delete the report"]
+    assert any("someone else's" in rec.getMessage() for rec in caplog.records)
+
+
+async def test_a_retry_from_the_writers_other_device_still_repeats() -> None:
+    adapter = _make_adapter()
+    events, _ = _install_recorders(adapter)
+    await adapter._dispatch_envelope(_msg_envelope("retry me"))
+    number, domain = SENDER.split("@")
+    await adapter._dispatch_envelope(_control_envelope("retry_last", sender_jid=f"{number}:26@{domain}"))
+    assert [ev.text for ev in events] == ["retry me", "retry me"]
+
+
 async def test_last_message_memo_is_lru_bounded() -> None:
     adapter = _make_adapter()
 
