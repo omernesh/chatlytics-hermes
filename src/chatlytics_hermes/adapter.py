@@ -485,6 +485,10 @@ def _unclear_line(file: _Shown) -> str:
     return f"I'm not sure that {file.name} arrived." if _host_speaks_english() else f"\u2753 {file.name}"
 
 
+def _lost_line(file: _Shown) -> str:
+    return f"I couldn't send {file.name}." if _host_speaks_english() else file.name
+
+
 def _too_big_line(file: _Shown, answer: Any) -> Optional[str]:
     """What to tell the chat about a file over a size limit, ``None`` if ``answer`` is another failure.
 
@@ -528,8 +532,8 @@ def _is_link(resource: Any) -> bool:
 
 
 # While a batch of pictures is sent: the lines about those too big, for one notice instead of one each.
-# By whether the file may have arrived.
-_batch_lines: "contextvars.ContextVar[Optional[Dict[bool, List[Tuple[str, str]]]]]" = contextvars.ContextVar(
+# By whether the file may have arrived; ``None`` holds failures that hermes-agent tells about itself.
+_batch_lines: "contextvars.ContextVar[Optional[Dict[Optional[bool], List[Tuple[str, str]]]]]" = contextvars.ContextVar(
     "chatlytics_batch_lines", default=None)
 
 
@@ -5714,9 +5718,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 del self._file_queues[lane]
 
     async def _tell_queued_file_lost(self, chat_id: str, file: _QueuedFile, unclear: bool) -> None:
-        kind, name = file.shown
-        line = _unclear_line(file.shown) if unclear else f"I couldn't send {name}." if _host_speaks_english() else name
-        await self._tell_about_files(chat_id, [(kind, line)], file.metadata, failed=not unclear)
+        line = _unclear_line(file.shown) if unclear else _lost_line(file.shown)
+        await self._tell_about_files(chat_id, [(file.shown.host_kind, line)], file.metadata, failed=not unclear)
 
     async def _upload_file(
         self, client: Any, upload: _Upload, end: Optional[float] = None
@@ -5823,9 +5826,11 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         raw = result.raw_response if isinstance(result.raw_response, dict) else {}
         unclear = bool(raw.get("delivery_uncertain"))
         line = _unclear_line(file) if unclear else _too_big_line(file, raw)
-        if line is None:
-            return result
         batch = _batch_lines.get()
+        if line is None:
+            if batch is not None:
+                batch[None].append((file.host_kind, _lost_line(file)))
+            return result
         if batch is not None:
             batch[unclear].append((file.host_kind, line))
         elif await self._tell_about_files(
@@ -5856,12 +5861,16 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         """hermes-agent's own loop, with one notice for all pictures that are too big, and one for those that
         may have arrived. It says nothing itself when
         only some are lost."""
-        batch: Dict[bool, List[Tuple[str, str]]] = {False: [], True: []}
+        batch: Dict[Optional[bool], List[Tuple[str, str]]] = {False: [], True: [], None: []}
         token = _batch_lines.set(batch)
         try:
             result = await super().send_multiple_images(chat_id, images, metadata, *args, **kwargs)
         finally:
             _batch_lines.reset(token)
+        others = batch.pop(None)
+        if batch[True]:
+            # hermes-agent's notice names no picture, so it would also call those lost that may have arrived.
+            batch[False] += others
         told = 0
         for unclear, lines in batch.items():
             if lines and await self._tell_about_files(chat_id, lines, metadata, failed=not unclear):

@@ -522,6 +522,29 @@ async def test_a_file_that_may_have_arrived_is_not_called_lost(
         "\u26a0\ufe0f I'm not sure that `a.png` arrived.\nI'm not sure that `b.png` arrived."]
 
 
+async def test_a_picture_that_may_have_arrived_isnt_called_lost_with_another(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("a.png", "b.png"):
+        (tmp_path / "files" / name).write_bytes(b"data")
+    real, tries = adapter_module.post_send, []
+
+    async def post(client: Any, body: Any, **options: Any) -> Any:
+        if "file" not in body:
+            return await real(client, body, **options)
+        tries.append(body)
+        if len(tries) % 2:
+            raise adapter_module.DeliveryUnknown("no answer")
+        return httpx.Response(400, json={"error": "broken"}, request=httpx.Request("POST", "http://x"))
+
+    monkeypatch.setattr(adapter_module, "post_send", post)
+    images = [(f"file://{tmp_path / 'files' / n}", "") for n in ("a.png", "b.png")]
+    result = await adapter.send_multiple_images(chat_id=CHAT_ID, images=images)
+    assert [b["text"] for b in server.sent] == [
+        "\u26a0\ufe0f I couldn't send `b.png`.", "\u26a0\ufe0f I'm not sure that `a.png` arrived."]
+    assert result is None or result.raw_response["failure_notice_sent"] is True  # 0.14 gives no result
+
+
 async def test_another_failure_keeps_the_hosts_notice(adapter: ChatlyticsAdapter, server: Server, tmp_path: Path) -> None:
     file = tmp_path / "files" / "a.pdf"
     file.write_bytes(b"data")
