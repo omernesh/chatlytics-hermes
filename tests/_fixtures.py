@@ -6,6 +6,9 @@ out as part of test-infra cleanup (PR-review INFO-02).
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
+import time
 from typing import Any, Dict
 
 
@@ -32,3 +35,17 @@ class FakePlatformConfig:
 # ``SessionContext``). A stand-in context handed to the real host must carry them too; ``None`` is
 # the host's own default and means "the route's user". Older hosts ignore the extra attributes.
 HOST_TURN_ACTOR = {"actor_user_id": None, "actor_user_name": None, "turn_event": None}
+
+
+def signed_headers(secret: str, body: bytes, at: Any = None) -> Dict[str, str]:
+    """The signature headers chatlytics puts on a webhook sent at ``at`` (Unix seconds; now)."""
+    stamp = str(int(time.time()) if at is None else at)
+
+    def sign(data: bytes) -> str:
+        return "sha256=" + hmac.new(secret.encode(), data, hashlib.sha256).hexdigest()
+
+    return {
+        "X-Chatlytics-Timestamp": stamp,
+        "X-Chatlytics-Signature": sign(body),
+        "X-Chatlytics-Signature-V2": sign(stamp.encode() + b"." + body),
+    }

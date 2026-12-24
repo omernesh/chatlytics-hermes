@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- **A captured webhook can't be sent again later (#6).** With `CHATLYTICS_WEBHOOK_SECRET` set, the plugin checks
+  `X-Chatlytics-Signature-V2`, which includes the time, and refuses a post signed more than 5 minutes ago.
+  A post with only the older `X-Chatlytics-Signature` gets a 401.
 - **`CHATLYTICS_WEBHOOK_SECRET` works (#7).** The server signs a webhook with `sha256=<hex>`. The plugin compared
   that with the bare hex, so with a secret set every message got a 401. Both forms are accepted now.
 - **An unsigned webhook's chat type and media address are checked too.** Without a secret, a `chatType` that isn't a

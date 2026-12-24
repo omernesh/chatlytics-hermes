@@ -52,7 +52,7 @@ With `gateway.multiplex_profiles: true` every profile has its own settings: its 
 | `CHATLYTICS_WEBHOOK_HOST` | no | Webhook bind host (default `0.0.0.0`). Webhook mode only. |
 | `CHATLYTICS_WEBHOOK_PORT` | no | Webhook listener port (default `8765`). Webhook mode only. |
 | `CHATLYTICS_WEBHOOK_PATH` | no | Webhook route (default `/webhook`). Validated at boot — must start with `/`, no `?`/`#`/control chars, must not collide with `/health`. |
-| `CHATLYTICS_WEBHOOK_SECRET` | no | HMAC-SHA256 shared secret for `X-Chatlytics-Signature` verification. Webhook mode only. |
+| `CHATLYTICS_WEBHOOK_SECRET` | no | HMAC-SHA256 shared secret for `X-Chatlytics-Signature-V2` verification. Webhook mode only. |
 | `CHATLYTICS_STATUS_EDIT_IN_PLACE` | no | Progress-bubble edit-in-place (default **`true`**). `false` disables both the bubble and the edit (v4.3.0 behavior). |
 | `CHATLYTICS_STATUS_BUBBLE_AFTER_S` | no | Seconds an agent turn must run before the "working…" bubble fires (default `8`). Values `<= 0` disable the bubble. |
 | `CHATLYTICS_STATUS_BUBBLE_TEXT` | no | Text of the progress bubble (default `⏳ working…`). |
@@ -103,7 +103,8 @@ outbound — no threads) that chatlytics POSTs inbound messages to. Configure
 the bot/session's webhook URL on the chatlytics side to point at
 `http://<gateway-host>:<CHATLYTICS_WEBHOOK_PORT><CHATLYTICS_WEBHOOK_PATH>`.
 Set `CHATLYTICS_WEBHOOK_SECRET` to the secret the webhook is signed with, and a post without a valid
-`X-Chatlytics-Signature` gets a 401. Without it anyone who can reach the port can post, so the ids must be
+`X-Chatlytics-Signature-V2`, or signed more than 5 minutes ago, gets a 401 (so keep this host's clock right).
+The older `X-Chatlytics-Signature` alone isn't enough: it has no time in it. Without the secret anyone who can reach the port can post, so the ids must be
 WhatsApp ids, the chat type a known one and a media address http(s), or the post gets a 400.
 Requires the gateway host to be reachable from chatlytics.
 
@@ -186,7 +187,7 @@ resolved phone on the envelope.)
 
 **Spoof resistance**: the decision uses only the sender id the hub
 delivered on an authenticated transport: the bot stream (bot bearer) or a webhook
-whose `X-Chatlytics-Signature` verified. **Without
+whose `X-Chatlytics-Signature-V2` verified. **Without
 `CHATLYTICS_WEBHOOK_SECRET`, webhook senders are unauthenticated and never
 tagged** (a warning is logged once). Message text never sets the flag. On
 top of that, while tagging is active a typed `[owner reply]` / `[owner]` at

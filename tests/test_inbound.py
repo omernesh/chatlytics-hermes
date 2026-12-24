@@ -17,8 +17,6 @@ Test strategy:
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
 import json as _json
 import socket
 from typing import Any, Dict, List
@@ -29,7 +27,7 @@ import respx
 from aiohttp.test_utils import unused_port
 
 from chatlytics_hermes.adapter import ChatlyticsAdapter
-from tests._fixtures import FakePlatformConfig
+from tests._fixtures import FakePlatformConfig, signed_headers
 
 BASE_URL = "https://gateway.test.chatlytics.ai"
 API_KEY = "test-api-key-abc123"
@@ -84,7 +82,8 @@ async def _post_webhook(
     body_bytes = _json.dumps(payload).encode("utf-8")
     headers = {"Content-Type": "application/json"}
     if signature is not None:
-        headers["X-Chatlytics-Signature"] = signature
+        headers.update(signed_headers(WEBHOOK_SECRET, body_bytes))
+        headers["X-Chatlytics-Signature-V2"] = signature
     url = f"http://{adapter.webhook_host}:{adapter.webhook_port}{path}"
     async with httpx.AsyncClient(timeout=5.0) as client:
         return await client.post(url, content=body_bytes, headers=headers)
@@ -312,9 +311,6 @@ async def test_hmac_verification_accepts_good_signature(
     try:
         payload = {"chatId": CHAT_ID, "text": "signed and sealed"}
         body_bytes = _json.dumps(payload).encode("utf-8")
-        good_sig = hmac.new(
-            WEBHOOK_SECRET.encode("utf-8"), body_bytes, hashlib.sha256
-        ).hexdigest()
 
         url = f"http://{adapter.webhook_host}:{adapter.webhook_port}/webhook"
         async with httpx.AsyncClient(timeout=5.0) as client:
@@ -323,7 +319,7 @@ async def test_hmac_verification_accepts_good_signature(
                 content=body_bytes,
                 headers={
                     "Content-Type": "application/json",
-                    "X-Chatlytics-Signature": good_sig,
+                    **signed_headers(WEBHOOK_SECRET, body_bytes),
                 },
             )
         assert resp.status_code == 200

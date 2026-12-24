@@ -27,7 +27,7 @@ import hmac
 import logging
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from aiohttp import web
 
@@ -309,12 +309,17 @@ def normalize_payload(
     )
 
 
+#: How far a signed webhook's timestamp may be from this host's clock. The server's retries end within
+#: about half a minute and carry the first attempt's timestamp.
+SIGNATURE_MAX_AGE_S = 300
+
+
 def verify_hmac(
     secret: str,
     body: bytes,
     provided_signature: Optional[str],
 ) -> bool:
-    """Verify ``X-Chatlytics-Signature`` against HMAC-SHA256 of ``body``.
+    """Whether ``provided_signature`` is the HMAC-SHA256 of ``body``.
 
     ``hmac.compare_digest`` makes the comparison constant-time, so a
     mismatched signature does not leak per-byte timing information.
@@ -322,10 +327,6 @@ def verify_hmac(
     length, non-hex characters).
 
     chatlytics sends ``sha256=<hex>`` (#7); bare hex is accepted too, as before.
-
-    TODO(#6): this signature covers the body only, so a captured delivery can be replayed.
-    chatlytics also sends ``X-Chatlytics-Signature-V2``, over ``<timestamp>.<body>``: verify that
-    within ±5 min and apply the owner pin only then.
     """
     if not provided_signature:
         return False
@@ -336,6 +337,25 @@ def verify_hmac(
         return hmac.compare_digest(expected, provided_signature.strip().lower().removeprefix("sha256="))
     except (TypeError, ValueError):
         return False
+
+
+def signature_problem(secret: str, body: bytes, headers: Mapping[str, str]) -> Optional[str]:
+    """Why a webhook's signature is refused, or None when it is good (chatlytics-hermes#6).
+
+    ``X-Chatlytics-Signature-V2`` covers ``<X-Chatlytics-Timestamp>.<body>``, so a captured post is
+    good for a few minutes only. The server sends the body-only ``X-Chatlytics-Signature`` as well.
+    DO NOT accept that one alone: whoever captured a post could drop the V2 headers and replay it.
+    """
+    stamp = (headers.get("X-Chatlytics-Timestamp") or "").strip()
+    signature = headers.get("X-Chatlytics-Signature-V2")
+    if not signature or not re.fullmatch(r"[0-9]{1,12}", stamp):
+        return "no timestamped signature (X-Chatlytics-Signature-V2 and X-Chatlytics-Timestamp)"
+    if not verify_hmac(secret, stamp.encode("ascii") + b"." + body, signature):
+        return "HMAC signature mismatch"
+    age = time.time() - int(stamp)
+    if abs(age) > SIGNATURE_MAX_AGE_S:
+        return f"signed {age:.0f} s ago: an old post sent again, or this host's clock is wrong"
+    return None
 
 
 class _FallbackDeduplicator:
@@ -495,12 +515,9 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
         # Optional HMAC verification.
         secret = getattr(adapter, "webhook_secret", None)
         if secret:
-            provided = request.headers.get("X-Chatlytics-Signature")
-            if not verify_hmac(secret, body_bytes, provided):
-                logger.warning(
-                    "Rejecting webhook: HMAC signature mismatch from %s",
-                    request.remote,
-                )
+            problem = signature_problem(secret, body_bytes, request.headers)
+            if problem:
+                logger.warning("Rejecting webhook from %s: %s", request.remote, problem)
                 return web.json_response(
                     {"error": "invalid signature"}, status=401
                 )
@@ -764,9 +781,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
         try:
             body_bytes = await request.read()
             secret = getattr(adapter, "webhook_secret", None)
-            if not secret or verify_hmac(
-                secret, body_bytes, request.headers.get("X-Chatlytics-Signature")
-            ):
+            if not secret or not signature_problem(secret, body_bytes, request.headers):
                 peeked = await request.json()
                 if isinstance(peeked, dict):
                     chat_id = _gate_key(webhook_body(peeked).get("chatId"))

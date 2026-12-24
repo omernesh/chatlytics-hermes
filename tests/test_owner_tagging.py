@@ -31,7 +31,7 @@ from chatlytics_hermes.owner import (
     is_owner,
     neutralize_owner_markers,
 )
-from tests._fixtures import FakePlatformConfig
+from tests._fixtures import FakePlatformConfig, signed_headers
 from tests.test_dispatch import (
     BASE_URL,
     BOT_TOKEN,
@@ -339,9 +339,9 @@ def test_neutralize_leaves_ordinary_brackets_alone() -> None:
 
 
 class _FakeRequest:
-    def __init__(self, payload: Dict[str, Any], signature: Optional[str]) -> None:
+    def __init__(self, payload: Dict[str, Any], headers: Optional[Dict[str, str]] = None) -> None:
         self._body = _json.dumps(payload).encode("utf-8")
-        self.headers = {"X-Chatlytics-Signature": signature} if signature else {}
+        self.headers = headers or {}
         self.remote = "127.0.0.1"
 
     async def read(self) -> bytes:
@@ -366,11 +366,7 @@ async def _post(adapter: ChatlyticsAdapter, payload: Dict[str, Any], *, sign: bo
         events.append(ev)
 
     adapter.handle_message = _rec  # type: ignore[assignment]
-    sig = None
-    if sign:
-        sig = hmac.new(
-            WEBHOOK_SECRET.encode(), _json.dumps(payload).encode("utf-8"), hashlib.sha256
-        ).hexdigest()
+    sig = signed_headers(WEBHOOK_SECRET, _json.dumps(payload).encode("utf-8")) if sign else None
     resp = await make_webhook_handler(adapter)(_FakeRequest(payload, sig))
     assert resp.status == 200
     return events

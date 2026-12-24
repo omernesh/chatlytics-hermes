@@ -1,18 +1,19 @@
-"""chatlytics-hermes #7: a webhook signed the way chatlytics signs it is accepted.
+"""chatlytics-hermes #7: a webhook signed the way chatlytics signs it is accepted, and an old one
+sent again is not (#6).
 
 And without a secret, the chat type and the media address are checked like the ids (#60).
 """
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 
-from chatlytics_hermes.inbound import bad_unsigned_field, make_webhook_handler, verify_hmac
+from chatlytics_hermes.inbound import bad_unsigned_field, make_webhook_handler, signature_problem, verify_hmac
+from tests._fixtures import signed_headers
 from tests.test_owner_tagging import WEBHOOK_SECRET, _FakeRequest, _wh_adapter
 from tests.test_trigger_context import ENVELOPES
 
@@ -24,36 +25,50 @@ HERMES_BODY = {  # what the server's "hermes" transform sends
 }
 BOT_BODY = {**ENVELOPES["third_party_dm"], "message_id": "WAMID-2", "ts": 1713484800000, "event": "message"}
 
-# Computed with node's crypto, as the server's signWebhookPayload does.
+# Computed with node's crypto, as the server's signWebhookPayload and signWebhookPayloadV2 do.
 SERVER_BODY, SERVER_SECRET = b'{"chatId":"120363100000000000@g.us","text":"hi"}', "test-secret"
 SERVER_SIGNATURE = "sha256=7efbfae729f6cd31d66ce486d9bc93a73860751e30c0511c57c1b42aac1d6f80"
 
 
-def _hex(body: bytes, secret: str = WEBHOOK_SECRET) -> str:
-    return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+SERVER_STAMP = "1790000000"
+SERVER_SIGNATURE_V2 = "sha256=0a0981b1c2d4c7f045f9611f59b05884dad3747c38339fba1e3481781c2f7a46"
+
+V2 = "X-Chatlytics-Signature-V2"
+STAMP = "X-Chatlytics-Timestamp"
 
 
-async def _posted(body: Dict[str, Any], signature: Optional[str], *, secret: bool = True) -> Tuple[int, List[Any]]:
+def _signed(body: Dict[str, Any], at: Any = None) -> Dict[str, str]:
+    return signed_headers(WEBHOOK_SECRET, json.dumps(body).encode(), at)
+
+
+async def _posted(
+    body: Dict[str, Any], headers: Optional[Dict[str, str]], *, secret: bool = True
+) -> Tuple[int, List[Any]]:
     adapter, events = _wh_adapter(secret=secret), []  # type: ignore[var-annotated]
 
     async def record(event: Any) -> None:
         events.append(event)
 
     adapter.handle_message = record  # type: ignore[assignment]
-    answer = await make_webhook_handler(adapter)(_FakeRequest(body, signature))
+    answer = await make_webhook_handler(adapter)(_FakeRequest(body, headers))
     return answer.status, events
 
 
-def test_the_servers_own_signature_is_accepted() -> None:
+def test_the_servers_own_signature_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
     assert verify_hmac(SERVER_SECRET, SERVER_BODY, SERVER_SIGNATURE)
-    assert not verify_hmac(SERVER_SECRET, SERVER_BODY + b" ", SERVER_SIGNATURE)
-    assert not verify_hmac("another-secret", SERVER_BODY, SERVER_SIGNATURE)
+    headers = {STAMP: SERVER_STAMP, V2: SERVER_SIGNATURE_V2}
+    monkeypatch.setattr(time, "time", lambda: float(SERVER_STAMP) + 2)
+    assert signature_problem(SERVER_SECRET, SERVER_BODY, headers) is None
+    assert signature_problem(SERVER_SECRET, SERVER_BODY + b" ", headers)
+    assert signature_problem("another-secret", SERVER_BODY, headers)
 
 
 @pytest.mark.parametrize("prefix", ["sha256=", "SHA256=", " sha256=", ""])
 @pytest.mark.parametrize("body", [HERMES_BODY, BOT_BODY], ids=["subscription", "the bot's own"])
 async def test_a_signed_delivery_is_a_turn(body: Dict[str, Any], prefix: str) -> None:
-    status, events = await _posted(body, prefix + _hex(json.dumps(body).encode()))
+    headers = _signed(body)
+    headers[V2] = headers[V2].replace("sha256=", prefix)
+    status, events = await _posted(body, headers)
     assert status == 200 and len(events) == 1
 
 
@@ -62,9 +77,36 @@ async def test_a_signed_delivery_is_a_turn(body: Dict[str, Any], prefix: str) ->
     [None, "", "sha256=", "sha256=" + "0" * 64, "sha1=@", "sha256=sha256=@", "sha512=@", "sha256=é"],
 )
 async def test_any_other_signature_is_refused(signature: Optional[str]) -> None:
-    if signature:
-        signature = signature.replace("@", _hex(json.dumps(HERMES_BODY).encode()))
-    assert await _posted(HERMES_BODY, signature) == (401, [])
+    headers = _signed(HERMES_BODY)
+    good = headers.pop(V2).removeprefix("sha256=")
+    if signature is not None:
+        headers[V2] = signature.replace("@", good)
+    assert await _posted(HERMES_BODY, headers) == (401, [])
+
+
+@pytest.mark.parametrize("age", [-290, 0, 290])
+async def test_a_recent_post_is_a_turn(age: int) -> None:
+    status, events = await _posted(HERMES_BODY, _signed(HERMES_BODY, int(time.time()) - age))
+    assert status == 200 and len(events) == 1
+
+
+@pytest.mark.parametrize("age", [-310, 310, 86_400])
+async def test_an_old_post_sent_again_is_refused(age: int, caplog: pytest.LogCaptureFixture) -> None:
+    assert await _posted(HERMES_BODY, _signed(HERMES_BODY, int(time.time()) - age)) == (401, [])
+    assert "clock" in caplog.text
+
+
+async def test_a_new_timestamp_on_an_old_post_is_refused() -> None:
+    headers = {**_signed(HERMES_BODY, int(time.time()) - 86_400), STAMP: str(int(time.time()))}
+    assert await _posted(HERMES_BODY, headers) == (401, [])
+
+
+@pytest.mark.parametrize("stamp", [None, "", "now", "-1", "1e9", "٣", "9" * 40])
+async def test_a_bad_timestamp_is_refused(stamp: Optional[str]) -> None:
+    headers = _signed(HERMES_BODY, stamp)
+    if stamp is None:
+        del headers[STAMP]
+    assert await _posted(HERMES_BODY, headers) == (401, [])
 
 
 @pytest.mark.parametrize("value", [None, "", "dm", "group", "channel", "thread", "newsletter", "broadcast"])
@@ -103,5 +145,5 @@ async def test_any_other_media_address_is_refused_when_unsigned(value: Any, capl
 
 async def test_a_signed_body_is_not_checked() -> None:
     body = {**HERMES_BODY, "chatId": SENDER, "isGroup": False, "chatType": "private", "mediaUrl": "/tmp/a.jpg"}
-    status, events = await _posted(body, "sha256=" + _hex(json.dumps(body).encode()))
+    status, events = await _posted(body, _signed(body))
     assert status == 200 and events[0].media_urls == ["/tmp/a.jpg"]
