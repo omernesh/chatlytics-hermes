@@ -415,6 +415,19 @@ def _chat_forms(chat_id: str, phone: Optional[str]) -> FrozenSet[str]:
     return frozenset(forms)
 
 
+def scope_of_envelope(env: Mapping[str, Any], *, owner_memory: bool = False) -> Optional[SummonScope]:
+    """A summon's scope as its envelope describes it, not opened; None for malformed ids."""
+    chat_id, session = _safe_id(env.get("entity_jid")), _safe_id(env.get("session_id"))
+    if chat_id is None or session is None:
+        return None
+    is_group = env.get("chat_type") == "group" or chat_id.casefold().endswith("@g.us")
+    phone = None if is_group else _safe_phone(env.get("chat_phone"))
+    return SummonScope(
+        key=f"summon-{secrets.token_hex(8)}", session=session, chat_id=chat_id, is_group=is_group,
+        phone=phone, chat_forms=_chat_forms(chat_id, phone), owner_memory=owner_memory is True,
+    )
+
+
 def open_for_event(env: Mapping[str, Any], event: Any, *, owner_memory: bool = False) -> Optional[SummonScope]:
     """Open the scope of a summoned turn and start its own session; None if it can't be done.
 
@@ -422,16 +435,10 @@ def open_for_event(env: Mapping[str, Any], event: Any, *, owner_memory: bool = F
     can't enforce this. Only the envelope is read. ``owner_memory`` is
     :func:`summon_shares_owner_memory`'s answer for this envelope (chatlytics#952).
     """
-    chat_id, session = _safe_id(env.get("entity_jid")), _safe_id(env.get("session_id"))
     source = getattr(event, "source", None)
-    if chat_id is None or session is None or not hasattr(source, "thread_id"):
+    scope = scope_of_envelope(env, owner_memory=owner_memory)
+    if scope is None or not hasattr(source, "thread_id"):
         return None
-    is_group = env.get("chat_type") == "group" or chat_id.casefold().endswith("@g.us")
-    phone = None if is_group else _safe_phone(env.get("chat_phone"))
-    scope = SummonScope(
-        key=f"summon-{secrets.token_hex(8)}", session=session, chat_id=chat_id, is_group=is_group,
-        phone=phone, chat_forms=_chat_forms(chat_id, phone), owner_memory=owner_memory is True,
-    )
     source.thread_id = scope.key
     with _lock:
         _scopes[scope.key] = scope
@@ -439,7 +446,8 @@ def open_for_event(env: Mapping[str, Any], event: Any, *, owner_memory: bool = F
             _scopes.popitem(last=False)
     logger.info(
         "chatlytics#956: summon scope opened scope=%s session=%s chat=%s chat_type=%s has_phone=%s owner_memory=%s",
-        scope.key, session, chat_id, "group" if is_group else "dm", phone is not None, scope.owner_memory,
+        scope.key, scope.session, scope.chat_id, "group" if scope.is_group else "dm", scope.phone is not None,
+        scope.owner_memory,
     )
     return scope
 

@@ -21,6 +21,12 @@ dispatched, never from model arguments.
 A session must be exactly the summon's: `all`, a missing session, a list and any other session are
 refused. Case and surrounding spaces in a value are ignored, and so are the JID forms of one phone.
 
+### A refused summon
+
+When a summon must not run (the host can't strip memory or limit reads, or the scope can't be opened), nothing is said
+in the chat. The log has an ERROR, and the owner gets a note with the reason in their own chat with the bot. The note
+needs a sender on the envelope that is surely the owner, so a DM whose sender is only known by a LID gets none.
+
 ### Two keys
 
 A summon reads through its own MCP server, which holds a Lextrove key limited to the owner's session. Every other turn keeps the main server and its unlimited key. Full Lextrove is only for the owner's own DM with the bot: the other turns are held to one chat by [the chat read scope](#the-chat-read-scope).
