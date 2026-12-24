@@ -255,6 +255,7 @@ def test_every_lextrove_tool_has_a_rule() -> None:
 NEVER_ALLOWED = sorted(LEXTROVE_TOOLS - {
     "list_messages", "search_messages", "list_media", "list_links", "list_polls", "list_locations", "list_reactions",
     "list_group_events", "list_contacts", "get_group", "get_message", "get_media_url", "get_poll", "list_poll_votes",
+    "get_volume_analytics", "get_content_analytics",
 })
 
 
@@ -278,6 +279,51 @@ def test_the_chat_filter_tools_follow_the_same_rule(name: str) -> None:
     assert _pre(tool, {"session": OWNER_SESSION}) is not None
     assert _pre(tool, {**GROUP_LIST, "chat_id": "120363000000000999@g.us"}) is not None
     assert _pre(tool, {"chat_id": GROUP}) is not None  # some of these default to every session
+
+
+CHAT_COUNTS = [
+    *(("get_volume_analytics", e) for e in (
+        "counts", "counts-daily", "counts-weekly", "counts-monthly", "hourly", "dow", "heatmap", "dm-group-ratio")),
+    *(("get_content_analytics", e) for e in ("distribution", "over-time", "trends", "media-volume")),
+]
+
+
+@pytest.mark.parametrize("name, endpoint", CHAT_COUNTS)
+@pytest.mark.parametrize("env", ["from_me_dm", "from_me_group"])
+def test_counts_are_for_this_chat_and_session_only(name: str, endpoint: str, env: str) -> None:
+    _open(env)
+    tool = f"mcp__lextrove_limited__{name}"
+    args = {"endpoint": endpoint, "chat_id": ENVELOPES[env]["entity_jid"], "session": OWNER_SESSION}
+    assert _pre(tool, args) is None
+    assert _pre(tool, {**args, "period": "30d", "tz": "Europe/Berlin"}) is None
+    for bad, reason in (
+        ({"chat_id": "120363000000000999@g.us"}, "chat_not_summon"),
+        ({"chat_id": None}, "chat_missing"),
+        ({"chat_id": ""}, "chat_not_summon"),
+        ({"session": "all"}, "session_not_summon"),
+        ({"session": f"{OWNER_SESSION},other"}, "session_not_summon"),
+        ({"sender_id": PEER}, "arg_not_allowed"),
+        ({"chat_ids": GROUP}, "arg_not_allowed"),
+        ({"q": "x"}, "arg_not_allowed"),
+    ):
+        assert _reason(_pre(tool, {**args, **bad})) == reason
+    assert _reason(_pre(tool, {k: v for k, v in args.items() if k != "chat_id"})) == "chat_missing"
+    assert _reason(_pre(tool, {k: v for k, v in args.items() if k != "session"})) == "session_missing"
+
+
+@pytest.mark.parametrize("endpoint", [None, "", "dashboard", "chat-report", "rankings", "COUNTS", "counts/../summary", "a-new-one"])
+@pytest.mark.parametrize("name", ["get_volume_analytics", "get_content_analytics"])
+def test_an_analytics_endpoint_nobody_measured_is_refused(name: str, endpoint: Any) -> None:
+    _open("from_me_group")
+    args = {"endpoint": endpoint, "chat_id": GROUP, "session": OWNER_SESSION}
+    assert _reason(_pre(f"mcp__lextrove_limited__{name}", args)) == "analytics_not_scoped"
+
+
+@pytest.mark.parametrize("endpoint", [["counts"], {"a": 1}])
+def test_an_analytics_endpoint_that_is_not_text_is_refused(endpoint: Any) -> None:
+    _open("from_me_group")
+    args = {"endpoint": endpoint, "chat_id": GROUP, "session": OWNER_SESSION}
+    assert _pre("mcp__lextrove_limited__get_volume_analytics", args) is not None
 
 
 def test_a_reaction_by_message_id_alone_is_refused() -> None:

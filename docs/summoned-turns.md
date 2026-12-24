@@ -98,8 +98,19 @@ only when the owner's message asks for them. It is an instruction, not a block: 
 | `resolve_entity` | Refused: returns `recent_messages` for whoever matches, on any account. |
 | `list_sessions` | Refused: the session is in the context line, and this lists every other account. |
 | `list_groups`, `list_newsletters`, `get_newsletter`, `get_contact`, `get_avatar`, `get_presence`, `get_entity_profile`, `list_entity_digests`, `list_calls`, `list_unavailable_polls` | Refused: no argument limits them to this chat and account. |
-| `get_analytics`, `get_complex_analytics`, `get_composite_analytics`, `get_content_analytics`, `get_domain_analytics`, `get_sender_analytics`, `get_volume_analytics` | Refused: not every endpoint honours a chat filter, and none has been measured. |
+| `get_volume_analytics` | `endpoint` = `counts`, `counts-daily`, `counts-weekly`, `counts-monthly`, `hourly`, `dow`, `heatmap` or `dm-group-ratio`; `chat_id` = a form of this chat; `session`; `period` and `tz` if wanted. |
+| `get_content_analytics` | The same, with `endpoint` = `distribution`, `over-time`, `trends` or `media-volume`. |
+| `get_analytics` | Refused: its totals cover the whole account and take no chat. |
+| `get_composite_analytics` | Refused: `dashboard` covers the whole account. `chat-report` lists people and hasn't been measured. |
+| `get_sender_analytics` | Refused: it lists people, with their ids and names. Not measured. |
+| `get_complex_analytics`, `get_domain_analytics` | Refused: some endpoints take other chats or a person instead of this chat, or no chat at all. The rest haven't been measured. |
 | Any other tool of a server with `lextrove` in its name | Refused. A server without that word isn't known to be Lextrove: see [How the main server is recognised](#two-keys). |
+
+**How the two analytics tools were measured (#35).** Lextrove's own queries ran on a test database, for a DM under both
+of its ids and for a group, with a time window and without. Then other chats got new messages, and so did the same
+person in another group and the same chats on another session. All 72 answers stayed the same. Without the chat, or
+without the session, the same messages changed every answer. The results are counts and name no chat, so here the
+arguments are the only check.
 
 An argument not listed for a tool is refused too: a filter this table doesn't know could widen the
 read. To allow more, measure what the tool returns for that call first.
