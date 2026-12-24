@@ -109,14 +109,24 @@ Mechanics (all on `/api/v1/send`):
   `_keep_typing` heartbeat. Bubble failures are DEBUG-only and never affect
   the turn. Bubble ids live in a bounded per-chat LRU (cap 100, 10-minute
   staleness TTL — a stale bubble is never edited into a fresh reply).
-- A transport-level failure of the edit-tagged send retries ONCE as a plain
-  send (never lose the reply over the decoration); since v4.5.1 a non-200 on
-  the edit-tagged send also retries plain, and a 200 with a non-JSON body is
-  treated as a failure, not a silent success.
+- An edit-tagged send that is refused, or never reached the server, retries ONCE as a plain
+  send (never lose the reply over the decoration). One whose answer got lost may have worked, so it is
+  only repeated under the same id (see below). A 200 with a non-JSON body is a failure, not a silent success.
 - **Media sends do not participate** — a pending bubble before a media reply
   is left behind as an acceptable residual.
 - `edit_message_id` and `progress` are reserved `/api/v1/send` body keys —
   caller metadata cannot inject them.
+
+## Each message is sent once
+
+- Every `POST /api/v1/send` carries an `Idempotency-Key` header. If the answer gets lost, the plugin asks again, up to
+  twice, with the same id and body. The server then returns the first result and doesn't send a copy. This needs a
+  chatlytics server that knows the header; an older one ignores it, and a repeat can arrive twice.
+- If it stays unclear whether the message arrived, the send fails with "it may have been delivered, so do not send it
+  again", and neither the plugin nor hermes-agent's direct retry repeats it. hermes-agent's delivery ledger can still
+  send a final reply again later, marked "may be a duplicate".
+- If a long reply stops halfway (HTTP 207), the plugin sends only the missing text. The `chatlytics_*` tools don't:
+  they return an error with `remaining_chunks`, so the agent can send the rest.
 
 ## Session threading (P-19, carried forward)
 

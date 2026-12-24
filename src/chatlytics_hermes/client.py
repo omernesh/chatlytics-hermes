@@ -206,9 +206,10 @@ class ChatlyticsClient:
         *,
         json: Optional[Dict[str, Any]] = None,
         timeout: Any = httpx.USE_CLIENT_DEFAULT,
+        headers: Optional[Dict[str, str]] = None,
     ) -> httpx.Response:
         """POST ``{base_url}{path}`` with a JSON body."""
-        return await self._get_client().post(path, json=json, timeout=timeout)
+        return await self._get_client().post(path, json=json, timeout=timeout, headers=headers)
 
     async def request(
         self,

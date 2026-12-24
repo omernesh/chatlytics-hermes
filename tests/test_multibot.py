@@ -70,7 +70,7 @@ class RecordingClient:
         self.gets: List[Dict[str, Any]] = []
         self.closed = False
 
-    async def post(self, path: str, *, json: Any = None, timeout: Any = None) -> httpx.Response:
+    async def post(self, path: str, *, json: Any = None, timeout: Any = None, headers: Any = None) -> httpx.Response:
         await asyncio.sleep(0)  # see _YIELD note: fakes must actually suspend
         self.posts.append({"path": path, "json": json or {}})
         return httpx.Response(

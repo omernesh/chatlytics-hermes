@@ -104,6 +104,7 @@ from .stream import (
     run_stream_once,
 )
 from . import memory_strip, read_scope
+from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_send
 from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
 from .owner import (
     apply_owner_access,
@@ -380,12 +381,8 @@ _MEDIA_KIND_TO_SEND_TYPE: Dict[str, str] = {
 # Non-video media still gets a generous window for large base64 uploads. The
 # client-level default (~30s) was the root cause of send_animation/send_video
 # failing on every URL.
-_MEDIA_VIDEO_TIMEOUT: httpx.Timeout = httpx.Timeout(
-    connect=10.0, read=150.0, write=60.0, pool=10.0
-)
-_MEDIA_DEFAULT_TIMEOUT: httpx.Timeout = httpx.Timeout(
-    connect=10.0, read=60.0, write=60.0, pool=10.0
-)
+_MEDIA_VIDEO_TIMEOUT: httpx.Timeout = VIDEO_TIMEOUT
+_MEDIA_DEFAULT_TIMEOUT: httpx.Timeout = SEND_TIMEOUT
 
 
 def _guess_content_type(filename: Optional[str]) -> str:
@@ -474,7 +471,7 @@ _CONTROL_CHARS: str = "".join(chr(i) for i in range(32)) + "\x7f"
 # edit-in-place) that the adapter assigns itself; caller metadata must not
 # be able to inject them.
 _RESERVED_BODY_KEYS: frozenset = frozenset(
-    {"chatId", "text", "accountId", "replyTo", "session", "edit_message_id", "progress"}
+    {"chatId", "text", "accountId", "replyTo", "session", "edit_message_id", "progress", "request_id"}
 )
 
 
@@ -579,6 +576,7 @@ def _coerce_success_payload(
     Coercion rules (resolves MD-01 from the v2.0 milestone code review):
 
     - HTTP 4xx/5xx -> ``(False, payload.error or "HTTP {status}")``
+    - HTTP 207 + ``partial`` -> ``(False, <what arrived>)``: a long message was cut off (issue #1)
     - HTTP 2xx + ``payload.get("success") is False`` ->
       ``(False, payload.error or "gateway reported success=false")``
     - HTTP 2xx + ``payload.success`` truthy/absent / non-dict payload ->
@@ -595,6 +593,11 @@ def _coerce_success_payload(
             payload.get("error") if isinstance(payload, dict) else None
         ) or f"HTTP {status_code}"
         return False, err
+    if isinstance(payload, dict) and status_code == 207 and payload.get("partial"):
+        return False, (
+            f"only {payload.get('chunks_sent', 'some')} of {payload.get('chunks', 'several')} parts of this message "
+            "were delivered. Do not send the whole message again: send only the text in remaining_chunks, if it is there"
+        )
     if isinstance(payload, dict) and payload.get("success") is False:
         err = payload.get("error") or "gateway reported success=false"
         return False, err
@@ -604,6 +607,8 @@ def _coerce_success_payload(
 # The server's refusal when a session sent too much in its rolling window (issue #41):
 # ``[mimicry] Send blocked: Burst cap reached (5/5 in 60s)``, HTTP 403.
 _BURST_CAP = re.compile(r"Send blocked: Burst cap reached \(\d+/\d+ in (\d+)s\)")
+# How often the rest of a cut-off reply is tried.
+_PARTIAL_ROUNDS = 3
 # The host sleeps at most this long itself; a longer wait makes it give the send up.
 _BURST_CAP_MAX_WAIT_S = 60.0
 
@@ -616,6 +621,16 @@ def _burst_cap_wait(status_code: int, error: Optional[str]) -> Optional[float]:
     """
     match = _BURST_CAP.search(error or "") if status_code == 403 else None
     return min(float(match.group(1)), _BURST_CAP_MAX_WAIT_S) if match else None
+
+
+def _transport_failure(exc: httpx.RequestError) -> "SendResult":
+    """The result of a send that got no answer. Only one that never left may be sent again (issue #2)."""
+    if isinstance(exc, DeliveryUnknown):
+        logger.warning("%s", exc)
+        return SendResult(success=False, error=str(exc), raw_response={"delivery_uncertain": True}, retryable=False)
+    return SendResult(
+        success=False, error=f"Transport error ({type(exc).__name__}): {str(exc) or 'no detail'}", retryable=True
+    )
 
 
 # chatlytics#451: default media + follow-up text coalescing window.
@@ -1866,7 +1881,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             if turn.conn.own_session:
                 body["session"] = turn.conn.own_session
         try:
-            response = await self._client_for_turn(chat_id, key).post("/api/v1/send", json=body)
+            response = await post_send(self._client_for_turn(chat_id, key), body)
             sent = response.json() if response.status_code == 200 else None
             success, _ = _coerce_success_payload(response.status_code, sent) if sent is not None else (False, None)
         except Exception as exc:  # noqa: BLE001 -- the refusal is still the answer
@@ -4374,48 +4389,25 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         _client = self._client_for_turn(chat_id, summon_key)
 
         try:
-            response = await _client.post("/api/v1/send", json=body)
+            response = await post_send(_client, body)
         except httpx.RequestError as exc:
-            if edit_message_id:
-                # Never lose the reply over the edit decoration: retry ONCE
-                # as a plain send without edit_message_id. The bubble stays
-                # behind as an acceptable residual.
-                #
-                # At-least-once tradeoff (review-d3 X16/M1): the failed
-                # first attempt may have actually reached the server (e.g.
-                # the response was lost in transit after delivery), so this
-                # retry can DOUBLE-DELIVER the reply. Accepted deliberately:
-                # a duplicated reply is recoverable UX noise; a silently
-                # lost reply is a dead bot.
-                logger.debug(
-                    "edit-tagged send transport error for chat %s (%s); "
-                    "retrying once as plain send",
-                    chat_id,
-                    exc,
-                )
-                body.pop("edit_message_id", None)
-                edit_message_id = None  # retried plain — no edit outcome to log
-                try:
-                    response = await _client.post("/api/v1/send", json=body)
-                except httpx.RequestError as exc2:
-                    return SendResult(
-                        success=False,
-                        error=f"Transport error: {exc2}",
-                        retryable=True,
-                    )
-            else:
-                return SendResult(
-                    success=False,
-                    error=f"Transport error: {exc}",
-                    retryable=True,
-                )
+            if not edit_message_id or isinstance(exc, DeliveryUnknown):
+                return _transport_failure(exc)
+            # Never lose the reply over the edit decoration: one more try as a plain send, which is a new
+            # request to the server. The bubble stays behind as an acceptable residual.
+            logger.debug("edit-tagged send failed for chat %s (%s); retrying once as plain send", chat_id, exc)
+            body.pop("edit_message_id", None)
+            edit_message_id = None  # retried plain — no edit outcome to log
+            try:
+                response = await post_send(_client, body)
+            except httpx.RequestError as exc2:
+                return _transport_failure(exc2)
 
         # v4.5.1 (review-d3 X16/M1): edit-tagged send that came back NON-200
         # also retries once as a plain send — previously only the transport-
         # error path retried, so a server that 500s on the edit decoration
-        # lost the reply entirely. Same at-least-once double-deliver
-        # tradeoff as the transport-error retry above.
-        if edit_message_id and response.status_code != 200:
+        # lost the reply entirely. Not after a 207: part of the reply is there.
+        if edit_message_id and response.status_code not in (200, 207):
             logger.warning(
                 "edit-tagged send returned HTTP %d for chat %s; retrying "
                 "once as plain send",
@@ -4425,13 +4417,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             body.pop("edit_message_id", None)
             edit_message_id = None
             try:
-                response = await _client.post("/api/v1/send", json=body)
+                response = await post_send(_client, body)
             except httpx.RequestError as exc2:
-                return SendResult(
-                    success=False,
-                    error=f"Transport error: {exc2}",
-                    retryable=True,
-                )
+                return _transport_failure(exc2)
 
         # v4.5.1 (review-d3 X16/M6): a 200 with a NON-JSON body is a broken
         # contract, not a success — /api/v1/send always answers JSON, so a
@@ -4461,6 +4449,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # layer agree on the contract (and the messageId/message_id
         # fallback ORDER no longer drifts between send() and the P7 bubble
         # path).
+        if response.status_code == 207 and isinstance(payload, dict) and payload.get("partial"):
+            return await self._finish_partial_send(_client, body, payload)
+
         success, error_msg = _coerce_success_payload(response.status_code, payload)
         if response.status_code == 409 and read_scope.note_route_refused(summon_key, chat_id, payload):
             return await self._summon_reply_not_posted(summon_key, chat_id, content, metadata, payload)
@@ -4501,6 +4492,65 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             # it again can't duplicate it. Hosts before retry_after keep the old behaviour.
             result.retry_after = wait
         return result
+
+    async def _finish_partial_send(
+        self, client: ChatlyticsClient, body: Dict[str, Any], payload: Dict[str, Any]
+    ) -> SendResult:  # type: ignore[name-defined]
+        """Send the rest of a long reply that was cut off, never the part that arrived (issue #1)."""
+        text = str(body.get("text") or "")
+        first = self._extract_message_id(payload)
+        ids = [str(i) for i in payload.get("message_ids") or [] if i] or ([first] if first else [])
+        rest_body = {k: v for k, v in body.items() if k not in ("replyTo", "edit_message_id")}
+        uncertain = False
+        for left in reversed(range(_PARTIAL_ROUNDS)):
+            chunks = payload.get("remaining_chunks")
+            rest = "".join(str(c) for c in chunks) if isinstance(chunks, list) else ""
+            if not rest:
+                uncertain = True  # A repeated answer leaves the text out, so there is nothing to finish from.
+                break
+            logger.warning(
+                "only %s of %s parts of a reply were delivered; sending the rest",
+                payload.get("chunks_sent"), payload.get("chunks"),
+            )
+            try:
+                response = await post_send(client, {**rest_body, "text": rest})
+                answer = response.json()
+            except DeliveryUnknown as exc:
+                return _transport_failure(exc)
+            except Exception as exc:  # noqa: BLE001 -- the rest did not go out: report the part that did
+                logger.warning("the rest of a reply was not sent: %s", type(exc).__name__)
+                break
+            sent, error = _coerce_success_payload(response.status_code, answer)
+            more = answer.get("message_ids") if isinstance(answer, dict) else None
+            last = self._extract_message_id(answer)
+            ids += [str(i) for i in more or [] if i] or ([last] if last else [])
+            if sent:
+                result = SendResult(success=True, message_id=first or last, raw_response=answer)
+                if len(ids) > 1 and "continuation_message_ids" in getattr(SendResult, "__dataclass_fields__", {}):
+                    # The host edits the newest part, so that one is the message id.
+                    result.message_id, result.continuation_message_ids = ids[-1], tuple(ids[:-1])
+                return result
+            if response.status_code == 207 and isinstance(answer, dict) and answer.get("partial"):
+                payload = answer
+                continue
+            wait = _burst_cap_wait(response.status_code, error)
+            if wait is None or not left:
+                logger.warning("the rest of a reply was refused: %s", error)
+                break
+            await asyncio.sleep(wait)
+        error = _coerce_success_payload(207, payload)[1]
+        if not hasattr(BasePlatformAdapter, "_is_partial_delivery"):
+            error = f"{error} (timed out)"  # What keeps an older host from sending the whole reply again.
+        raw: Dict[str, Any] = {**payload, "partial_overflow": True}
+        if uncertain:
+            raw["delivery_uncertain"] = True
+        elif text.endswith(rest) and text != rest:
+            raw["delivered_prefix"] = text[: -len(rest)]
+        if ids:
+            raw["last_message_id"] = ids[-1]
+        return SendResult(
+            success=False, message_id=ids[-1] if ids else None, error=error, raw_response=raw, retryable=False
+        )
 
     async def send_typing(
         self,
@@ -5065,15 +5115,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         try:
             # v4.6.0 (MULTIBOT): same bearer-is-routing rule as send() — media
             # must egress on the account bound to this chat.
-            response = await self._client_for_turn(chat_id, summon_key).post(
-                "/api/v1/send", json=body, timeout=media_timeout
-            )
+            response = await post_send(self._client_for_turn(chat_id, summon_key), body, timeout=media_timeout)
         except httpx.RequestError as exc:
-            return SendResult(
-                success=False,
-                error=f"send transport error: {exc}",
-                retryable=True,
-            )
+            return _transport_failure(exc)
 
         if summon_key and response.status_code == 409:
             # A file can't move to the owner's DM here. The refusal goes to the host and the log.
@@ -5629,15 +5673,11 @@ async def _standalone_send(*args: Any, **kwargs: Any) -> Dict[str, Any]:
     try:
         async with httpx.AsyncClient(
             base_url=base_url.rstrip("/"),
-            timeout=30.0,
             headers=headers,
         ) as client:
-            response = await client.post(
-                "/api/v1/send",
-                json=body,
-            )
+            response = await post_send(client, body)
     except httpx.RequestError as exc:
-        return {"success": False, "error": f"Transport error: {exc}"}
+        return {"success": False, "error": _transport_failure(exc).error}
 
     try:
         payload = response.json()

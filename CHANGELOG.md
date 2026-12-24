@@ -7,6 +7,11 @@
   a WhatsApp id now gets a 400, and its `channel_prompt` is ignored. `channel_prompts` from `config.yaml` still apply.
 - **An edited message that is sent again is one turn (#57).** Edits skipped the duplicate check, because
   they carry the id of the message they edit. The server's routing time now tells a copy from a new edit.
+- **A message whose answer got lost is no longer sent twice (#2).** Every send now carries an id, and a repeat uses
+  the same one, so the server returns the first result instead of sending a copy. If it never becomes clear whether
+  the message arrived, the plugin says so and doesn't send it again. Sends wait up to 90 s for an answer, as the server can.
+- **A long reply that stops halfway is finished (#1).** The server says which text is missing (HTTP 207); this was
+  read as success. The plugin now sends only the rest, and the agent's tools report what is missing.
 - **A summon is no longer lost when the connection drops while it opens (#61).** The plugin had already
   noted the message as delivered, so when the server sent it again it was dropped as a duplicate. A message
   that hermes-agent has already received is still not run twice.

@@ -54,6 +54,7 @@ import httpx
 from . import read_scope
 from .adapter import NO_TOKEN_PROMPT, _coerce_success_payload, _url_file_field
 from .client import ChatlyticsClient
+from .send_once import post_send
 
 logger = logging.getLogger("chatlytics_hermes.tools")
 
@@ -142,7 +143,7 @@ def _err_from_response(response: httpx.Response) -> Dict[str, Any]:
 
 
 def _err_from_exception(exc: Exception) -> Dict[str, Any]:
-    return {"success": False, "error": f"{type(exc).__name__}: {exc}"}
+    return {"success": False, "error": f"{type(exc).__name__}: {str(exc) or 'no detail'}"}
 
 
 # Bug 3 (search ReadTimeout): server-side cold-cache search can exceed the
@@ -239,7 +240,10 @@ async def _post(
         read_scope.log_send_refused(exc, _chat_of_body(body), read_scope.current_turn_key())
         return {"success": False, "error": exc.error}
     try:
-        response = await client.post(path, json=body, timeout=timeout)
+        if path == "/api/v1/send":
+            response = await post_send(client, body)
+        else:
+            response = await client.post(path, json=body, timeout=timeout)
     except httpx.RequestError as exc:
         return _err_from_exception(exc)
     if response.status_code == 409:

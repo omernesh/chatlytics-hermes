@@ -34,7 +34,7 @@ class _Server:
         self.refused_at: List[float] = []
         self.refusal = refusal
 
-    async def post(self, path: str, json: Dict[str, Any], timeout: Any = None) -> _Resp:  # noqa: A002
+    async def post(self, path: str, json: Dict[str, Any], timeout: Any = None, headers: Any = None) -> _Resp:  # noqa: A002
         recent = [t for t, _ in self.sent if self.now - t < 60.0]
         if self.refusal or len(recent) >= 5:
             self.refused_at.append(self.now)
