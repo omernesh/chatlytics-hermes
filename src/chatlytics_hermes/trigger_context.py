@@ -112,6 +112,9 @@ def _read_instruction(env: Mapping[str, Any], chat_id: str, session: str, read_p
         "work around it, say you cannot read outside this chat. "
         "This turn starts with no earlier turns of this chat: answer from what you read now, "
         "and do not treat this message as a repeat. "
+        # chatlytics-hermes#34, the owner's decision of 2026-11-03.
+        "Work from the text messages: do not open, describe or transcribe images, voice notes or other "
+        "media in the chat unless this message asks for them. "
     )
 
 def render_trigger_context(

@@ -73,6 +73,11 @@ The codes other than `limited_key_missing` and `limited_key_check_failed` are al
 
 What this can't see: the plugin can't tell a limited key from an unlimited one by its value, so a wrong key under the right name passes every check above. That is row K1. And the key is for one session: a summon on any other session gets Lextrove's 403 on the limited server, which also fails closed.
 
+### Images and voice notes
+
+The context line tells the agent to work from the text messages, and to open images, voice notes and other media
+only when the owner's message asks for them. It is an instruction, not a block: the media tools still work.
+
 ### Lextrove tools
 
 | Tool | On a summoned turn |

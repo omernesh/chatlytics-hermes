@@ -53,6 +53,8 @@
   owner's memory, a full memory no longer tells whether a text is already stored (hermes-agent 0.23 and later).
   A change too deeply nested to check is refused inside `tool_call` too. A broken `config.yaml` gives a WARNING
   when the platform connects.
+- **A summoned turn leaves images and voice notes alone unless the message asks for them (#34).** Opening each one
+  cost a call. The turn's context line now says to work from the text messages.
 
 ### Changed
 
