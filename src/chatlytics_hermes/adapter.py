@@ -76,6 +76,7 @@ import httpx
 from aiohttp import web
 
 from ._version import __version__
+from .host_names import APPROVAL, CLARIFY, host_attr
 from .client import ChatlyticsClient, USER_AGENT
 from .diagnostics import (
     check_hermes_agent_version,
@@ -3745,12 +3746,12 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 choice = "once" if resolution == "approved" else "deny"
                 try:
                     # Lazy import: tolerate harness drift (an older/newer
-                    # hermes-agent without tools.approval must not break
+                    # hermes-agent without this function must not break
                     # control routing for the other actions).
-                    from tools.approval import resolve_gateway_approval
+                    resolve_gateway_approval = host_attr(APPROVAL, "resolve_gateway_approval")
                 except ImportError:
                     logger.warning(
-                        "question_resolved %s: tools.approval unavailable in "
+                        "question_resolved %s: resolve_gateway_approval unavailable in "
                         "this hermes-agent — cannot resolve the pending "
                         "approval (it will time out to deny)",
                         request_id,
@@ -3788,10 +3789,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             if kind == "clarify":
                 clarify_id = entry.get("clarify_id") or ""
                 try:
-                    from tools.clarify_gateway import resolve_gateway_clarify
+                    resolve_gateway_clarify = host_attr(CLARIFY, "resolve_gateway_clarify")
                 except ImportError:
                     logger.warning(
-                        "question_resolved %s: tools.clarify_gateway "
+                        "question_resolved %s: resolve_gateway_clarify "
                         "unavailable in this hermes-agent — cannot resolve "
                         "the pending clarify (it will time out on its own)",
                         request_id,

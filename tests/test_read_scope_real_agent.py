@@ -25,6 +25,7 @@ from chatlytics_hermes.trigger_context import render_trigger_context
 from tests.test_owner_tagging import _dispatch, _lp_adapter
 from tests.test_trigger_context import ENVELOPES, OWNER, OWNER_SESSION, PEER
 from tests._fixtures import HOST_TURN_ACTOR
+from tests._host_modules import host_module
 
 PHONE = ENVELOPES["from_me_dm"]["chat_phone"]
 GROUP = ENVELOPES["from_me_group"]["entity_jid"]
@@ -461,7 +462,7 @@ def test_the_real_plugin_context_registers_what_the_probe_looks_for(monkeypatch:
 
 
 def test_the_mcp_tool_name_shape_is_the_real_one() -> None:
-    schema = pytest.importorskip("tools.mcp_tool_schema")
+    schema = host_module("tools.mcp.schema", "tools.mcp_tool_schema")
     assert schema.mcp_prefixed_tool_name("lextrove", "list_messages") == UNLIMITED_LM
     assert schema.mcp_prefixed_tool_name("lextrove_limited", "list_messages") == LM
     assert read_scope._lextrove_tool(schema.mcp_prefixed_tool_name("lextrove", "read_resource")) == "unknown"
@@ -469,7 +470,7 @@ def test_the_mcp_tool_name_shape_is_the_real_one() -> None:
 
 def test_the_wrapper_shapes_are_the_hosts() -> None:
     # read_scope._wrapped_calls follows this function: any shape it accepts, the plugin must read.
-    validation = pytest.importorskip("tools.tool_search_validation")
+    validation = host_module("tools.deferral", "tools.tool_search_validation")
     for shape in (
         {"calls": [{"name": "t", "arguments": {"a": 1}}]},
         {"calls": json.dumps([{"name": "t", "arguments": {"a": 1}}])},

@@ -71,6 +71,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple
 
+from .host_names import MCP_TOOL_NAME, host_attr
 from .owner import is_owner, is_owner_dm, owner_ids_for_chat_type
 from .trigger_context import (
     CHAT_LIMIT_MARKER, CHAT_SCOPE_TOKEN, NO_IDS_RULE, SUMMON_TOKEN, TURN_CONTEXT_MARKER, _safe_id, _safe_phone,
@@ -973,9 +974,9 @@ def _hub_write_tool(tool_name: Any) -> bool:
         if not _CUT_MCP_NAME.fullmatch(name):
             return False
         try:
-            from tools.mcp_tool_schema import mcp_prefixed_tool_name
             from tools.registry import registry
 
+            mcp_prefixed_tool_name = host_attr(MCP_TOOL_NAME, "mcp_prefixed_tool_name")
             server = (registry.get_toolset_for_tool(name) or "").removeprefix("mcp-")
             if server and not any(mcp_prefixed_tool_name(server, tool) == name for tool in _HUB_WRITES):
                 return False
