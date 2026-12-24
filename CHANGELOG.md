@@ -620,7 +620,7 @@ Reactions are proven: `chatlytics_react` returned success on the bot's own sessi
   the host the plugin loads into, not something the plugin installs; declaring
   it let a plain `pip install` / `uv pip install` resolve the host DOWN (the
   v4.1.1 pin did it to production, and on 2026-10-09 it broke `hermes update`
-  on hpg6). The `>=0.14` floor is unchanged and still enforced at load time by
+  on a production host). The `>=0.14` floor is unchanged and still enforced at load time by
   `register()` and the doctor, so a too-old host still gets a clear error.
 - Remaining runtime dependencies (httpx, aiohttp, PyYAML, jsonschema) are now
   lower-bound only; the old `<1` / `<4` / `<5` caps could force downgrades of
@@ -729,7 +729,7 @@ Reactions are proven: `chatlytics_react` returned success on the bot's own sessi
   "<JSON>"}], details: {}}}`), not the flat `{matches, best, ...}` shape
   `chatlytics_resolve_entity` was written against -- the actual candidate
   list is JSON-encoded inside `result.content[0].text`. Confirmed live on
-  hpg6 (Sammie's real token, query "Nesher"): the tool always rendered "NO
+  a production host (Robin's real token, query "Example"): the tool always rendered "NO
   MATCH" even though the server had real candidates. Added
   `_unwrap_resolve_target_result` to parse the envelope (tolerating a
   future server that returns the flat shape directly, and degrading to a
@@ -769,9 +769,9 @@ Reactions are proven: `chatlytics_react` returned success on the bot's own sessi
 - **One `chatlytics` platform instance can now serve MULTIPLE bots
   (`extra_bot_tokens`).** A single Hermes agent — one process, one memory,
   one identity — consumes N chatlytics bots at once and answers on whichever
-  connection the message arrived on. The motivating case: Sammie answering
-  `!sammie` both on his own WhatsApp account and, via a proxy bot, from
-  inside Omer's account, with shared context by construction.
+  connection the message arrived on. The motivating case: Robin answering
+  `!robin` both on its own WhatsApp account and, via a proxy bot, from
+  inside the owner's account, with shared context by construction.
 
   ```yaml
   platforms:
@@ -1201,7 +1201,7 @@ longpoll reconnect resilience.
   connect(); legacy servers / operator-api_key deployments load unchanged).
 - **base_url symptom → fix mapping** (`diagnostics.map_connect_error`), used
   by connect(), the longpoll loop, and doctor: timeout → dead Tailscale-style
-  IP (use LAN `http://192.168.1.133:8050` on-prem or
+  IP (use LAN `http://chatlytics.lan:8050` on-prem or
   `https://node.chatlytics.ai`); connection refused → wrong host/port;
   401 → bad/rotated token (rotate via chatlytics admin); 502 → Cloudflare
   tunnel longpoll limit (switch to LAN base_url).
@@ -1362,7 +1362,7 @@ per-bot and the plugin drains them via long-poll).
 
 ### Changed
 
-- **Carried-forward Hermes-compat fixes** from hpg6's running tree so the
+- **Carried-forward Hermes-compat fixes** from the production host's running tree so the
   plugin loads under the installed Hermes and tool dispatch works:
   - Entry point is the **bare module** `chatlytics = "chatlytics_hermes"`
     (NOT `chatlytics_hermes:register`) — the colon form made Hermes'
@@ -1371,7 +1371,7 @@ per-bot and the plugin drains them via long-poll).
     positional `args` dict that `tools.registry.dispatch` passes as
     `handler(args, **kwargs)` (fixes `TypeError: takes 0 positional
     arguments but 1 was given`).
-- **Carried-forward P-19 session threading** (also from hpg6): `/api/v1/send`
+- **Carried-forward P-19 session threading** (also from the production host): `/api/v1/send`
   now includes the WAHA `session` (resolved per-chat from inbound, falling
   back to `CHATLYTICS_SESSION` / `extra.session`); without it chatlytics
   returns `400 "chatId and session are required"`. Added
@@ -1756,7 +1756,7 @@ no migration burden (no users to migrate).
 - All v1.x duck-typed surface (custom `connect`/`disconnect` signatures,
   `start_webhook_server`, `on_message` decorator).
 - `flask` runtime dependency.
-- Phase-169 "vendor into hpg6 Hermes monorepo" guidance from the README
+- Phase-169 "vendor into the production Hermes monorepo" guidance from the README
   -- v2.0 IS the in-Hermes-plugin pattern.
 
 ### Added

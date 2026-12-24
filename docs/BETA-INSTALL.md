@@ -25,4 +25,4 @@
 > hermes chatlytics doctor
 > ```
 
-Beta feedback: **omernesher@gmail.com**.
+Beta feedback: [open an issue](https://github.com/omernesh/chatlytics-hermes/issues).

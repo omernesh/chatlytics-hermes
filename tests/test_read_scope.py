@@ -844,7 +844,7 @@ async def test_a_host_that_cannot_enforce_gets_no_summoned_turn(monkeypatch: pyt
 
 
 async def test_a_signed_webhook_summon_gets_a_scope_and_an_unsigned_one_does_not() -> None:
-    payload = {**_wh_payload("!sammie hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
+    payload = {**_wh_payload("!robin hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
 
     signed = (await _webhook(_wh_adapter(secret=True, allow_admin_from=[OWNER]), payload, sign=True))[0]
     scope = read_scope._scopes[signed.source.thread_id]
@@ -857,7 +857,7 @@ async def test_a_signed_webhook_summon_gets_a_scope_and_an_unsigned_one_does_not
 
 
 async def test_a_webhook_summon_the_scope_cannot_open_for_is_not_dispatched(monkeypatch: pytest.MonkeyPatch) -> None:
-    payload = {**_wh_payload("!sammie hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
+    payload = {**_wh_payload("!robin hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
     monkeypatch.setattr(read_scope, "open_for_event", lambda *_a, **_k: None)
     assert await _webhook(_wh_adapter(secret=True, allow_admin_from=[OWNER]), payload, sign=True) == []
 

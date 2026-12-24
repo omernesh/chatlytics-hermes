@@ -160,7 +160,7 @@ def test_pyproject_declares_hermes_entry_point() -> None:
 
     entry_points = data["project"]["entry-points"]["hermes_agent.plugins"]
     # v4.1: bare-module entry point (Hermes-compat fix #1 carried forward
-    # from hpg6) — NOT the "chatlytics_hermes:register" colon form, which
+    # from the production host) — NOT the "chatlytics_hermes:register" colon form, which
     # made Hermes' PluginManager fail to load the plugin.
     assert entry_points["chatlytics"] == "chatlytics_hermes"
 

@@ -32,10 +32,10 @@ PRIMARY_TOKEN = "sk_bot_" + "A" * 43
 EXTRA_TOKEN = "sk_bot_" + "B" * 43
 THIRD_TOKEN = "sk_bot_" + "C" * 43
 
-PRIMARY_CHAT = "120363421825201386@g.us"   # served by the primary bot
-EXTRA_CHAT = "120363412367458428@g.us"     # served by the extra (proxy) bot
-SESSION_PRIMARY = "3cf11776_logan"
-SESSION_EXTRA = "3cf11776_omer"
+PRIMARY_CHAT = "120363000000000201@g.us"   # served by the primary bot
+EXTRA_CHAT = "120363000000000202@g.us"     # served by the extra (proxy) bot
+SESSION_PRIMARY = "1a2b3c4d_mybot"
+SESSION_EXTRA = "1a2b3c4d_owner"
 
 
 def _make_adapter(**extra_over: Any) -> ChatlyticsAdapter:
@@ -105,10 +105,10 @@ def _wire_two_bots(adapter: ChatlyticsAdapter):
 
     pconn = _BotConn(PRIMARY_TOKEN, index=0)
     pconn.client = primary  # type: ignore[assignment]
-    pconn.label = "Sammie"
+    pconn.label = "Robin"
     econn = _BotConn(EXTRA_TOKEN, index=1)
     econn.client = extra  # type: ignore[assignment]
-    econn.label = "Sammie (via Omer)"
+    econn.label = "Robin (via Alex)"
     adapter._conns = [pconn, econn]
     return primary, extra, econn
 
@@ -198,8 +198,8 @@ async def test_reply_uses_the_bearer_the_message_arrived_on() -> None:
             "session_id": SESSION_EXTRA,
             "chat_type": "group",
             "entity_jid": EXTRA_CHAT,
-            "sender_jid": "972544329000@c.us",
-            "text": "!sammie ping multiplex-test",
+            "sender_jid": "12025550100@c.us",
+            "text": "!robin ping multiplex-test",
             "dispatch": {"reason": "trigger-single", "god_mode": False},
             "ts": 1700000000,
         },
@@ -229,15 +229,15 @@ async def test_reply_to_primary_chat_still_uses_the_primary_bearer() -> None:
             "session_id": SESSION_PRIMARY,
             "chat_type": "group",
             "entity_jid": PRIMARY_CHAT,
-            "sender_jid": "972544329000@c.us",
-            "text": "!sammie ping regression",
+            "sender_jid": "12025550100@c.us",
+            "text": "!robin ping regression",
             "dispatch": {"reason": "trigger-single", "god_mode": False},
             "ts": 1700000000,
         },
         pconn,
     )
 
-    await adapter.send(PRIMARY_CHAT, "pong from Sammie's own connection")
+    await adapter.send(PRIMARY_CHAT, "pong from Robin's own connection")
 
     assert [p["path"] for p in primary.posts] == ["/api/v1/send"]
     assert extra.posts == []
@@ -258,7 +258,7 @@ async def test_two_chats_route_to_their_own_bots_concurrently() -> None:
                 "session_id": session,
                 "chat_type": "group",
                 "entity_jid": chat,
-                "sender_jid": "972544329000@c.us",
+                "sender_jid": "12025550100@c.us",
                 "text": "hi",
                 "dispatch": {"reason": "trigger-single", "god_mode": False},
                 "ts": 1700000000,
@@ -278,7 +278,7 @@ async def test_unbound_chat_falls_back_to_primary() -> None:
     adapter = _make_adapter(extra_bot_tokens=[EXTRA_TOKEN])
     primary, extra, _ = _wire_two_bots(adapter)
 
-    await adapter.send("972500000000@c.us", "cron notification")
+    await adapter.send("12025550160@c.us", "cron notification")
 
     assert len(primary.posts) == 1
     assert extra.posts == []
@@ -313,7 +313,7 @@ async def test_control_envelope_also_binds_the_chat() -> None:
             "session_id": SESSION_EXTRA,
             "chat_type": "group",
             "entity_jid": EXTRA_CHAT,
-            "sender_jid": "972544329000@c.us",
+            "sender_jid": "12025550100@c.us",
             "text": "/future",
             "ts": 1700000000,
         },

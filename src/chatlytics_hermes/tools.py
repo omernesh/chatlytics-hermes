@@ -360,7 +360,7 @@ _DRAFT = "https://json-schema.org/draft/2020-12/schema"
 # ``_CHAT_ID_PATTERN`` (which only rejected empty + control chars) with
 # a strict JID-only validator. Matches the sibling JS bundle's canonical
 # ``looksLikeJid`` regex at
-# ``C:/Users/omern/.claude/plugins/marketplaces/chatlytics-claude-code/servers/chatlytics-mcp.js:58-61``:
+# ``chatlytics-claude-code/servers/chatlytics-mcp.js:58-61``:
 #
 #     function looksLikeJid(s) {
 #       if (typeof s !== "string" || s.length === 0) return false;
@@ -709,7 +709,7 @@ SEARCH_SCHEMA: Dict[str, Any] = {
 }
 
 
-# HERMES issue #35 (v4.7.0): Sammie (a Hermes bot) could not find a contact
+# HERMES issue #35 (v4.7.0): Robin (a Hermes bot) could not find a contact
 # by name because chatlytics_directory is described as "Browse..." and the
 # real fuzzy resolver (server-side `resolveTarget` action) was not exposed
 # as a tool -- he used a partner's MCP instead, and his first guess was the
@@ -1337,7 +1337,7 @@ def _fmt_resolve_candidate(m: Dict[str, Any]) -> str:
 def _unwrap_resolve_target_result(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Unwrap the server's dispatch envelope for the ``resolveTarget`` action.
 
-    Bug (found live on hpg6, 2026-09-07): the real server's
+    Bug (found on the live server, 2026-09-07): the real server's
     ``POST /api/v1/actions`` response for ``resolveTarget`` is NOT the flat
     ``{matches, best, ambiguous, reason, ...}`` shape this module was
     written against. It is a dispatch envelope::

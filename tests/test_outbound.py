@@ -45,7 +45,7 @@ def adapter() -> ChatlyticsAdapter:
                 # session. Provide one so the outbound tests exercise the
                 # success path; the session is asserted out-of-band where
                 # relevant.
-                "session": "3cf11776_logan",
+                "session": "1a2b3c4d_mybot",
             }
         )
     )

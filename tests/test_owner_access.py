@@ -334,7 +334,7 @@ def _hermes_transform(from_jid: str, participant: str = "", body: str = "hi") ->
         "chatId": from_jid,
         "text": body,
         "senderId": (participant or from_jid) if is_group else from_jid,
-        "senderName": "Omer",
+        "senderName": "Alex",
         "messageId": "false_" + from_jid + "_3EB0ABCDEF",
         "isGroup": is_group,
         "timestamp": 1700000000,
@@ -457,8 +457,8 @@ def test_refusal_memory_is_bounded(monkeypatch) -> None:
 
 
 def test_refusal_log_masks_phone_numbers(caplog) -> None:
-    assert owner_mod.mask_id("972544329000@c.us") == "***9000@c.us"
-    assert owner_mod.mask_id("271862907039996@lid") == "***9996@lid"
-    assert owner_mod.mask_id("972544329000:26@s.whatsapp.net") == "***9000@s.whatsapp.net"
+    assert owner_mod.mask_id("12025550100@c.us") == "***0100@c.us"
+    assert owner_mod.mask_id("111122223333444@lid") == "***3444@lid"
+    assert owner_mod.mask_id("12025550100:26@s.whatsapp.net") == "***0100@s.whatsapp.net"
     assert owner_mod.mask_id("123") == "***"
     assert owner_mod.mask_id(None) == "None"
