@@ -283,3 +283,27 @@ async def test_with_warnings_off_nothing_is_said(
     monkeypatch.setattr(adapter, "emit_warning", muted, raising=False)
     await _attach(adapter, _big(tmp_path, "a.pdf"))
     assert server.sent == []
+
+
+@pytest.mark.parametrize("name, kind, line", [
+    ("my_report.pdf", "Datei", "`my_report.pdf`: 2.0 MB > 764 KB"), ("note.ogg", "Audio", "Audio: 2.0 MB > 764 KB"),
+    ("chart.png", "Bild", "`chart.png`: 2.0 MB > 764 KB")])
+async def test_in_another_language_the_host_says_it(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, kind: str, line: str
+) -> None:
+    monkeypatch.setenv("HERMES_LANGUAGE", "de")
+    [result] = await _attach(adapter, _big(tmp_path, name))
+    [notice] = server.sent
+    if adapter_module._host_text("media_kind.file"):
+        assert notice["text"] == f"\u26a0\ufe0f Der {kind}-Anhang konnte nicht zugestellt werden.\n{line}"
+    else:  # 0.14 has no words of its own for this
+        assert notice["text"] == "\u26a0\ufe0f " + line.replace("Audio", "\U0001f4ce")
+    if hasattr(BasePlatformAdapter, "_deliver_media_attachments") and name != "chart.png":
+        assert result.raw_response["failure_notice_sent"] is True
+
+
+async def test_in_another_language_a_linked_picture_gets_only_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HERMES_LANGUAGE", "de")
+    answer = {"error": "media_too_large", "limit_bytes": 32 * 1024 * 1024}
+    line = adapter_module._too_big_line(adapter_module._shown_file("image", "https://example.com/a.png?key=k"), answer)
+    assert line in ("Bild: > 32.0 MB", "\U0001f4ce: > 32.0 MB")

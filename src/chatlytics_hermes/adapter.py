@@ -472,23 +472,61 @@ def _shown_size(size: int) -> str:
     return f"{size / 1024 / 1024:.1f} MB" if size >= 1024 * 1024 else f"{-(-size // 1024)} KB"
 
 
-def _too_big_line(kind: str, resource: Any, answer: Any) -> Optional[str]:
+class _Shown(NamedTuple):
+    """How the chat hears about a file: hermes-agent's word for its kind, and its name in the chat."""
+
+    host_kind: str
+    name: str
+
+
+def _shown_file(kind: str, resource: Any) -> _Shown:
+    english, host_kind = {
+        "voice": ("a voice message", "audio"), "image": ("a picture", "image"), "document": ("a file", "file"),
+    }.get(kind, ("a video", "video"))
+    # A link's own name can be long or hold a key, so only a local file is named.
+    if kind != "voice" and not isinstance(resource, (bytes, bytearray)) and not _is_link(resource):
+        return _Shown(host_kind, "`" + re.sub(r"[`\s]+", " ", os.path.basename(str(resource))) + "`")
+    if _host_speaks_english():
+        return _Shown(host_kind, english)
+    return _Shown(host_kind, _host_text("media_kind." + host_kind) or "\U0001f4ce")
+
+
+def _too_big_line(file: _Shown, answer: Any) -> Optional[str]:
     """What to tell the chat about a file over a size limit, ``None`` if ``answer`` is another failure.
 
     ``answer`` is the server's refusal, or ``FileTooLarge.answer``, which has the same shape.
     """
     if not isinstance(answer, dict) or answer.get("error") != "media_too_large":
         return None
-    name = {"voice": "a voice message", "image": "a picture", "document": "a file"}.get(kind, "a video")
-    size, limit = answer.get("file_bytes"), answer.get("limit_bytes")
-    # A link's own name can be long or hold a key, so only a local file is named.
-    if kind != "voice" and not isinstance(resource, (bytes, bytearray)) and not _is_link(resource):
-        name = "`" + re.sub(r"[`\s]+", " ", os.path.basename(str(resource))) + "`"
-    if not isinstance(limit, int):
-        return f"I couldn't send {name}: it's too big."
-    if not isinstance(size, int):
-        return f"I couldn't send {name}: it's bigger than {_shown_size(limit)}, the most I can send."
-    return f"I couldn't send {name}: it's {_shown_size(size)}, and the most I can send is {_shown_size(limit)}."
+    size, limit = (_shown_size(n) if isinstance(n, int) else "" for n in (answer.get("file_bytes"), answer.get("limit_bytes")))
+    if not _host_speaks_english():
+        # Only what needs no words: hermes-agent's own sentence goes before it.
+        return f"{file.name}: " + (f"{size} > {limit}".strip() if limit else "> ?")
+    if not limit:
+        return f"I couldn't send {file.name}: it's too big."
+    if not size:
+        return f"I couldn't send {file.name}: it's bigger than {limit}, the most I can send."
+    return f"I couldn't send {file.name}: it's {size}, and the most I can send is {limit}."
+
+
+def _host_speaks_english() -> bool:
+    try:
+        from agent.i18n import get_language
+
+        return str(get_language()).lower().startswith("en")
+    except Exception:  # noqa: BLE001 -- a host without a language setting
+        return True
+
+
+def _host_text(key: str, **values: str) -> str:
+    """hermes-agent's own words in its language, empty if it has none for ``key`` (0.14 doesn't)."""
+    try:
+        from agent.i18n import t
+
+        text = str(t("gateway.notify." + key, **values))
+    except Exception:  # noqa: BLE001 -- the notice goes out without them
+        return ""
+    return "" if text.startswith("gateway.notify.") else text
 
 
 def _is_link(resource: Any) -> bool:
@@ -496,7 +534,7 @@ def _is_link(resource: Any) -> bool:
 
 
 # While a batch of pictures is sent: the lines about those too big, for one notice instead of one each.
-_too_big_lines: "contextvars.ContextVar[Optional[List[str]]]" = contextvars.ContextVar("chatlytics_too_big", default=None)
+_too_big_lines: "contextvars.ContextVar[Optional[List[Tuple[str, str]]]]" = contextvars.ContextVar("chatlytics_too_big", default=None)
 
 
 class FileTooLarge(ValueError):
@@ -5616,23 +5654,29 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         result = await self._send_media_payload(
             chat_id, kind, resource if from_tool else from_host, wait_for_cap=not from_tool, **options
         )
-        # A tool tells the agent. For a file in a reply, hermes-agent only says that it couldn't be delivered.
-        line = None if from_tool or result.success else _too_big_line(kind, from_host, result.raw_response)
+        if from_tool or result.success:
+            return result  # A tool tells the agent.
+        # For a file in a reply, hermes-agent only says that it couldn't be delivered.
+        file = _shown_file(kind, from_host)
+        line = _too_big_line(file, result.raw_response)
         if line is None:
             return result
         batch = _too_big_lines.get()
         if batch is not None:
-            batch.append(line)
-        elif await self._tell_too_big(chat_id, [line], options.get("metadata")):
+            batch.append((file.host_kind, line))
+        elif await self._tell_too_big(chat_id, [(file.host_kind, line)], options.get("metadata")):
             result.raw_response = {**result.raw_response, "failure_notice_sent": True}
         return result
 
-    async def _tell_too_big(self, chat_id: str, lines: List[str], metadata: Optional[Dict[str, Any]]) -> bool:
+    async def _tell_too_big(self, chat_id: str, lines: List[Tuple[str, str]], metadata: Optional[Dict[str, Any]]) -> bool:
         """Say in the chat which files were too big. False if it didn't go out, so hermes-agent sends its own notice."""
         # emit_warning keeps to the operator's setting for warnings, and gives None when they are off. 0.14 has none.
         say = getattr(self, "emit_warning", None) or self.send
+        text = "\n".join(line for _, line in lines)
+        host = "" if _host_speaks_english() else _host_text(
+            "media_delivery_failed", kind=_host_text("media_kind." + lines[0][0]))
         try:
-            told = await say(chat_id, "\u26a0\ufe0f " + "\n".join(lines), metadata=metadata)
+            told = await say(chat_id, f"{host}\n{text}" if host else "\u26a0\ufe0f " + text, metadata=metadata)
         except Exception as exc:  # noqa: BLE001 -- the other files still have to go out
             logger.warning("could not say that a file is too big: %s", type(exc).__name__)
             return False
@@ -5643,7 +5687,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
     ) -> Any:
         """hermes-agent's own loop, with one notice for all pictures that are too big. It says nothing itself when
         only some are lost."""
-        lines: List[str] = []
+        lines: List[Tuple[str, str]] = []
         token = _too_big_lines.set(lines)
         try:
             result = await super().send_multiple_images(chat_id, images, metadata, *args, **kwargs)
