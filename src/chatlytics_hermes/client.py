@@ -54,6 +54,7 @@ class ChatlyticsClient:
         self.base_url: str = base_url.rstrip("/")
         self._api_key: str = api_key
         self.timeout: float = float(timeout)
+        self.pictures_paused_until: float = 0.0  # time.monotonic(); see pictures.py
         self._headers: Dict[str, str] = {
             "Authorization": f"Bearer {api_key}",
             "User-Agent": user_agent,

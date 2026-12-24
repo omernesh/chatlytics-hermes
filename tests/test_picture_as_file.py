@@ -146,6 +146,56 @@ async def test_a_slow_server_does_not_hold_the_message_for_long(monkeypatch: pyt
     assert "took too long" in event.text
 
 
+async def test_after_a_slow_picture_the_next_ones_do_not_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def never(_request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(60)
+        return _ok()
+
+    monkeypatch.setattr(pictures, "BUDGET_S", 0.05)
+    a = _adapter(media_coalesce_ms=0)
+    slow, other = Server(never, _ok()), Server(_ok())
+    a._client = slow.client()
+    events = _record(a)
+    await a._dispatch_envelope(_picture())
+    await a._dispatch_envelope(_picture(message_id="second"))
+    assert "took too long" in events[0].text and "too slow right now" in events[1].text
+    assert len(slow.requests) == 1
+
+    a._client.pictures_paused_until = 0.0  # the pause is over
+    await a._dispatch_envelope(_picture(message_id="third"))
+    assert len(events[2].media_urls) == 1
+
+    # Another bot's pictures were never paused.
+    conn = _BotConn("sk_bot_second", index=1)
+    conn.client = other.client("sk_bot_second")
+    a._conns.append(conn)
+    a._client.pictures_paused_until = float("inf")
+    await a._dispatch_envelope(_picture(message_id="fourth"), conn)
+    assert len(events[3].media_urls) == 1
+
+
+@pytest.mark.parametrize("mid", ["https://evil.example.com/x", "//evil.example.com/x", "../../../health", "a?b=c#d", "x@evil.example.com:1"])
+async def test_no_message_id_can_send_the_token_elsewhere(mid: str) -> None:
+    server = Server(_ok())
+    await _run(server, _picture(message_id=mid))
+    [request] = server.requests
+    assert (request.url.scheme, request.url.netloc) == (httpx.URL(BASE_URL).scheme, httpx.URL(BASE_URL).netloc)
+    path = request.url.raw_path.decode()
+    assert path.startswith("/api/v1/bot/media/") and path.count("/") == 5 and "?" not in path
+
+
+def test_the_host_removes_old_pictures(tmp_path: Path) -> None:
+    import os
+    import time
+
+    from gateway.platforms.base import cache_image_from_bytes, cleanup_image_cache
+
+    path = cache_image_from_bytes(JPEG, ".jpg")
+    os.utime(path, (time.time() - 30 * 86400,) * 2)
+    cleanup_image_cache()
+    assert not Path(path).exists()
+
+
 async def test_an_address_typed_by_the_sender_is_never_fetched() -> None:
     typed = "url=https://evil.example.com/api/v1/bot/media/other"
     server = Server(_ok())

@@ -17,9 +17,13 @@ from urllib.parse import quote
 
 logger = logging.getLogger("chatlytics_hermes.pictures")
 
-# The stream reads one envelope at a time, so this is also the longest one picture can hold up the next message.
-BUDGET_S = 10.0
-_RETRY_AFTER_S = 1.0
+# The stream reads one envelope at a time, so a picture holds up the bot's next messages. DO NOT raise this: a
+# message without its picture is better than a bot that is late for everyone.
+BUDGET_S = 3.0
+_RETRY_AFTER_S = 0.5
+# After one picture took too long, this bot's next ones aren't tried for a while, or a slow server would cost
+# BUDGET_S for each picture of an album.
+PAUSE_S = 30.0
 MAX_BYTES = 25 * 1024 * 1024
 _EXT = {"image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
 # The server's codes (chatlytics.ai src/bot-media-routes.ts), in words the agent can pass on.
@@ -101,9 +105,12 @@ async def attach_picture(event: Any, env: Mapping[str, Any], client: Any) -> Any
     began = time.monotonic()
     path = mime = None
     try:
+        if began < getattr(client, "pictures_paused_until", 0.0):
+            raise _NoPicture("the server is too slow right now")
         path, mime = await asyncio.wait_for(_to_file(client, mid), BUDGET_S)
         why = ""
     except asyncio.TimeoutError:
+        client.pictures_paused_until = time.monotonic() + PAUSE_S
         why = "it took too long to load"
     except _NoPicture as exc:
         why = str(exc)
