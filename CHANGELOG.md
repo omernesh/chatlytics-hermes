@@ -5,6 +5,11 @@
 - **The agent can open a picture, video or document that someone sends.** The message only named an address
   that needs the bot's token. hermes-agent's `vision_analyze` opened it without one and got a 401. The plugin now
   downloads the file and passes it on. If that fails, the agent is told why. Pull mode only, and not for a summon or a voice note.
+- **A tool call no longer breaks the gateway's own requests.** Tools run on another event loop, and each tool call
+  closed the connections the gateway was using. A request waiting for an answer then failed, and a slow send could end
+  with "not known whether it arrived". The gateway now keeps its connections, and a tool call opens and closes its own.
+- **A "working…" bubble whose answer got lost is still removed.** It carried no id, so the plugin couldn't find out
+  that it had arrived, and it stayed in the chat. The plugin now asks the server what became of it.
 - **A captured webhook can't be sent again later (#6).** With `CHATLYTICS_WEBHOOK_SECRET` set, the plugin checks
   `X-Chatlytics-Signature-V2`, which includes the time, and refuses a post signed more than 5 minutes ago.
   A post with only the older `X-Chatlytics-Signature` gets a 401.

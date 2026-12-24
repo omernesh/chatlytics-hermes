@@ -36,7 +36,7 @@ class Server:
 
     def client(self, token: str = BOT_TOKEN) -> ChatlyticsClient:
         c = ChatlyticsClient(BASE_URL, token)
-        c._client = httpx.AsyncClient(
+        c._build_client = lambda: httpx.AsyncClient(  # type: ignore[method-assign]
             base_url=c.base_url, headers=dict(c._headers), transport=httpx.MockTransport(self._answer)
         )
         return c
