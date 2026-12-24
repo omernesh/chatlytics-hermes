@@ -197,18 +197,30 @@ _JID = re.compile(
 )
 
 
-def bad_unsigned_id(body: Dict[str, Any]) -> Optional[str]:
-    """The id field of an unsigned webhook that is not a WhatsApp id, or None (chatlytics-hermes#60).
+# "newsletter" and "broadcast" are the server's words, the others the host's.
+_CHAT_TYPES = frozenset({"dm", "group", "channel", "thread", "newsletter", "broadcast"})
+_HTTP_URL = re.compile(r"https?://[^\s/\x00-\x1f\x7f][^\s\x00-\x1f\x7f]*\Z", re.IGNORECASE)
 
-    The host writes the raw chat and sender ids into the system prompt, so any other text here
-    would let whoever can reach the port write into it.
+
+def bad_unsigned_field(body: Dict[str, Any]) -> Optional[str]:
+    """What is wrong with a field of an unsigned webhook, or None (chatlytics-hermes#60, #7).
+
+    The host writes the raw chat and sender ids into the system prompt and the chat type into the
+    session key, and it opens a media address that is a path as a file of this machine. Whoever can
+    reach the port could use any of them. The answer names the field, never the value.
     """
     for field in ("chatId", "senderId"):
         value = body.get(field)
         if value in (None, ""):  # normalize_payload answers a missing chatId
             continue
         if not isinstance(value, str) or not _JID.match(value):
-            return field
+            return f"'{field}' is not a WhatsApp id"
+    value = body.get("chatType")
+    if value not in (None, "") and not (isinstance(value, str) and value in _CHAT_TYPES):
+        return "'chatType' is not a known chat type"
+    value = body.get("mediaUrl")
+    if value not in (None, "") and not (isinstance(value, str) and _HTTP_URL.match(value)):
+        return "'mediaUrl' is not an http(s) address"
     return None
 
 
@@ -309,11 +321,11 @@ def verify_hmac(
     Returns False on any malformed input (missing signature, wrong
     length, non-hex characters).
 
-    TODO(#6): body-only HMAC is replayable — chatlytics signs v1 only
-    (no timestamp / v2 header exists today). Once it sends a timestamped v2
-    signature, verify it within ±5 min and apply the owner pin only on a
-    fresh v2. TODO(#7): chatlytics sends ``sha256=<hex>``; this compare
-    expects bare hex.
+    chatlytics sends ``sha256=<hex>`` (#7); bare hex is accepted too, as before.
+
+    TODO(#6): this signature covers the body only, so a captured delivery can be replayed.
+    chatlytics also sends ``X-Chatlytics-Signature-V2``, over ``<timestamp>.<body>``: verify that
+    within ±5 min and apply the owner pin only then.
     """
     if not provided_signature:
         return False
@@ -321,7 +333,7 @@ def verify_hmac(
         secret.encode("utf-8"), body, hashlib.sha256
     ).hexdigest()
     try:
-        return hmac.compare_digest(expected, provided_signature.strip().lower())
+        return hmac.compare_digest(expected, provided_signature.strip().lower().removeprefix("sha256="))
     except (TypeError, ValueError):
         return False
 
@@ -518,11 +530,11 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
                     "(CHATLYTICS_INBOUND_MODE=longpoll)."
                 )
                 return web.json_response({"error": "a summon needs a signed webhook"}, status=400)
-            bad = bad_unsigned_id(payload)
+            bad = bad_unsigned_field(payload)
             if bad:
                 # The value itself is not logged: it is whatever the poster typed.
-                logger.warning("Rejecting unsigned webhook: '%s' is not a WhatsApp id", bad)
-                return web.json_response({"error": f"'{bad}' is not a WhatsApp id"}, status=400)
+                logger.warning("Rejecting unsigned webhook: %s", bad)
+                return web.json_response({"error": bad}, status=400)
 
         try:
             event = normalize_payload(

@@ -2,6 +2,11 @@
 
 ### Fixed
 
+- **`CHATLYTICS_WEBHOOK_SECRET` works (#7).** The server signs a webhook with `sha256=<hex>`. The plugin compared
+  that with the bare hex, so with a secret set every message got a 401. Both forms are accepted now.
+- **An unsigned webhook's chat type and media address are checked too.** Without a secret, a `chatType` that isn't a
+  known one, or a `mediaUrl` that isn't an http(s) address, now gets a 400. hermes-agent opens a media address that
+  is a path as a local file.
 - **A bot whose own `webhook_url` points at the plugin gets its messages (#59).** The server sends that address
   the bot stream's envelope, which has no `chatId`, so every message got a 400. Webhook rules and the bot's own
   sent messages have a similar body and are still refused, so they can't start a turn. So is a summon on an
