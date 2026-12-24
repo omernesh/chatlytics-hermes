@@ -5,8 +5,6 @@ The host writes the raw chat and sender ids there, and ``channel_prompt`` is sys
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -17,7 +15,7 @@ from aiohttp.test_utils import unused_port
 
 from chatlytics_hermes.adapter import ChatlyticsAdapter
 from chatlytics_hermes.inbound import bad_unsigned_field
-from tests._fixtures import FakePlatformConfig
+from tests._fixtures import FakePlatformConfig, signed_headers
 
 BASE_URL = "https://gateway.test.chatlytics.ai"
 CHAT = "120363100000000000@g.us"
@@ -67,7 +65,7 @@ async def _posted(body: Dict[str, Any], *, secret: Optional[str] = None, **extra
     raw = json.dumps(body).encode()
     headers = {"Content-Type": "application/json"}
     if secret:
-        headers["X-Chatlytics-Signature"] = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+        headers.update(signed_headers(secret, raw))
     with respx.mock(assert_all_called=False) as router:
         router.get(f"{BASE_URL}/health").mock(return_value=httpx.Response(200, json={}))
         router.route().pass_through()
