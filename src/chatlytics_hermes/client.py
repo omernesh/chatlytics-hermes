@@ -13,7 +13,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, Union
 
 import httpx
 
@@ -22,6 +23,10 @@ from ._version import __version__
 logger = logging.getLogger("chatlytics_hermes.client")
 
 DEFAULT_TIMEOUT_SECONDS: float = 30.0
+# For each read of a file on its way to the server, so a large one isn't in memory whole.
+_UPLOAD_CHUNK_BYTES = 256 * 1024
+# The write limit is for one chunk, not for the whole file.
+_UPLOAD_TIMEOUT = httpx.Timeout(connect=10.0, read=90.0, write=60.0, pool=10.0)
 # User-Agent is derived from ``_version.__version__`` (the package's ``__version__``), so it cannot
 # go stale. History: stuck at 2.0.0, then at 5.0.3 through four releases, while it was hand-edited.
 USER_AGENT: str = f"chatlytics-hermes/{__version__}"
@@ -29,6 +34,12 @@ USER_AGENT: str = f"chatlytics-hermes/{__version__}"
 
 class BodyTooLarge(Exception):
     """An answer of :meth:`ChatlyticsClient.get_limited` was longer than allowed."""
+
+
+async def _chunks(path: Path) -> AsyncIterator[bytes]:
+    with await asyncio.to_thread(open, path, "rb") as file:
+        while chunk := await asyncio.to_thread(file.read, _UPLOAD_CHUNK_BYTES):
+            yield chunk
 
 
 class ChatlyticsClient:
@@ -165,6 +176,15 @@ class ChatlyticsClient:
         """POST ``{base_url}{path}`` with a JSON body."""
         async with self._http() as client:
             return await client.post(path, json=json, timeout=timeout, headers=headers)
+
+    async def upload(
+        self, path: str, source: Union[Path, bytes, bytearray], *, size: int, params: Dict[str, str], content_type: str
+    ) -> httpx.Response:
+        """POST a file as the request's body. A ``Path`` is read bit by bit."""
+        content: Any = _chunks(source) if isinstance(source, Path) else bytes(source)
+        headers = {"Content-Type": content_type, "Content-Length": str(size)}
+        async with self._http() as client:
+            return await client.post(path, params=params, content=content, headers=headers, timeout=_UPLOAD_TIMEOUT)
 
     async def request(
         self,

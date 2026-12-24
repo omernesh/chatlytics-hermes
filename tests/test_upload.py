@@ -1,0 +1,205 @@
+"""A local file too large for the send request is uploaded first, if the server takes uploads."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import Any, AsyncIterator, Dict, List, Optional
+
+import httpx
+import pytest
+from aiohttp import web
+
+from chatlytics_hermes import adapter as adapter_module
+from chatlytics_hermes.adapter import INLINE_FILE_MAX_BYTES, ChatlyticsAdapter
+from chatlytics_hermes.client import ChatlyticsClient
+from tests.test_questions import CHAT_ID, _make_adapter
+
+MB = 1024 * 1024
+_CAP = "[mimicry] Send blocked: Burst cap reached (5/5 in 60s)"
+
+
+class Server:
+    """The upload contract over real HTTP."""
+
+    def __init__(self) -> None:
+        self.max_bytes: Optional[Dict[str, Any]] = {"file": 5 * MB, "image": 3 * MB, "video": 9 * MB, "voice": 2 * MB}
+        self.me_status = 200
+        self.uploads: List[Dict[str, Any]] = []
+        self.sent: List[Dict[str, Any]] = []
+        self.upload_answers: List[web.Response] = []
+        self.refusals: List[str] = []
+        self.base_url = ""
+
+    async def me(self, request: web.Request) -> web.Response:
+        limits = {"version": 1, **({"upload": {"expires_in_seconds": 3600, "max_bytes": self.max_bytes}} if self.max_bytes else {})}
+        return web.json_response({"limits": limits}, status=self.me_status)
+
+    async def upload(self, request: web.Request) -> web.Response:
+        seen, pieces = hashlib.sha256(), 0
+        async for piece in request.content.iter_any():
+            seen.update(piece)
+            pieces += len(piece)
+        assert pieces == request.content_length
+        self.uploads.append({**request.query, "mime": request.content_type, "size": pieces, "sha": seen.hexdigest(),
+                             "token": request.headers["Authorization"]})
+        if self.upload_answers:
+            return self.upload_answers.pop(0)
+        return web.json_response({"success": True, "upload_id": f"u{len(self.uploads)}", "size": pieces}, status=201)
+
+    async def send(self, request: web.Request) -> web.Response:
+        self.sent.append({**await request.json(), "token": request.headers["Authorization"]})
+        if self.refusals:
+            return web.json_response({"error": self.refusals.pop(0)}, status=403)
+        return web.json_response({"success": True, "messageId": "m1"})
+
+
+@pytest.fixture
+async def server() -> AsyncIterator[Server]:
+    made = Server()
+    app = web.Application(client_max_size=MB)
+    app.router.add_get("/api/v1/bot/me", made.me)
+    app.router.add_post("/api/v1/bot/media/uploads", made.upload)
+    app.router.add_post("/api/v1/send", made.send)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    made.base_url = f"http://127.0.0.1:{runner.addresses[0][1]}"
+    yield made
+    await runner.cleanup()
+
+
+@pytest.fixture
+async def adapter(server: Server) -> AsyncIterator[ChatlyticsAdapter]:
+    made = _make_adapter()
+    made._client = ChatlyticsClient(server.base_url, "sk_bot_a")
+    yield made
+    await made._client.aclose()
+
+
+def _file(folder: Path, name: str, size: int) -> Path:
+    path = folder / name
+    path.write_bytes(bytes(range(256)) * (size // 256) + b"x" * (size % 256))
+    return path
+
+
+@pytest.mark.parametrize("name, method, kind, mime", [
+    ("Übersicht 1&2.pdf", "send_document", "file", "application/pdf"), ("clip.mp4", "send_video", "video", "video/mp4"),
+    ("chart.png", "send_image", "image", "image/png"), ("note.ogg", "send_voice", "voice", "audio/ogg")])
+async def test_a_larger_file_is_uploaded_and_sent(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, name: str, method: str, kind: str, mime: str
+) -> None:
+    file = _file(tmp_path, name, 1_500_001)
+    result = await getattr(adapter, method)(CHAT_ID, resource=str(file), caption="look")
+    assert result.success, result.error
+    [upload], [sent] = server.uploads, server.sent
+    assert (upload["type"], upload["filename"], upload["mime"]) == (kind, name, mime)
+    assert upload["sha"] == hashlib.sha256(file.read_bytes()).hexdigest()
+    assert sent["type"] == kind and sent["caption"] == "look"
+    assert sent["file"] == {"upload_id": "u1", "mimetype": mime, "filename": name}
+
+
+async def test_a_small_file_still_travels_in_the_request(adapter: ChatlyticsAdapter, server: Server, tmp_path: Path) -> None:
+    file = _file(tmp_path, "a.pdf", INLINE_FILE_MAX_BYTES)
+    assert (await adapter.send_document(CHAT_ID, resource=file)).success
+    assert server.uploads == [] and "data" in server.sent[0]["file"]
+
+
+async def test_bytes_and_a_long_caption(adapter: ChatlyticsAdapter, server: Server, tmp_path: Path) -> None:
+    assert (await adapter.send_video(CHAT_ID, resource=b"x" * MB)).success
+    file = _file(tmp_path, "a.pdf", INLINE_FILE_MAX_BYTES)
+    assert (await adapter.send_document(CHAT_ID, resource=file, caption="ש" * 4000)).success
+    assert [u["size"] for u in server.uploads] == [MB, INLINE_FILE_MAX_BYTES]
+
+
+async def test_a_file_over_the_servers_limit_is_not_uploaded(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path
+) -> None:
+    file = _file(tmp_path, "a.pdf", 6 * MB)
+    result = await adapter.send_document(CHAT_ID, resource=file)
+    assert result.error == ("File too large: it is 6.0 MB, and a local file can be at most 5.0 MB. "
+                            "Nothing was sent. Make it smaller.")
+    assert not (await adapter.send_document(CHAT_ID, str(file))).success  # from a reply
+    assert [b.get("text") for b in server.sent] == ["\u26a0\ufe0f I couldn't send `a.pdf`: it's 6.0 MB, and the most I can send is 5.0 MB."]
+    assert server.uploads == []
+
+
+@pytest.mark.parametrize("max_bytes, status", [(None, 200), ({"video": 9 * MB}, 200), ({"file": "5"}, 200), (None, 404), (None, 401)])
+async def test_without_uploads_everything_stays(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, max_bytes: Any, status: int
+) -> None:
+    server.max_bytes, server.me_status = max_bytes, status
+    result = await adapter.send_document(CHAT_ID, resource=_file(tmp_path, "a.pdf", MB))
+    assert "at most 764 KB" in result.error and server.uploads == server.sent == []
+
+
+async def test_a_server_in_trouble_is_not_read_as_no_uploads(adapter: ChatlyticsAdapter, server: Server, tmp_path: Path) -> None:
+    server.me_status = 503
+    result = await adapter.send_document(CHAT_ID, resource=_file(tmp_path, "a.pdf", MB))
+    assert not result.success and "764" not in result.error and server.uploads == []
+
+
+@pytest.mark.parametrize("answer", [
+    {"status": 413, "data": {"error": "media_too_large", "code": "media_too_large", "limit_bytes": 4 * MB}},
+    {"status": 503, "data": {"error": "no room"}}, {"status": 201, "data": {"success": True}}, {"status": 200, "data": []}])
+async def test_a_refused_upload_sends_nothing(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, answer: Dict[str, Any]
+) -> None:
+    server.upload_answers = [web.json_response(**answer)]
+    result = await adapter.send_document(CHAT_ID, resource=_file(tmp_path, "a.pdf", MB))
+    assert not result.success and result.error and server.sent == [] and len(server.uploads) == 1
+
+
+async def test_a_lost_answer_is_tried_once_more(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, lost = adapter._client.upload, 1
+
+    async def upload(*args: Any, **options: Any) -> httpx.Response:
+        nonlocal lost
+        answer = await real(*args, **options)
+        lost -= 1
+        if lost >= 0:
+            raise httpx.ReadTimeout("no answer")
+        return answer
+
+    monkeypatch.setattr(adapter._client, "upload", upload)
+    file = _file(tmp_path, "a.pdf", MB)
+    assert (await adapter.send_document(CHAT_ID, resource=file)).success
+    assert server.uploads[0]["sha"] == server.uploads[1]["sha"] and server.sent[0]["file"]["upload_id"] == "u2"
+    lost = 2
+    assert not (await adapter.send_document(CHAT_ID, resource=file)).success
+    assert len(server.uploads) == 4 and len(server.sent) == 1
+
+
+async def test_after_the_burst_cap_the_same_upload_is_used(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(adapter_module, "_BURST_CAP_MAX_WAIT_S", 0.01)
+    server.refusals = [_CAP]
+    assert (await adapter.send_document(CHAT_ID, str(_file(tmp_path, "a.pdf", MB)))).success
+    assert len(server.uploads) == 1 and [b["file"]["upload_id"] for b in server.sent] == ["u1", "u1"]
+
+
+async def test_the_chats_own_bot_uploads_and_sends(adapter: ChatlyticsAdapter, server: Server, tmp_path: Path) -> None:
+    first, second = adapter_module._BotConn("sk_bot_a", 0), adapter_module._BotConn("sk_bot_b", 1)
+    first.client, second.client = adapter._client, ChatlyticsClient(server.base_url, "sk_bot_b")
+    adapter._conns = [first, second]
+    adapter._bind_chat_bot(CHAT_ID, second)
+    try:
+        assert (await adapter.send_document(CHAT_ID, resource=_file(tmp_path, "a.pdf", MB))).success
+    finally:
+        await second.client.aclose()
+    assert server.uploads[0]["token"] == server.sent[0]["token"] == "Bearer sk_bot_b"
+
+
+async def test_a_folder_that_is_not_allowed_is_not_uploaded(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = _file(tmp_path, "a.pdf", MB)
+    monkeypatch.setenv("CHATLYTICS_UPLOAD_ALLOWED_ROOTS", str(tmp_path / "other"))
+    limited = _make_adapter()
+    limited._client = adapter._client
+    assert "Permission denied" in (await limited.send_document(CHAT_ID, resource=file)).error
+    assert server.uploads == server.sent == []

@@ -16,6 +16,8 @@ SERVER_BODY_LIMIT = 1024 * 1024
 
 
 def _route(router: Any) -> Any:
+    """A server that takes no uploads. See test_upload.py for one that does."""
+    router.get("/api/v1/bot/me").mock(return_value=httpx.Response(200, json={"limits": {"version": 1}}))
     return router.post("/api/v1/send").mock(return_value=httpx.Response(200, json={"success": True, "messageId": "m1"}))
 
 

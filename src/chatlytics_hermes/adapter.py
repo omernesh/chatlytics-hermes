@@ -427,7 +427,7 @@ def _url_file_field(
 
 
 # A local file goes inside the JSON body of /api/v1/send as base64, and the server takes 1 MiB for the whole body.
-# The server's own number (chatlytics.ai src/media-limits.ts, inline_file_max_bytes). It has no upload route.
+# The server's own number (chatlytics.ai src/media-limits.ts, inline_file_max_bytes). A larger one is uploaded first, if the server takes uploads.
 INLINE_FILE_MAX_BYTES = 1024 * 1024 * 3 // 4 - 4096
 # That leaves about 5 KB for the caption and the rest, so a long caption can still go over. 1 KB is kept spare.
 _BODY_MAX_BYTES = 1024 * 1024 - 1024
@@ -526,12 +526,32 @@ _too_big_lines: "contextvars.ContextVar[Optional[List[Tuple[str, str]]]]" = cont
 class FileTooLarge(ValueError):
     """A local file the server would refuse. The message is for the agent: DO NOT tell it to put the file online."""
 
-    def __init__(self, size: int) -> None:
-        self.answer = {"error": "media_too_large", "file_bytes": size, "limit_bytes": INLINE_FILE_MAX_BYTES}
+    def __init__(self, size: int, limit: int = INLINE_FILE_MAX_BYTES) -> None:
+        self.size = size
+        self.answer = {"error": "media_too_large", "file_bytes": size, "limit_bytes": limit}
+        # With uploads, a link has the same limit.
+        link = " or, only if it is already online, send its link instead" if limit == INLINE_FILE_MAX_BYTES else ""
+        shown = f"{limit // 1024} KB" if limit < 1024 * 1024 else _shown_size(limit)
         super().__init__(
-            f"File too large: it is {_shown_size(size)}, and a local file can be at most {INLINE_FILE_MAX_BYTES // 1024} KB. "
-            "Nothing was sent. Make it smaller or, only if it is already online, send its link instead."
+            f"File too large: it is {_shown_size(size)}, and a local file can be at most {shown}. "
+            f"Nothing was sent. Make it smaller{link}."
         )
+
+
+def _json_answer(response: httpx.Response) -> Dict[str, Any]:
+    try:
+        answer = response.json()
+    except Exception:  # noqa: BLE001 -- a proxy's error page
+        return {}
+    return answer if isinstance(answer, dict) else {}
+
+
+def _upload_limit(me: httpx.Response, send_type: str) -> Optional[int]:
+    """The largest upload for ``send_type``, by ``GET /api/v1/bot/me``. ``None`` if the server takes none."""
+    found: Any = _json_answer(me)
+    for key in ("limits", "upload", "max_bytes", send_type):
+        found = found.get(key) if isinstance(found, dict) else None
+    return found if isinstance(found, int) and not isinstance(found, bool) and found > 0 else None
 
 
 def _read_inline_file(path: str) -> Tuple[bytes, str]:
@@ -5323,9 +5343,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         Media-send fix: ``POST /api/v1/send`` forwards the body verbatim to
         WAHA, which reads the media from a ``file`` field (see src/send.ts
-        ``buildFilePayload``). There is NO server-side upload endpoint, so a
-        local file/bytes resource must be inlined as base64 here rather than
-        uploaded.
+        ``buildFilePayload``). A local file/bytes resource is inlined as base64
+        here. One too large for that raises :class:`FileTooLarge`, and
+        :meth:`_send_media_payload` uploads it.
 
         Returns:
 
@@ -5414,7 +5434,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         ``/api/v1/send`` ``type`` value via :data:`_MEDIA_KIND_TO_SEND_TYPE`;
         the media itself rides the WAHA ``file`` passthrough field built by
         :meth:`_resolve_media_file_field` (remote URL or base64-inlined local
-        bytes — there is no server upload endpoint).
+        bytes), or :meth:`_upload_file` for a larger local file.
         """
         if self._client is None:
             return SendResult(
@@ -5422,6 +5442,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 error="Adapter not connected: call connect() before sending media",
             )
 
+        file_field: Any = {}
+        too_large: Optional[FileTooLarge] = None  # for the send request itself
         try:
             file_field = await self._resolve_media_file_field(
                 resource,
@@ -5436,7 +5458,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             # generic OSError so the tool layer / operator can tell why.
             return SendResult(success=False, error=f"Permission denied: {exc}")
         except FileTooLarge as exc:
-            return SendResult(success=False, error=str(exc), raw_response=exc.answer)
+            too_large = exc
         except ValueError as exc:
             # resource was neither a URL, a Path, nor an existing string path.
             return SendResult(success=False, error=f"Invalid resource: {exc}")
@@ -5469,8 +5491,15 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # for documents (the recipient sees this name on the attachment).
         if filename and media_kind in {"document", "image_file"}:
             body["filename"] = filename
-        if "data" in file_field and _json_size(body) > _BODY_MAX_BYTES:
-            return SendResult(success=False, error=_BODY_TOO_LARGE)
+        # v4.6.0 (MULTIBOT): same bearer-is-routing rule as send() — media must
+        # egress on the account bound to this chat, and an upload is only for the
+        # bot that made it.
+        client = self._client_for_turn(chat_id, summon_key)
+        if too_large or ("data" in file_field and _json_size(body) > _BODY_MAX_BYTES):
+            uploaded = await self._upload_file(client, send_type, resource, filename, content_type, too_large)
+            if isinstance(uploaded, SendResult):
+                return uploaded
+            body["file"] = uploaded
 
         logger.debug(
             "send_media (%s -> type=%s) -> /api/v1/send chatId=%s",
@@ -5486,9 +5515,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             _MEDIA_VIDEO_TIMEOUT if send_type == "video" else _MEDIA_DEFAULT_TIMEOUT
         )
         try:
-            # v4.6.0 (MULTIBOT): same bearer-is-routing rule as send() — media
-            # must egress on the account bound to this chat.
-            response = await post_send(self._client_for_turn(chat_id, summon_key), body, timeout=media_timeout)
+            response = await post_send(client, body, timeout=media_timeout)
             # Issue #41: the host sends a refused text again after the burst cap's window, but not a file.
             # A refused send never left the server, so this can't send the file twice.
             wait = _burst_cap_wait(response.status_code, response.text) if wait_for_cap else None
@@ -5499,7 +5526,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     return SendResult(
                         success=False, error=_ROUTE_CLOSED_ERROR, raw_response={"code": _ROUTE_EXPIRED}
                     )
-                response = await post_send(self._client_for_turn(chat_id, summon_key), body, timeout=media_timeout)
+                response = await post_send(client, body, timeout=media_timeout)
         except httpx.RequestError as exc:
             return _transport_failure(exc)
 
@@ -5515,6 +5542,58 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 chat_id, summon_key, closed,
             )
         return self._make_send_result(response)
+
+    async def _upload_file(
+        self, client: Any, send_type: str, resource: _Resource, filename: Optional[str], content_type: Optional[str],
+        too_large: Optional[FileTooLarge],
+    ) -> Union[Dict[str, str], "SendResult"]:
+        """Upload a file that doesn't fit in the send request: its ``file`` field, or why it can't be sent.
+
+        ``too_large`` is ``None`` when only the caption makes the request too long.
+        """
+        try:
+            # Asked each time: larger files are rare, and a server update needs no restart here.
+            me = await client.get("/api/v1/bot/me")
+            if me.status_code >= 500:
+                return self._make_send_result(me)
+            limit = _upload_limit(me, send_type)
+            if limit is None:
+                return SendResult(success=False, error=str(too_large or _BODY_TOO_LARGE),
+                                  raw_response=too_large.answer if too_large else None)
+            if isinstance(resource, (bytes, bytearray)):
+                source: Any = resource
+                size, name = len(resource), filename or "upload.bin"
+            else:
+                source = self._enforce_upload_allowlist(Path(resource))
+                size, name = (await asyncio.to_thread(source.stat)).st_size, filename or source.name
+            if size > limit:
+                over = FileTooLarge(size, limit)
+                return SendResult(success=False, error=str(over), raw_response=over.answer)
+            mimetype = content_type or _guess_content_type(name)
+
+            async def upload() -> httpx.Response:
+                return await client.upload("/api/v1/bot/media/uploads", source, size=size, content_type=mimetype,
+                                           params={"type": send_type, "filename": name})
+
+            try:
+                response = await upload()
+            except httpx.RequestError as exc:
+                # Nothing is sent yet, so a second copy does no harm. The server deletes the unused one.
+                logger.warning("uploading a file failed (%s); trying once more", type(exc).__name__)
+                response = await upload()
+        except httpx.RequestError as exc:
+            return _transport_failure(exc)
+        except OSError as exc:
+            return SendResult(success=False, error=f"File read error: {exc}")
+        answer = _json_answer(response)
+        upload_id = answer.get("upload_id")
+        if response.status_code not in (200, 201) or not isinstance(upload_id, str) or not upload_id:
+            result = self._make_send_result(response)
+            if result.success:
+                return SendResult(success=False, error="The server gave no id for the uploaded file. Nothing was sent.")
+            return result
+        logger.info("uploaded a file of %s", _shown_size(size))
+        return {"upload_id": upload_id, "mimetype": mimetype, "filename": name}
 
     async def _send_file(
         self, chat_id: str, kind: str, from_host: Optional[_Resource], resource: Optional[_Resource], **options: Any

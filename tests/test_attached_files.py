@@ -33,6 +33,9 @@ class Server:
         self.refusals: List[str] = []
         self.status = 403
 
+    async def get(self, path: str, **_options: Any) -> httpx.Response:
+        return httpx.Response(200, json={}, request=httpx.Request("GET", self.base_url + path))  # takes no uploads
+
     async def post(self, path: str, *, json: Any = None, **_options: Any) -> httpx.Response:
         self.sent.append(json)
         refused = self.refusals.pop(0) if self.refusals else None

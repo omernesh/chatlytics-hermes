@@ -16,11 +16,14 @@
 - **A file or picture in the agent's reply arrives.** hermes-agent takes the file out of the reply and hands it to the
   plugin under its own argument names, which the plugin didn't accept. So pictures, videos, voice notes and documents were
   lost, and so was a picture that the reply only linked to. Files sent with the plugin's own tools did arrive. A
-  local file can still be at most 764 KB. If the burst
+  local file over 764 KB needs a server that takes uploads. If the burst
   cap refuses a file, it is sent again after the cap's window, as replies already are (#41). All files to a chat together
   wait at most a minute. Speech arrives as a voice message, music and other audio as a file.
 - **When a file in a reply is too big, the chat says so,** with its size and how big it may be. Until now it only said that
   the file couldn't be delivered. Several pictures that are too big share one message.
+- **Local files over 764 KB can be sent** once the server takes uploads. The plugin uploads the file first and then sends
+  it. This covers files in a reply and the media tools. The server sets the limits. Nothing needs to be set here, and
+  until the server takes uploads everything stays as it is.
 - **A late `/approve` can no longer approve another command.** When hermes-agent passed no id with a request (versions
   before 0.22.6), the answer to a timed-out one went to the oldest request still open in that session. It now reaches the
   request you were shown, or none.
