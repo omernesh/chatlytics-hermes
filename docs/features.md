@@ -141,6 +141,16 @@ the agent where a video or document is saved.
   is off in its config, post the transcript in the chat for everyone to read. So the agent only sees that a voice note
   came, with an address it can't open. Stickers arrive that way too.
 
+## A message just before a restart
+
+In pull mode a message is acknowledged once hermes-agent has it. One that the plugin still holds when the gateway stops
+(a text that waits for a second one, or a message whose file is loading) stays on the server, and comes again after the
+start. A crash in that moment loses nothing either. A command first hands over everything the bot holds, so that a
+`/restart` is acknowledged before the restart and doesn't come again.
+
+A turn that already runs is not covered: `systemctl restart` ends it, and its answer is lost. `hermes gateway restart`
+refuses while a turn runs.
+
 ## Each message is sent once
 
 - Every `POST /api/v1/send` carries an `Idempotency-Key` header. If the answer gets lost, the plugin asks again, up to

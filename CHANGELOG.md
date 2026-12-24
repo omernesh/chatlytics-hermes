@@ -5,6 +5,10 @@
 - **Commands no longer wait while a file downloads.** A picture, video or document held up the bot's next messages for up
   to 3 seconds, `/stop` in any chat included. `/stop`, `/new`, `/approve`, `/deny` and `/answer` in another chat now run at once.
   `/stop` or `/new` from the person who sent the file ends the download.
+- **A message that comes just before a restart is no longer lost.** The plugin holds a text for 0.8 seconds, in case a
+  second one follows, and a message with a file until the file is there. It was acknowledged before hermes-agent had it,
+  so after a stop in that moment nobody answered it. It is now acknowledged once hermes-agent has it. Otherwise the
+  server sends it again after the start.
 
 ## [5.8.0] - 2026-12-26
 

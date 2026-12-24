@@ -104,6 +104,7 @@ from .stream import (
     HEALTHY_RESET_S,
     DedupeCache,
     StreamOutcome,
+    NotTaken,
     mark_not_delivered,
     reconnect_delay,
     run_stream_once,
@@ -712,6 +713,13 @@ class _Held(NamedTuple):
     timer: "asyncio.Task[None]"
     env: Dict[str, Any]
     since: float
+    taken: List["asyncio.Future[None]"]  # done once the host has it: only then is it acknowledged
+
+
+def _mark_taken(taken: List["asyncio.Future[None]"]) -> None:
+    for future in taken:
+        if not future.done():
+            future.set_result(None)
 
 
 def _merge_texts(first: Any, second: Any) -> Any:
@@ -1394,6 +1402,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         self._webhook_order: ChatOrder = ChatOrder()
         # (bot conn id, chat, sender, session) -> the media or text waiting for a follow-up
         self._held_media: Dict[tuple, _Held] = {}
+        # The host takes no more messages. What it hasn't got yet stays unacknowledged, so the server sends it again.
+        self._inbound_closed: bool = False
 
         # HTTP client is constructed lazily on ``connect()`` so that
         # misconfigured adapters (empty base_url/api_key) raise only at
@@ -2489,10 +2499,11 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     hello.get("max_inflight"),
                 )
 
-        async def _on_envelope(env: Dict[str, Any]) -> None:
+        async def _on_envelope(env: Dict[str, Any]) -> Optional["asyncio.Future[None]"]:
             progress: Dict[str, Any] = {}
             try:
                 await self._dispatch_envelope(env, conn, progress=progress)
+                return progress.get("taken")
             except BaseException as exc:
                 # chatlytics-hermes#61: as inbound._handle does for a webhook. Once handle_message has the
                 # event the host may hold it, so forgetting it from there on would run it twice.
@@ -2770,6 +2781,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # the same chat_id-keyed send path as a normal reply, so binding only
         # on the message branch would leave them egressing from the primary
         # bot's WhatsApp account.
+        if self._inbound_closed:
+            raise NotTaken("the gateway is stopping")
         chat_key = env.get("entity_jid")
         kind = env.get("kind")
         # chatlytics#956: a summon runs alongside the chat's other turns and sends with its own bearer
@@ -2785,8 +2798,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             if kind == "control":
                 # chatlytics#451: a held media turn was received BEFORE this
                 # control (/stop, /new ...), so it must reach core first.
-                if isinstance(chat_key, str):
-                    await self._flush_held_media(chat=chat_key)
+                # Those of the bot's other chats too, see _handle_or_coalesce.
+                await self._flush_held_media(conn=conn)
                 await self._handle_control_envelope(env)
             else:
                 self._warn_unknown_control(
@@ -3011,14 +3024,16 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             # A /retry of a file isn't the stream's current envelope, so it has no say over the ones that wait.
             with conn.lane.downloading() if conn is not None and not replay else contextlib.nullcontext() as cut:
                 event = await pictures.attach_file(event, env, client, cut=cut)
+        if self._inbound_closed:  # meanwhile: a file can take seconds
+            raise NotTaken("the gateway is stopping")
         progress["dispatched"] = True
-        await self._handle_or_coalesce(event, env, conn, replay=replay)
+        progress["taken"] = await self._handle_or_coalesce(event, env, conn, replay=replay)
 
     # --- Media + follow-up text coalescing (chatlytics#451) ----------------
 
     async def _handle_or_coalesce(
         self, event: Any, env: Dict[str, Any], conn: Optional["_BotConn"], *, replay: bool = False
-    ) -> None:
+    ) -> Optional["asyncio.Future[None]"]:
         """Hand ``event`` to core, folding a media message and the text that
         follows it, or a few quick texts, into ONE turn.
 
@@ -3048,28 +3063,36 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         first, so the order in the chat stays.
 
         The envelope timestamp is the server's routing time, not WhatsApp's,
-        so the window is measured here, on arrival. The held turn is already
-        acked upstream, so a process crash inside the window loses it.
-        disconnect() releases anything still held, and a control
-        envelope (/stop, /new) releases its chat's held turns first. Text that
-        is a slash command or a plaintext gateway command is never merged.
+        so the window is measured here, on arrival. disconnect() releases anything
+        still held. Text that is a slash command or a plaintext gateway command is
+        never merged.
+
+        ACK: a held message is acknowledged when core has it. Until then this returns
+        a future for that. So a stop or a crash inside the window loses nothing: the
+        server sends it again. DO NOT let a command or a control run while anything of
+        the same bot is held: acknowledgements are cumulative, so its own would wait
+        too, and a ``/restart`` that comes again after the restart restarts forever.
         """
         key = self._coalesce_key(env, conn)
         if key is None:
             await self.handle_message(event)
-            return
+            return None
         has_media = bool(env.get("has_media"))
         command = not has_media and _is_command_text(env.get("text"))
         alone = replay or command or bool(env.get("edited")) or env.get("trigger_source") == FROM_ME
         for other in [k for k, h in self._held_media.items()
                       if k != key and k[:2] == key[:2] and not h.env.get("has_media")]:
             await self._release_now(other)
+        if alone:
+            await self._flush_held_media(conn=conn, but=key)
         since = time.monotonic()
+        taken: List["asyncio.Future[None]"] = []
         held = self._held_media.get(key)
         if held is None:
             pass
         elif not (has_media or command) and held.env.get("has_media"):
             self._drop_held(key)
+            taken = held.taken
             event = _merge_media_and_text(held.event, event)
         elif (
             has_media
@@ -3081,6 +3104,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             await self._release_now(key)
         else:
             self._drop_held(key)
+            taken = held.taken
             event, since = _merge_texts(held.event, event), held.since
             env = _merge_text_envs(held.env, env)
             self._remember_last_message(env)  # /retry repeats all of it
@@ -3089,10 +3113,15 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         else:
             wait = 0.0 if alone else min(self.text_coalesce_s, since + _TEXT_BURST_MAX_S - time.monotonic())
         if wait <= 0:
-            await self.handle_message(event)
-            return
+            try:
+                await self.handle_message(event)
+            finally:
+                _mark_taken(taken)
+            return None
+        mine: "asyncio.Future[None]" = asyncio.get_running_loop().create_future()
         timer = asyncio.ensure_future(self._release_held_media(key, event, wait))
-        self._held_media[key] = _Held(event, timer, env, since)
+        self._held_media[key] = _Held(event, timer, env, since, [*taken, mine])
+        return mine
 
     async def reauthorize_native_roles(self, source: Any) -> bool:
         """hermes >= 0.22.5 native-admission hook for a pinned owner (#5).
@@ -3129,16 +3158,46 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             await self.handle_message(event)
         except Exception:  # noqa: BLE001 -- a background release must not die silently
             logger.exception("held turn failed to dispatch")
+        finally:
+            _mark_taken(held.taken)
 
-    async def _flush_held_media(self, chat: Optional[str] = None) -> None:
-        """Dispatch held turns now, in arrival order. Never raises.
-
-        ``chat=None`` flushes everything (teardown); otherwise only that
-        chat's (a control envelope must not overtake them).
-        """
-        keys = [k for k in self._held_media if chat is None or k[1] == chat]
-        for k in keys:
+    async def _flush_held_media(self, conn: Optional["_BotConn"] = None, but: Optional[tuple] = None) -> None:
+        """Dispatch held turns now, in arrival order: all, or one bot's. ``but`` stays. Never raises."""
+        for k in [k for k in self._held_media if k != but and (conn is None or k[0] == id(conn))]:
             await self._release_now(k)
+
+    def _close_inbound(self) -> None:
+        """The host takes no more messages: leave what is held to the server, which sends it again."""
+        self._inbound_closed = True
+        if self._held_media:
+            logger.info("%d message(s) not handed over before the stop: the server sends them again", len(self._held_media))
+        for key in list(self._held_media):
+            held = self._drop_held(key)
+            for future in held.taken if held is not None else ():
+                future.cancel()
+
+    async def stop_inbound(self) -> None:
+        """hermes-agent 1.0.8 calls this before it stops taking messages. Sending still works after it.
+
+        DO NOT hand over what is held here: the host already refuses new turns and says so in the chat.
+        The host cancels this after 10 s, and disconnect() then finishes it.
+        """
+        if self.inbound_mode != "longpoll":
+            return
+        self._close_inbound()
+        tasks = [t for t in (self._poll_task, *(c.task for c in self._conns[1:])) if t is not None and not t.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def set_message_handler(self, handler: Any) -> None:
+        """None: the host is stopping. A host without :meth:`stop_inbound` only says it this way."""
+        super().set_message_handler(handler)
+        if handler is None:
+            self._close_inbound()
+        else:
+            self._inbound_closed = False
 
     def _drop_held(self, key: tuple) -> Optional[_Held]:
         held = self._held_media.pop(key, None)
@@ -3154,6 +3213,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             await self.handle_message(held.event)
         except Exception:  # noqa: BLE001 -- must not stop the message that released it
             logger.exception("held turn failed to dispatch at flush")
+        finally:
+            _mark_taken(held.taken)
 
     # --- Control envelopes (v4.3.0 — chatlytics v5.4 P6) -------------------
 
