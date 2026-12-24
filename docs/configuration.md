@@ -23,7 +23,7 @@ first):
   resolves it to the BOT identity and enforces the bot's `permission_scope`
   server-side.
 - **`CHATLYTICS_API_KEY`** is the legacy operator/admin bearer. It still
-  works as a fallback, but is **removed in plugin v5.0** — migrate now. The
+  works as a fallback, but is deprecated. The
   doctor and the connect log both tell you which path was taken
   (`authenticated as bot (fp=<8-char>)` vs `operator (legacy api_key,
   fp=...)`). Token plaintext never appears in logs — only an 8-char SHA-256
@@ -44,11 +44,11 @@ read from the gateway's environment.
 | Variable | Required | Description |
 | -------- | -------- | ----------- |
 | `CHATLYTICS_BOT_TOKEN` | yes\* | Per-bot bearer (`sk_bot_...`). **Preferred auth.** |
-| `CHATLYTICS_API_KEY` | yes\* | Legacy operator bearer. Fallback when `CHATLYTICS_BOT_TOKEN` is unset; removed in plugin v5.0. |
+| `CHATLYTICS_API_KEY` | yes\* | Legacy operator bearer. Fallback when `CHATLYTICS_BOT_TOKEN` is unset. Deprecated. |
 | `CHATLYTICS_BASE_URL` | no | Chatlytics gateway base URL. Default `https://node.chatlytics.ai`. Override to self-host or target a non-default node. If you host the gateway yourself, use its local address, e.g. `http://chatlytics.lan:8050`. |
 | `CHATLYTICS_INBOUND_MODE` | no | `webhook` (default — aiohttp PUSH server) or `longpoll` (pull mode over the bot stream; the value keeps its old name). |
 | `CHATLYTICS_TRANSPORT` | no | Pull-mode transport. `auto` (default) and `stream` both mean the WebSocket bot stream. Config: `extra.transport`. An old `longpoll` value is ignored with one WARNING: the server retired long-poll. Remove it. |
-| `CHATLYTICS_SESSION` | no | **Deprecated (v4.5.8).** Default WAHA session name (e.g. `3cf11776_logan`) used for outbound `/api/v1/send` in **legacy webhook mode only** (no `CHATLYTICS_BOT_TOKEN`). A no-op when bot-token auth is active — bot tokens pin the session server-side. Will be removed in v5.0. |
+| `CHATLYTICS_SESSION` | no | **Deprecated (v4.5.8).** Default WAHA session name (e.g. `3cf11776_logan`) used for outbound `/api/v1/send` in **legacy webhook mode only** (no `CHATLYTICS_BOT_TOKEN`). A no-op when bot-token auth is active — bot tokens pin the session server-side. |
 | `CHATLYTICS_ACCOUNT_ID` | no | Default session/account ID for outbound sends. |
 | `CHATLYTICS_HOME_CHANNEL` | no | Default chat_id for cron / notification delivery. |
 | `CHATLYTICS_WEBHOOK_HOST` | no | Webhook bind host (default `0.0.0.0`). Webhook mode only. |
@@ -130,9 +130,11 @@ is pinned server-side and no `CHATLYTICS_SESSION` is needed.
 
 ### `longpoll` (pull mode)
 
+In the profile's `.env` (`hermes chatlytics setup` writes both):
+
 ```bash
-export CHATLYTICS_INBOUND_MODE=longpoll
-export CHATLYTICS_BOT_TOKEN=sk_bot_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+CHATLYTICS_INBOUND_MODE=longpoll
+CHATLYTICS_BOT_TOKEN=sk_bot_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
 The value `longpoll` keeps its old name. It means **pull mode over the bot

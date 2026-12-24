@@ -124,6 +124,14 @@ def resolve_token(token: Optional[str] = None) -> str:
     )
 
 
+def inbound_mode_is_set() -> bool:
+    return bool(_setting("CHATLYTICS_INBOUND_MODE") or _extra().get("inbound_mode"))
+
+
+def owner_is_set() -> bool:
+    return bool(_extra().get("allow_admin_from"))
+
+
 def resolve_inbound_mode() -> str:
     """Env > config.yaml > ``webhook``, as in the adapter."""
     return (_setting("CHATLYTICS_INBOUND_MODE") or str(_extra().get("inbound_mode") or "") or "webhook").strip().lower()
@@ -176,8 +184,7 @@ def check_config(token: str) -> CheckResult:
         return True, "auth token present (bot token, sk_bot_*)"
     return True, (
         "auth token present (legacy operator api_key shape — migrate to a "
-        "per-bot CHATLYTICS_BOT_TOKEN; the legacy fallback is removed in "
-        "plugin v5.0)"
+        "per-bot CHATLYTICS_BOT_TOKEN)"
     )
 
 
@@ -319,10 +326,10 @@ def doctor(
             failures += 1
         print_fn(f"{status} — {label}: {message}")
 
-    if not _extra().get("allow_admin_from"):
+    if not owner_is_set():
         warnings.append(("owner", (
             "no allow_admin_from in config.yaml, so the plugin doesn't know who the owner is: every chat, the owner's "
-            "own too, has limited reading and no owner's memory. See docs/install.md."
+            "own too, has limited reading and no owner's memory. Fix: hermes chatlytics setup."
         )))
     for label, message in warnings:
         print_fn(f"WARN — {label}: {message}")
@@ -367,13 +374,18 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 def setup_cli(parser: argparse.ArgumentParser) -> None:
-    """``hermes chatlytics doctor``: hermes-agent hands over the parser of ``hermes chatlytics``."""
-    commands = parser.add_subparsers(dest="chatlytics_command", metavar="doctor", required=True)
+    """``hermes chatlytics doctor`` and ``setup``: hermes-agent hands over the parser of ``hermes chatlytics``."""
+    commands = parser.add_subparsers(dest="chatlytics_command", metavar="{setup,doctor}", required=True)
+    commands.add_parser("setup", help="Ask for the settings that are still missing, and save them")
     _add_arguments(commands.add_parser("doctor", help="Check the plugin's setup and the connection to chatlytics"))
 
 
 def run_cli(args: argparse.Namespace) -> None:
     # hermes-agent ignores a returned number, so exit with it.
+    if args.chatlytics_command == "setup":
+        from .setup import setup
+
+        sys.exit(setup())
     sys.exit(_run(args))
 
 

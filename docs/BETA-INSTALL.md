@@ -20,8 +20,8 @@
 > ```bash
 > hermes plugins install omernesh/chatlytics-hermes
 > hermes plugins enable chatlytics
-> export CHATLYTICS_BOT_TOKEN="sk_bot_..."   # app.chatlytics.ai → Bots → Create Bot
-> hermes gateway start
+> hermes chatlytics setup     # needs a token: app.chatlytics.ai → Bots → Create Bot
+> hermes gateway restart      # without a service: hermes gateway run
 > hermes chatlytics doctor
 > ```
 
