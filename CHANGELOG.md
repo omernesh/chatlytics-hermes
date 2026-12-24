@@ -4,6 +4,9 @@
 
 - Restart the whole gateway. Until then the old code runs. Afterwards `hermes chatlytics doctor` shows whether the new
   code is running.
+- **Check `CHATLYTICS_UPLOAD_ALLOWED_ROOTS`.** Any reply can now send a file from these folders. Allow only a separate
+  folder for such files, never the hermes home, your home folder or a folder with `.env` files. The doctor warns
+  about those. A file with more than one hard link is now refused.
 - No setting is new or changed. The plugin now keeps up to two kinds of small files in the hermes home:
   `chatlytics-running-….json` and, while a message waits, `chatlytics-unacked-….json`. Don't delete them while the
   gateway runs. They hold no message text and no token.
@@ -14,7 +17,8 @@
   plugin under its own argument names, which the plugin didn't accept. So pictures, videos, voice notes and documents were
   lost, and so was a picture that the reply only linked to. Files sent with the plugin's own tools did arrive. A
   local file still has to be in a folder that `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` allows, and at most 764 KB. If the burst
-  cap refuses a file, it is sent again after the cap's window, as replies already are (#41).
+  cap refuses a file, it is sent again after the cap's window, as replies already are (#41). All files to a chat together
+  wait at most a minute. Speech arrives as a voice message, music and other audio as a file.
 - **A late `/approve` can no longer approve another command.** When hermes-agent passed no id with a request (versions
   before 0.22.6), the answer to a timed-out one went to the oldest request still open in that session. It now reaches the
   request you were shown, or none.

@@ -69,9 +69,11 @@ import threading
 import time
 import uuid
 import dataclasses
+import errno
+import stat
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
 
 import httpx
 from aiohttp import web
@@ -426,18 +428,40 @@ def _url_file_field(
     return field
 
 
-def _read_file_sync(path: str) -> Tuple[bytes, str]:
-    """Synchronous file read for ``asyncio.to_thread`` offload.
+_FILE_CHANGED = "The file or its folder changed while it was being opened. Nothing was sent."
 
-    Returns ``(content_bytes, basename)``. Used by both the
-    explicit-``Path`` and string-path-that-exists branches in
-    :meth:`ChatlyticsAdapter._resolve_media_url` (HERMES-15).
-    Module-level so the two branches share one implementation site
-    instead of defining identical inner functions (LOW-01 fix from
-    Phase 15 code review).
+
+def _open_checked(path: Path, still_allowed: Callable[[], Path]) -> int:
+    """Open ``path``, which must be resolved: exactly the file that was checked, or none.
+
+    DO NOT replace it with ``open(path)``. Each folder is opened from the one before, and a resolved path has no links.
     """
-    with open(path, "rb") as fh:
-        return fh.read(), os.path.basename(path) or "upload.bin"
+    plain = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
+    # O_NONBLOCK: opening a named pipe would otherwise wait for a writer.
+    no_link = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):  # Windows: compare after opening
+        handle = os.open(path, plain)
+        try:
+            if not os.path.samestat(os.fstat(handle), os.stat(still_allowed())):
+                raise PermissionError(_FILE_CHANGED)
+        except BaseException:
+            os.close(handle)
+            raise
+        return handle
+    folder = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | no_link | getattr(os, "O_CLOEXEC", 0)
+    at = os.open(path.anchor, folder)
+    try:
+        for name in path.parts[1:-1]:
+            inner = os.open(name, folder, dir_fd=at)
+            os.close(at)
+            at = inner
+        return os.open(path.name, plain | no_link, dir_fd=at)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR, getattr(errno, "EMLINK", None)):
+            raise PermissionError(_FILE_CHANGED) from exc
+        raise
+    finally:
+        os.close(at)
 
 
 # A local file goes inside the JSON body of /api/v1/send as base64, and the server takes 1 MiB for the whole body.
@@ -456,6 +480,18 @@ def _json_size(body: Dict[str, Any]) -> int:
     return len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
 
 
+def _is_speech(audio: Any, is_voice: Optional[bool]) -> bool:
+    """Whether audio from hermes-agent is speech. ``is_voice`` is its own mark, which 0.14 doesn't pass on."""
+    if is_voice or isinstance(audio, (bytes, bytearray)):
+        return True
+    path = str(audio or "").split("?", 1)[0]
+    # Its speech tool names a file tts_<time>, and marks it only on platforms that need Opus. This one doesn't:
+    # the server converts.
+    if os.path.basename(path).startswith("tts_"):
+        return True
+    return is_voice is None and path.lower().endswith((".ogg", ".opus"))
+
+
 class FileTooLarge(ValueError):
     """A local file the server would refuse. The message is for the agent: DO NOT tell it to put the file online."""
 
@@ -467,13 +503,19 @@ class FileTooLarge(ValueError):
         )
 
 
-def _read_inline_file(path: str) -> Tuple[bytes, str]:
-    """Like :func:`_read_file_sync`, but never reads more than the server takes."""
-    with open(path, "rb") as fh:
-        content = fh.read(INLINE_FILE_MAX_BYTES + 1)
-        if len(content) > INLINE_FILE_MAX_BYTES:
-            raise FileTooLarge(max(os.fstat(fh.fileno()).st_size, len(content)))
-    return content, os.path.basename(path) or "upload.bin"
+def _read_checked(path: Path, still_allowed: Callable[[], Path], limit: Optional[int]) -> Tuple[bytes, str]:
+    """The content of an allowed file and its name. DO NOT open it again by its path: see :func:`_open_checked`."""
+    with open(_open_checked(path, still_allowed), "rb") as fh:
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise PermissionError("Only a regular file can be sent.")
+        if info.st_nlink > 1:
+            # Its other names, and so their folders, can't be checked.
+            raise PermissionError("The file has more than one hard link. Send a copy of it instead.")
+        content = fh.read() if limit is None else fh.read(limit + 1)
+        if limit is not None and len(content) > limit:
+            raise FileTooLarge(max(info.st_size, len(content)))
+    return content, path.name or "upload.bin"
 
 
 # HERMES-10 (03-LOW-01 + PR-MED-01): webhook_path validation at __init__.
@@ -638,6 +680,7 @@ _BURST_CAP = re.compile(r"Send blocked: Burst cap reached \(\d+/\d+ in (\d+)s\)"
 _PARTIAL_ROUNDS = 3
 # The host sleeps at most this long itself; a longer wait makes it give the send up.
 _BURST_CAP_MAX_WAIT_S = 60.0
+_CAP_WAITS_PER_S = 300.0
 
 
 _Resource = Union[str, Path, bytes, bytearray]
@@ -1333,6 +1376,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             _host_secret("CHATLYTICS_UPLOAD_ALLOWED_ROOTS")
             or str(extra.get("upload_allowed_roots") or "")
         )
+        self._cap_waits: Dict[str, Tuple[float, float]] = {}  # chat: since when, seconds waited
         self.upload_allowed_roots: List[Path] = []
         if _roots_raw:
             for entry in _roots_raw.split(os.pathsep):
@@ -5210,6 +5254,12 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             f"{resolved}"
         )
 
+    def _read_allowed(self, candidate: Path, limit: Optional[int]) -> Tuple[bytes, str]:
+        """Check and read a local file. It blocks, so run it in a thread."""
+        return _read_checked(
+            self._enforce_upload_allowlist(candidate), lambda: self._enforce_upload_allowlist(candidate), limit
+        )
+
     async def _resolve_media_url(
         self,
         resource: Union[str, Path, bytes, bytearray],
@@ -5270,10 +5320,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         # Branch 2: explicit Path object — local file, allowlist-enforced.
         elif isinstance(resource, Path):
-            resolved = self._enforce_upload_allowlist(resource)
-            content, basename = await asyncio.to_thread(
-                _read_file_sync, str(resolved)
-            )
+            content, basename = await asyncio.to_thread(self._read_allowed, resource, None)
             name = upload_filename or basename
             ctype = content_type or _guess_content_type(name)
             upload_response = await self._client.upload_file(
@@ -5286,10 +5333,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         # Branch 4: string path that exists on disk — local file.
         elif isinstance(resource, str) and Path(resource).expanduser().exists():
-            resolved = self._enforce_upload_allowlist(Path(resource))
-            content, basename = await asyncio.to_thread(
-                _read_file_sync, str(resolved)
-            )
+            content, basename = await asyncio.to_thread(self._read_allowed, Path(resource), None)
             name = upload_filename or basename
             ctype = content_type or _guess_content_type(name)
             upload_response = await self._client.upload_file(
@@ -5400,10 +5444,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         # Branch 2: explicit Path object — local file, allowlist-enforced.
         if isinstance(resource, Path):
-            resolved = self._enforce_upload_allowlist(resource)
-            content, basename = await asyncio.to_thread(
-                _read_inline_file, str(resolved)
-            )
+            content, basename = await asyncio.to_thread(self._read_allowed, resource, INLINE_FILE_MAX_BYTES)
             name = upload_filename or basename
             ctype = content_type or _guess_content_type(name)
             return {
@@ -5418,10 +5459,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         # Branch 4: string path that exists on disk — local file, inlined.
         if isinstance(resource, str) and Path(resource).expanduser().exists():
-            resolved = self._enforce_upload_allowlist(Path(resource))
-            content, basename = await asyncio.to_thread(
-                _read_inline_file, str(resolved)
-            )
+            content, basename = await asyncio.to_thread(self._read_allowed, Path(resource), INLINE_FILE_MAX_BYTES)
             name = upload_filename or basename
             ctype = content_type or _guess_content_type(name)
             return {
@@ -5447,6 +5485,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         filename: Optional[str] = None,
         content_type: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        wait_for_cap: bool = False,
     ) -> "SendResult":
         """Resolve resource -> file field, build body, POST /api/v1/send.
 
@@ -5532,6 +5571,17 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             # v4.6.0 (MULTIBOT): same bearer-is-routing rule as send() — media
             # must egress on the account bound to this chat.
             response = await post_send(self._client_for_turn(chat_id, summon_key), body, timeout=media_timeout)
+            # Issue #41: the host sends a refused text again after the burst cap's window, but not a file.
+            # A refused send never left the server, so this can't send the file twice.
+            wait = _burst_cap_wait(response.status_code, response.text) if wait_for_cap else None
+            if wait is not None and self._may_wait_for_cap(chat_id, wait):
+                logger.info("a file was refused by the burst cap; sending it again in %.0f s", wait)
+                await asyncio.sleep(wait)
+                if read_scope.route_closed(summon_key, chat_id):
+                    return SendResult(
+                        success=False, error=_ROUTE_CLOSED_ERROR, raw_response={"code": _ROUTE_EXPIRED}
+                    )
+                response = await post_send(self._client_for_turn(chat_id, summon_key), body, timeout=media_timeout)
         except httpx.RequestError as exc:
             return _transport_failure(exc)
 
@@ -5554,18 +5604,23 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         """hermes-agent names the file by its own argument (``file_path``, ``image_url``, ...), the plugin's tools say
         ``resource``. DO NOT rename the host's: it passes them by name, and a wrong one lost every attached file.
         """
-        if resource is not None:
-            return await self._send_media_payload(chat_id, kind, resource, **options)
-        result = await self._send_media_payload(chat_id, kind, from_host, **options)
-        # Issue #41: the host sends a refused text again after the burst cap's window, but not a file.
-        # A refused send never left the server, so this can't send the file twice.
-        raw = result.raw_response if isinstance(result.raw_response, dict) else {}
-        wait = None if result.success else _burst_cap_wait(403, result.error or str(raw.get("error") or ""))
-        if wait is None:
-            return result
-        logger.info("a file was refused by the burst cap; sending it again in %.0f s", wait)
-        await asyncio.sleep(wait)
-        return await self._send_media_payload(chat_id, kind, from_host, **options)
+        from_tool = resource is not None
+        return await self._send_media_payload(
+            chat_id, kind, resource if from_tool else from_host, wait_for_cap=not from_tool, **options
+        )
+
+    def _may_wait_for_cap(self, chat_id: str, seconds: float) -> bool:
+        """At most one window of waiting per chat in 5 minutes, for all files together: a reply with many files must
+        not hold up the chat's next message for minutes."""
+        now = time.monotonic()
+        for chat, (since, _) in list(self._cap_waits.items()):
+            if now - since > _CAP_WAITS_PER_S:
+                del self._cap_waits[chat]
+        since, waited = self._cap_waits.get(chat_id, (now, 0.0))
+        if waited + seconds > _BURST_CAP_MAX_WAIT_S:
+            return False
+        self._cap_waits[chat_id] = (since, waited + seconds)
+        return True
 
     async def send_image(
         self,
@@ -5649,23 +5704,14 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
-        """Send an audio file as a WhatsApp voice bubble (NOT media-player audio).
+        """Send speech as a voice message, and other audio from hermes-agent as a file.
 
-        ``mediaType=voice`` deliberately -- the gateway distinguishes
-        voice messages (push-to-talk UX, waveform, no controls) from
-        ``mediaType=audio`` (full media player, scrubber, title).  This
-        handler always emits voice; callers needing the media-player
-        experience should use :meth:`send_document` with an
-        appropriate filename.
-
-        HERMES-15: ``resource`` accepts URL str, Path, string path, or
-        bytes (auto-detected by :meth:`_resolve_media_url`).
+        hermes-agent sends every audio file here, music too. ``resource`` comes from the plugin's voice tool,
+        which was asked for a voice message, so that is always one.
         """
-        # caption is accepted for signature parity; voice bubbles
-        # technically support it but the gateway hides captions in some
-        # clients.  Pass it through anyway so the gateway can decide.
+        kind = "voice" if resource is not None or _is_speech(audio_path, kwargs.get("is_voice")) else "document"
         return await self._send_file(
-            chat_id, "voice", audio_path, resource, caption=caption, metadata=metadata
+            chat_id, kind, audio_path, resource, caption=caption, metadata=metadata
         )
 
     async def send_video(

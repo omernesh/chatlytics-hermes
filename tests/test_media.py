@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json as _json
+import os
 import tempfile
 from pathlib import Path
 from typing import Any, Dict
@@ -257,7 +258,6 @@ async def test_send_image_local_path_reads_off_event_loop(
     We assert the wrap is in effect by capturing the thread on which
     ``open()`` runs: it must NOT be the main thread (the loop thread).
     """
-    import builtins
     import threading
 
     img_path = tmp_path / "x.png"
@@ -271,14 +271,14 @@ async def test_send_image_local_path_reads_off_event_loop(
 
     main_thread = threading.main_thread()
     threads_seen: list[threading.Thread] = []
-    real_open = builtins.open
+    real_open = os.open
 
-    def spy_open(*args, **kwargs):  # noqa: ANN001 -- builtin shim
-        if args and str(args[0]) == str(img_path):
+    def spy_open(*args, **kwargs):  # noqa: ANN001 -- the file is opened by its name, from its folder
+        if args and Path(args[0]).name == img_path.name:
             threads_seen.append(threading.current_thread())
         return real_open(*args, **kwargs)
 
-    monkeypatch.setattr(builtins, "open", spy_open)
+    monkeypatch.setattr(os, "open", spy_open)
 
     await adapter.connect()
     result = await adapter.send_image(CHAT_ID, Path(img_path), caption="thr")
