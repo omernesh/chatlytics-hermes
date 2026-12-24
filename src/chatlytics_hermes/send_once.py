@@ -1,0 +1,139 @@
+"""POST /api/v1/send so that one message can't arrive twice (issue #2).
+
+Every send carries an id in its ``Idempotency-Key`` header. The server keeps the outcome of an id for 24 hours: the same id again
+returns that outcome instead of sending a second copy. So a lost answer is asked for again with the SAME
+body and id, here and nowhere else. DO NOT let the host retry a send that ends in :class:`DeliveryUnknown`:
+its retry is a new id, and the server would send the message again.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from typing import Any, Dict, Optional
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+# The server can hold a send for about 60 s, and a video, which it converts first, for about 120 s.
+SEND_TIMEOUT = httpx.Timeout(connect=10.0, read=90.0, write=60.0, pool=10.0)
+VIDEO_TIMEOUT = httpx.Timeout(connect=10.0, read=150.0, write=60.0, pool=10.0)
+_LOOKUP_TIMEOUT = httpx.Timeout(10.0)
+
+_BACKOFF_S = (1.0, 3.0)  # one entry per repeat after a lost answer
+# One entry per repeat after an answer that says nothing about the message: long enough for a server restart.
+_NO_WORD_BACKOFF_S = (2.0, 5.0, 10.0, 20.0, 30.0)
+# A proxy's "I got no answer": the server may have had the message. A 503 means it never got there.
+_LOST_BEHIND_PROXY = frozenset({502, 504, 520, 522, 524})
+_IN_PROGRESS_WAITS = 12  # times the server's 5 s: a first attempt still running after that is given up on
+_IN_PROGRESS_WAIT_S = 5.0
+_MAX_WAIT_S = 10.0
+
+# The connection was never made, so nothing was sent and a new send is safe.
+NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+_sleep = asyncio.sleep
+
+
+class DeliveryUnknown(httpx.RequestError):
+    """The message may or may not have been delivered. It must not be sent again."""
+
+    def __init__(self, why: str) -> None:
+        # "timed out" is what every hermes-agent version reads as "don't send this again".
+        # DO NOT put the exception's own text here: "broken pipe" or "network" makes the host retry.
+        super().__init__(
+            f"send timed out without a confirmation ({why}): the message may have been delivered, "
+            "so do not send it again. Check the chat first"
+        )
+
+
+def _json(response: httpx.Response) -> Any:
+    try:
+        return response.json()
+    except Exception:  # noqa: BLE001 -- a proxy's error page
+        return None
+
+
+def _wait_of(response: httpx.Response) -> float:
+    try:
+        wait = float(response.headers.get("Retry-After", ""))
+    except ValueError:
+        wait = _IN_PROGRESS_WAIT_S
+    return min(max(wait, 0.5), _MAX_WAIT_S)
+
+
+async def _look_up(client: Any, request_id: str) -> Dict[str, Any]:
+    """What the server recorded for ``request_id``; ``{}`` when it can't say."""
+    try:
+        answer = _json(await client.get(f"/api/v1/send/{request_id}", timeout=_LOOKUP_TIMEOUT))
+    except Exception as exc:  # noqa: BLE001 -- only a question about a send that already failed
+        logger.debug("send status lookup failed: %s", type(exc).__name__)
+        return {}
+    return answer if isinstance(answer, dict) else {}
+
+
+async def post_send(client: Any, body: Dict[str, Any], *, timeout: Optional[httpx.Timeout] = None) -> httpx.Response:
+    """One logical send. Returns the server's answer, or raises.
+
+    ``client`` is a ``ChatlyticsClient`` or an ``httpx.AsyncClient``. Raises :class:`DeliveryUnknown` when the
+    message may have been delivered, and any other ``httpx.RequestError`` when it certainly was not.
+    """
+    request_id = uuid.uuid4().hex
+    headers = {"Idempotency-Key": request_id}
+    if timeout is None:
+        timeout = VIDEO_TIMEOUT if body.get("type") == "video" else SEND_TIMEOUT
+    lost: Optional[str] = None  # the first answer that was lost, by exception name or HTTP status
+    repeats = silent = waits = 0
+    while True:
+        try:
+            response = await client.post("/api/v1/send", json=body, timeout=timeout, headers=headers)
+        except httpx.RequestError as exc:
+            if lost is None and isinstance(exc, NEVER_SENT):
+                raise
+            lost = lost or type(exc).__name__
+            if repeats >= len(_BACKOFF_S):
+                raise DeliveryUnknown(lost) from exc
+            logger.warning("no answer to a send (%s); asking again with the same request id", type(exc).__name__)
+            await _sleep(_BACKOFF_S[repeats])
+            repeats += 1
+            continue
+
+        payload = _json(response)
+        code = payload.get("code") if isinstance(payload, dict) else None
+        if code == "send_outcome_unknown":
+            raise DeliveryUnknown("WhatsApp did not answer")
+        wait = _wait_of(response) if response.status_code == 409 and code == "idempotency_in_progress" else None
+        # A proxy in front of the server replaces the body of a 502, and with it "outcome unknown". And after a
+        # lost answer, a rate limit or server error can come before the server has looked at the id.
+        if payload is None or (lost and wait is None and (response.status_code == 429 or response.status_code >= 500)):
+            found = await _look_up(client, request_id)
+            status = found.get("status")
+            if status == "unknown":
+                raise DeliveryUnknown("WhatsApp did not answer")
+            if status in ("sent", "partial"):
+                return httpx.Response(
+                    200 if status == "sent" else 207, json=found.get("outcome") or {}, request=response.request
+                )
+            if status == "in_progress":
+                wait = _IN_PROGRESS_WAIT_S
+            elif status != "not_found":
+                # No word on what became of it. DO NOT return this while ``lost`` is set: the host would send
+                # the message again under a new id.
+                if payload is None and response.status_code in _LOST_BEHIND_PROXY:
+                    lost = lost or f"HTTP {response.status_code}"
+                if silent < len(_NO_WORD_BACKOFF_S) and (lost or response.status_code >= 500):
+                    logger.warning("HTTP %d says nothing about a send; asking again with the same request id",
+                                   response.status_code)
+                    await _sleep(_NO_WORD_BACKOFF_S[silent])
+                    silent += 1
+                    continue
+                if lost:
+                    raise DeliveryUnknown(lost)
+        if wait is None:
+            return response
+        if waits >= _IN_PROGRESS_WAITS:
+            raise DeliveryUnknown("still being sent")
+        waits += 1
+        await _sleep(wait)

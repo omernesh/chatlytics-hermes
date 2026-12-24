@@ -78,7 +78,7 @@ class _Hub:
             return requested
         return None if requested == self.bound else self.own
 
-    async def post(self, path: str, json: Dict[str, Any], timeout: Any = None) -> _Resp:  # noqa: A002
+    async def post(self, path: str, json: Dict[str, Any], timeout: Any = None, headers: Any = None) -> _Resp:  # noqa: A002
         self.bodies.append((path, dict(json)))
         chat = json.get("chatId") or (json.get("params") or {}).get("chatId") or ""
         session = self._verdict(json.get("session"), chat)
@@ -173,7 +173,7 @@ async def test_a_refused_owner_dm_stays_a_final_failure_and_retries_nothing() ->
     summon = await _deliver(adapter, ENVELOPES["from_me_dm"], conn)
     real_post = hub.post
 
-    async def refuse_owner(path: str, json: Dict[str, Any], timeout: Any = None) -> _Resp:  # noqa: A002
+    async def refuse_owner(path: str, json: Dict[str, Any], timeout: Any = None, headers=None) -> _Resp:  # noqa: A002
         if json.get("chatId") == OWNER:
             hub.bodies.append((path, dict(json)))
             return _Resp(403, {"success": False, "error": "not paired"})
@@ -1089,7 +1089,7 @@ async def test_a_403_on_the_group_owner_dm_loses_the_reply_with_an_error(caplog:
     adapter, hub, conn = _adapter()
     real_post = hub.post
 
-    async def bot_unpaired(path: str, json: Dict[str, Any], timeout: Any = None) -> _Resp:  # noqa: A002
+    async def bot_unpaired(path: str, json: Dict[str, Any], timeout: Any = None, headers=None) -> _Resp:  # noqa: A002
         if json.get("chatId") != GROUP:
             return _Resp(403, {"error": "bot_unpaired", "error_kind": "bot-unpaired"})
         return await real_post(path, json, timeout)
@@ -1443,7 +1443,7 @@ class _RefusingHub(_Hub):
         super().__init__()
         self.refuse_chat, self.refuse_code = chat, code
 
-    async def post(self, path: str, json: Dict[str, Any], timeout: Any = None) -> _Resp:  # noqa: A002
+    async def post(self, path: str, json: Dict[str, Any], timeout: Any = None, headers: Any = None) -> _Resp:  # noqa: A002
         if json.get("chatId") == self.refuse_chat or (json.get("params") or {}).get("chatId") == self.refuse_chat:
             self.bodies.append((path, dict(json)))
             return _Resp(409, {"success": False, "error": "x", "code": self.refuse_code})
@@ -1481,7 +1481,7 @@ async def test_a_file_refused_in_its_chat_for_another_reason_closes_nothing(monk
 
 async def test_a_file_refused_with_a_body_that_is_not_json_closes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     class _Html(_Hub):
-        async def post(self, path: str, json: Dict[str, Any], timeout: Any = None) -> Any:  # noqa: A002
+        async def post(self, path: str, json: Dict[str, Any], timeout: Any = None, headers: Any = None) -> Any:  # noqa: A002
             self.bodies.append((path, dict(json)))
             resp = _Resp(409, {})
 
@@ -1617,7 +1617,7 @@ class _ActionHub(_Hub):
         super().__init__()
         self.ran: List[Tuple[str, str, Dict[str, Any]]] = []  # (session it ran on, action, params)
 
-    async def post(self, path: str, json: Dict[str, Any], timeout: Any = None) -> _Resp:  # noqa: A002
+    async def post(self, path: str, json: Dict[str, Any], timeout: Any = None, headers: Any = None) -> _Resp:  # noqa: A002
         if path != "/api/v1/actions":
             return await super().post(path, json, timeout)
         self.bodies.append((path, dict(json)))
@@ -2029,7 +2029,7 @@ async def test_a_reactions_own_409_closes_the_route_too() -> None:
 
 async def test_a_tools_409_with_a_body_that_is_not_json_is_a_failure_and_closes_nothing() -> None:
     class _Html(_Hub):
-        async def post(self, path: str, json: Dict[str, Any], timeout: Any = None) -> Any:  # noqa: A002
+        async def post(self, path: str, json: Dict[str, Any], timeout: Any = None, headers: Any = None) -> Any:  # noqa: A002
             self.bodies.append((path, dict(json)))
             resp = _Resp(409, {})
 
