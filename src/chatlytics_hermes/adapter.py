@@ -172,6 +172,10 @@ _STREAM_AUTH_RETRY_S: float = 300.0
 # a lasting outage was one WARNING and then only DEBUG lines, so nobody saw it until a manual check.
 _STREAM_DOWN_ALERT_S: float = 300.0
 _STREAM_DOWN_REPEAT_S: float = 3600.0
+# chatlytics-hermes#41: the stream can be open while the bot's WhatsApp connection is down, and then nothing
+# arrives either. Checked this often; two checks in a row must agree, so a server restart is no alert.
+_SESSION_CHECK_S: float = 300.0
+_SESSION_DOWN: frozenset = frozenset({"STOPPED", "FAILED", "PAIRING"})
 
 # v4.3.0: control-envelope action set (chatlytics v5.4 wire contract).
 # ``kind=="control"`` envelopes carry one of these in ``action``; anything
@@ -1645,6 +1649,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 if conn.task is None or conn.task.done():
                     conn.task = asyncio.create_task(self._inbound_loop(conn))
                     conn.task.add_done_callback(self._on_poll_task_done)
+                    self._start_session_watch(conn, conn.task)
                     logger.info(
                         "chatlytics inbound: stream loop started for extra "
                         "bot #%d %s (fp=%s)",
@@ -2584,6 +2589,49 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             "failure: %s. It keeps retrying by itself; check that the chatlytics server is reachable.",
             tag, conn.fp, (conn.down_s() or 0) // 60, failure,
         )
+
+    def _start_session_watch(self, conn: "_BotConn", inbound: "asyncio.Task") -> None:
+        """Watch the bot's WhatsApp connection for as long as its inbound task lives."""
+        watch = asyncio.create_task(self._watch_session(conn))
+        inbound.add_done_callback(lambda _t: watch.cancel())
+
+    async def _watch_session(self, conn: "_BotConn") -> None:
+        """An ERROR while the bot's own WhatsApp connection is down, repeated hourly (chatlytics-hermes#41).
+
+        Reads ``session_status`` of ``GET /api/v1/bot/me``. Silent when the server doesn't send it, when its
+        last check is old (a paused session's is), and for MUTED or UNKNOWN: none of them says it is down.
+        """
+        tag: str = "" if conn.is_primary else f"[{conn.label} fp={conn.fp}] "
+        down_from: Optional[float] = None
+        alerted: Optional[float] = None
+        while True:
+            await asyncio.sleep(_SESSION_CHECK_S)
+            if conn.down_from is not None or conn.client is None:
+                continue  # no stream: that has its own alert
+            try:
+                resp = await asyncio.wait_for(conn.client.get("/api/v1/bot/me"), timeout=30.0)
+                state = resp.json().get("session_status") if resp.status_code == 200 else None
+            except Exception as exc:  # noqa: BLE001 -- a check must never hurt the bot
+                logger.debug("%sWhatsApp connection check failed: %s", tag, type(exc).__name__)
+                continue
+            if not isinstance(state, dict) or state.get("stale") is not False:
+                continue
+            now = time.monotonic()
+            if state.get("connected") is True:
+                if alerted is not None:
+                    logger.warning("%schatlytics: the WhatsApp connection of bot fp=%s is up again", tag, conn.fp)
+                down_from = alerted = None
+            elif state.get("status") in _SESSION_DOWN:
+                if down_from is None:
+                    down_from = now
+                elif alerted is None or now - alerted >= _STREAM_DOWN_REPEAT_S:
+                    alerted = now
+                    logger.error(
+                        "%schatlytics: the WhatsApp connection of bot fp=%s is DOWN (%s, for at least %d min), so it "
+                        "receives and sends nothing. Check the bot's WhatsApp session in chatlytics; it may need to "
+                        "be started or linked again with the QR code.",
+                        tag, conn.fp, state["status"], (now - down_from) // 60,
+                    )
 
     def inbound_status(self) -> List[Dict[str, Any]]:
         """Per-bot inbound transport report (no secrets — fingerprints only)."""
@@ -4187,6 +4235,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 # be unmissable in the log.
                 self._poll_task.add_done_callback(self._on_poll_task_done)
                 self._conns[0].task = self._poll_task
+                self._start_session_watch(self._conns[0], self._poll_task)
             logger.info(
                 "chatlytics inbound: pull mode (receiving over the bot stream)"
             )
