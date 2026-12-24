@@ -231,3 +231,28 @@ async def test_reauthorize_reads_current_admin_list() -> None:
     ev = await _dispatch(adapter, _env("x", OWNER_PN))
     adapter.config.extra["allow_admin_from"] = []
     assert await _reauth(adapter, ev.source) is False
+
+
+# --- the same against the installed hermes-agent -----------------------------------
+
+
+@pytest.mark.parametrize("sender, chat_type", [(OWNER_PN, "dm"), (OWNER_LID, "dm"), (OWNER_PN, "group")])
+async def test_the_installed_host_admits_an_owner_message(sender: str, chat_type: str) -> None:
+    """Issue #14, with the installed host's whole check instead of the copy above."""
+    envelope = pytest.importorskip("gateway.session_envelope")
+    adapter = _lp_adapter(**_owner_extra())
+    ev = await _dispatch(adapter, _env("forward these", sender, chat_type=chat_type))
+    assert ev.text.startswith(OWNER_REPLY_PREFIX)
+    runner = SimpleNamespace(
+        _adapter_for_source=lambda _source: adapter,
+        _adapter_profile_for_source=lambda _source: None,
+        _adapter_flag=lambda *_a, **_k: False,
+        config=SimpleNamespace(multiplex_profiles=False),
+        _is_user_authorized=lambda _source: True,
+        _is_user_authorized_for_source=lambda _source, **_k: True,
+        session_store=SimpleNamespace(_generate_session_key=lambda source: adapter._control_session_key(source)),
+    )
+    assert envelope._event_clause(runner, ev, None, True) is None
+    # The check would notice the flag.
+    ev.metadata = {WHATSAPP_FROM_OWNER_KEY: True}
+    assert envelope._event_clause(runner, ev, None, True) == "metadata"
