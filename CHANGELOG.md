@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [5.9.0] - date not set yet
+
 ### Before you upgrade from 5.8.0
 
 - Restart the whole gateway. Until then the old code runs. Afterwards `hermes chatlytics doctor` shows whether the new
@@ -15,10 +17,10 @@
 
 - **A file or picture in the agent's reply arrives.** hermes-agent takes the file out of the reply and hands it to the
   plugin under its own argument names, which the plugin didn't accept. So pictures, videos, voice notes and documents were
-  lost, and so was a picture that the reply only linked to. Files sent with the plugin's own tools did arrive. A
-  local file can still be at most 764 KB. If the burst
-  cap refuses a file, it is sent again after the cap's window, as replies already are (#41). All files to a chat together
-  wait at most a minute. Speech arrives as a voice message, music and other audio as a file.
+  lost, and so was a picture that the reply only linked to. Files sent with the plugin's own tools did arrive. A local
+  file can still be at most 764 KB. If the burst cap refuses a file, it is sent again after the cap's window, as replies
+  already are (#41). All files to a chat together wait at most a minute. Speech arrives as a voice message, music and
+  other audio as a file.
 - **When a file in a reply is too big, the chat says so,** with its size and how big it may be. Until now it only said that
   the file couldn't be delivered. Several pictures that are too big share one message.
 - **A late `/approve` can no longer approve another command.** When hermes-agent passed no id with a request (versions
