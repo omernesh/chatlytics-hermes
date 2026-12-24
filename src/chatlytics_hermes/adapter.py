@@ -108,7 +108,7 @@ from .stream import (
     run_stream_once,
 )
 from . import memory_strip, read_scope
-from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_send
+from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_bubble, post_send
 from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
 from .owner import (
     apply_owner_access,
@@ -216,6 +216,8 @@ _UNKNOWN_CONTROL_WARN_CAP: int = 64
 # a later turn — the TTL remains only as a hard bound for the send-time pop.
 _PROGRESS_BUBBLE_MAX: int = 100
 _PROGRESS_BUBBLE_TTL_S: float = 600.0
+# How long the end of a turn waits for the id of a bubble that is still being sent.
+_LATE_BUBBLE_WAIT_S = 5.0
 
 # v4.5.1 (review-d3 X20): default threshold (seconds) before the ONE
 # "working…" progress bubble fires. Was a magic 8.0 inline in __init__.
@@ -1113,6 +1115,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # an evicted (or never-seen) chat falls back to the primary bot.
         self._chat_bot: "OrderedDict[str, _BotConn]" = OrderedDict()
         self._owner_notes: "set[asyncio.Task[Any]]" = set()  # keeps the running ones alive
+        self._late_bubbles: "set[asyncio.Future[Any]]" = set()  # the same, for _delete_late_bubble
         # v4.1.5 (telegram-style onboarding): degraded "no-credential" state.
         # Set True by connect() when no auth token is configured. When True the
         # adapter has loaded (platform registered, tools callable) but has NO
@@ -2274,17 +2277,23 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # v4.7.4: shield the in-flight POST. If the timer is cancelled while
         # the server is posting the bubble, we must still learn its id -
         # otherwise it is an orphan nobody can ever drop/delete. On
-        # cancellation we wait the POST out, record the id, THEN re-raise.
-        post_task = asyncio.ensure_future(
-            _client.post("/api/v1/send", json=body)
-        )
+        # cancellation we wait for the POST, record the id, THEN re-raise.
+        # The turn is over then, so it waits only _LATE_BUBBLE_WAIT_S: after
+        # that a task of its own deletes the bubble once its id is known.
+        post_task = asyncio.ensure_future(post_bubble(_client, body))
         cancelled = False
         try:
             try:
                 response = await asyncio.shield(post_task)
             except asyncio.CancelledError:
                 cancelled = True
-                response = await post_task
+                try:
+                    response = await asyncio.wait_for(asyncio.shield(post_task), _LATE_BUBBLE_WAIT_S)
+                except (asyncio.TimeoutError, asyncio.CancelledError):
+                    late = asyncio.ensure_future(self._delete_late_bubble(chat_id, post_task))
+                    self._late_bubbles.add(late)
+                    late.add_done_callback(self._late_bubbles.discard)
+                    raise
         except httpx.RequestError as exc:
             logger.debug(
                 "progress bubble transport error for chat %s: %s", chat_id, exc
@@ -2302,9 +2311,22 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             if cancelled:
                 raise asyncio.CancelledError()
 
+    async def _delete_late_bubble(self, chat_id: str, post_task: "asyncio.Future[Optional[httpx.Response]]") -> None:
+        """Delete a bubble whose turn ended before the server said its id. Never raises."""
+        try:
+            response = await post_task
+            payload = response.json() if response is not None and response.status_code == 200 else None
+        except (httpx.RequestError, ValueError):
+            return
+        message_id = self._extract_message_id(payload)
+        if message_id:
+            await self._delete_progress_bubble(chat_id, message_id)
+
     async def _record_bubble_response(
-        self, chat_id: str, owner: Optional[str], response: httpx.Response
+        self, chat_id: str, owner: Optional[str], response: Optional[httpx.Response]
     ) -> None:
+        if response is None:
+            return
         if response.status_code != 200:
             logger.debug(
                 "progress bubble send returned HTTP %d for chat %s",
@@ -4379,6 +4401,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             with contextlib.suppress(asyncio.CancelledError):
                 await self._poll_task
             self._poll_task = None
+
+        # Their clients are about to close, and a later request would open new ones that nothing closes.
+        for late in list(self._late_bubbles):
+            late.cancel()
 
         # v4.6.0 (MULTIBOT): tear down every EXTRA bot (index >= 1). The
         # primary's task is self._poll_task, cancelled above, and its client
