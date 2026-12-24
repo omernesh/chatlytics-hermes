@@ -283,6 +283,36 @@ async def test_a_failed_save_is_tried_again_later(tmp_path: Path, monkeypatch: p
     assert "a" in unacked.Unacked(path)
 
 
+async def test_a_failed_save_survives_a_reconnect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(unacked, "RETRY_S", 0.05)
+    path = tmp_path / "x.json"
+    real = unacked.small_files.write_json
+    old = unacked.Unacked(path)
+    old.add("a")
+    old.save()
+    old.add("b")
+    old.acked("a")
+
+    def full(*_a: Any) -> None:
+        raise OSError("full")
+
+    monkeypatch.setattr(unacked.small_files, "write_json", full)
+    old.save()
+    new = unacked.Unacked(path)
+    assert "b" in new and "a" not in new
+    monkeypatch.setattr(unacked.small_files, "write_json", real)
+    await _until(lambda: "b" in _on_disk(path))  # the new one goes on trying
+    assert "a" not in _on_disk(path)
+
+
+def _on_disk(path: Path) -> unacked.Unacked:
+    """What another process would read."""
+    copy = path.with_name("copy.json")
+    copy.write_bytes(path.read_bytes())
+    unacked._latest.pop(str(copy), None)
+    return unacked.Unacked(copy)
+
+
 async def test_an_older_table_does_not_write_over_the_newest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "x.json"
     old = unacked.Unacked(path)

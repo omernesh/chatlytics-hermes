@@ -54,8 +54,13 @@ class Unacked:
         self._retry: Optional[asyncio.TimerHandle] = None
         if path is None:
             return
+        before = _latest.get(str(path))
         _latest[str(path)] = self
         small_files.sweep(path)
+        if before is not None and before._changed:  # its file is older than what it knew
+            self._at, self._changed = dict(before._at), True
+            self._later()
+            return
         try:
             stored = json.loads(path.read_text(encoding="utf-8"))
             now = time.time()
