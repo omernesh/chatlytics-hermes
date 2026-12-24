@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -55,6 +55,7 @@ class ChatlyticsClient:
         self._api_key: str = api_key
         self.timeout: float = float(timeout)
         self.media_paused_until: Dict[str, float] = {}  # by media type, time.monotonic(); see pictures.py
+        self.media_held: List[Tuple[float, float]] = []  # when each recent download ended, and how long it took
         self._headers: Dict[str, str] = {
             "Authorization": f"Bearer {api_key}",
             "User-Agent": user_agent,

@@ -370,3 +370,44 @@ async def test_the_installed_host_admits_a_message_with_a_file(kind: str, mime: 
     event = await _run(Server(_ok(body, mime)), _file(kind, mime))
     assert len(event.media_urls) == 1
     assert envelope._media_clause(event) is None and envelope._native_metadata(event) == {}
+
+
+@pytest.mark.parametrize("mime, body", [("image/png", b"not a picture"), ("image/svg+xml", b"<svg xmlns='x'/>")])
+async def test_a_document_that_only_claims_to_be_a_picture_is_a_plain_file(mime: str, body: bytes) -> None:
+    """Handed over as a picture it goes to the model, whose provider can refuse the whole turn."""
+    event = await _run(Server(_ok(body, mime)), _file("document", mime))
+    [path] = event.media_urls
+    assert event.media_types == ["application/octet-stream"]
+    assert path.endswith(".bin") and Path(path).read_bytes() == body
+
+
+async def test_a_real_picture_sent_as_a_document_is_a_picture() -> None:
+    from gateway.platforms import base
+
+    event = await _run(Server(_ok()), _file("document", "image/jpeg"))
+    [path] = event.media_urls
+    assert event.media_types == ["image/jpeg"] and Path(path).parent == Path(base.get_image_cache_dir())
+
+
+async def test_many_slow_files_hold_the_bot_up_only_so_long(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each is within its own limit, so none starts the pause."""
+    async def slow(_request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.1)
+        return _ok()
+
+    monkeypatch.setattr(pictures, "HOLD_S", 0.25)
+    a = _adapter(media_coalesce_ms=0)
+    server = Server(*[slow] * 10)
+    a._client = server.client()
+    events = _record(a)
+    began = asyncio.get_running_loop().time()
+    for i in range(10):
+        await a._dispatch_envelope(_picture(message_id=f"album-{i}"))
+    assert asyncio.get_running_loop().time() - began < 0.8  # 1 s without the limit
+    assert len(events) == 10 and 1 <= len(server.requests) <= 3
+    assert events[0].media_urls and not events[-1].media_urls and "could not be loaded" in events[-1].text
+
+    a._client.media_held.clear()  # 30 seconds later
+    a._client.media_paused_until.clear()
+    await a._dispatch_envelope(_picture(message_id="later"))
+    assert events[-1].media_urls

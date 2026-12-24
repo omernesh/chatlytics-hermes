@@ -29,6 +29,8 @@ _RETRY_AFTER_S = 0.5
 # After one file took too long, this bot's next ones of that kind aren't tried for a while, or a slow server would
 # cost BUDGET_S for each picture of an album.
 PAUSE_S = 30.0
+# And however fast or slow they are, all files together hold up one bot this long in any PAUSE_S.
+HOLD_S = 6.0
 MAX_BYTES = 25 * 1024 * 1024
 # The envelope's media_type, and what the agent is told it is.
 _NOUN = {"image": "picture", "video": "video", "document": "file"}
@@ -85,7 +87,14 @@ async def _to_file(client: Any, message_id: str, kind: str) -> Tuple[str, str]:
     if kind == "video" and mime.startswith("video/"):
         return await asyncio.to_thread(cache_video_from_bytes, data, mimetypes.guess_extension(mime) or ".mp4"), mime
     if kind == "document":
-        # The server doesn't say the file's name. An image sent as a document is one to the host too, by its type.
+        if mime.startswith("image/"):
+            # By its type this goes to the model as a picture, and a provider can refuse the whole turn over one
+            # it can't read. The type is the sender's word, so the host's own check of the bytes decides.
+            try:
+                return await asyncio.to_thread(cache_image_from_bytes, data, _EXT.get(mime, ".jpg")), mime
+            except ValueError:
+                mime = "application/octet-stream"  # an SVG or junk: a file the agent is told about
+        # The server doesn't say the file's name.
         name = "document" + (mimetypes.guess_extension(mime) or ".bin")
         return await asyncio.to_thread(cache_document_from_bytes, data, name), mime
     if kind != "image" or not mime.startswith("image/"):
@@ -132,7 +141,14 @@ async def attach_file(event: Any, env: Mapping[str, Any], client: Any) -> Any:
     try:
         if began < client.media_paused_until.get(kind, 0.0):
             raise _NoFile("the server is too slow right now")
-        path, mime = await asyncio.wait_for(_to_file(client, mid, kind), BUDGET_S)
+        left = HOLD_S - sum(took for ended, took in client.media_held if began - ended < PAUSE_S)
+        if left <= 0:
+            raise _NoFile("too many files came at once, or the server is slow")
+        try:
+            path, mime = await asyncio.wait_for(_to_file(client, mid, kind), min(BUDGET_S, left))
+        finally:
+            ended = time.monotonic()
+            client.media_held = [h for h in client.media_held if ended - h[0] < PAUSE_S] + [(ended, ended - began)]
         why = ""
     except asyncio.TimeoutError:
         client.media_paused_until[kind] = time.monotonic() + PAUSE_S
