@@ -17,6 +17,9 @@
 - **An unsigned webhook can no longer put its own text into the system prompt (#60).** hermes-agent writes the
   raw chat and sender ids there. Without `CHATLYTICS_WEBHOOK_SECRET`, a webhook whose `chatId` or `senderId` isn't
   a WhatsApp id now gets a 400, and its `channel_prompt` is ignored. `channel_prompts` from `config.yaml` still apply.
+- **A contact's `/retry` can't repeat the owner's message (#25).** With a bot on the owner's own number, a contact's
+  `/retry` looked the same as the owner's. The plugin now repeats a summon only if the server says the owner sent the
+  command. With an older server, `/retry` of a summon does nothing.
 - **An edited message that is sent again is one turn (#57).** Edits skipped the duplicate check, because
   they carry the id of the message they edit. The server's routing time now tells a copy from a new edit.
 - **A message whose answer got lost is no longer sent twice (#2).** Every send now carries an id, and a repeat uses

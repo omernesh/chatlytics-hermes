@@ -46,7 +46,7 @@ map in `adapter.py` — `_CONTROL_ACTION_HANDLERS`):
 |------------|----------------|----------------------|
 | `/new` | `new_conversation` | Resets the chat's Hermes conversation via the gateway runner's own /new machinery (interrupt in-flight turn, clear queued work, evict the cached agent, rotate the session-store entry); falls back to `session_store.reset_session(...)`, then to a logged no-op. The destructive-slash confirm gate is deliberately bypassed — the chatlytics server owns the user-facing command UX. |
 | `/stop` | `stop` | Real cancellation via the runner's `_interrupt_and_clear_session` (interrupts the live agent turn, drops pending/queued work); the adapter-local fallback signals the per-session interrupt event + drops the pending slot and logs clearly what could NOT be cancelled. |
-| `/retry` | `retry_last` | Re-dispatches the chat's last user message through the normal inbound path, from a bounded per-chat last-message memo (LRU, 128 chats). In a group, only the member who wrote that message can repeat it. No memo → log + ignore. |
+| `/retry` | `retry_last` | Re-dispatches the chat's last user message through the normal inbound path, from a bounded per-chat last-message memo (LRU, 128 chats). In a group, only the member who wrote that message can repeat it. A summon, or another message by the owner in a chat with someone else, is repeated only when the server says the owner sent the `/retry` (`trigger_actor: "owner"`). No memo → log + ignore. |
 | `/approve` `/deny` `/answer` (owner DM) | `question_resolved` | Resolves a pending owner-DM approval/clarify question — see [approvals.md](approvals.md). |
 
 Other conversation commands (e.g. `/usage`, `/sethome`) are handled

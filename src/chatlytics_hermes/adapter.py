@@ -114,6 +114,7 @@ from .owner import (
     apply_owner_access,
     apply_owner_tagging,
     canonical_identity,
+    is_owner,
     neutralize_event_text,
     reauthorize_owner_role,
     report_gateway_refusal,
@@ -804,6 +805,19 @@ def _same_sender(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     """True when both envelopes name the same WhatsApp user. An id that can't be read matches nobody."""
     who = canonical_identity(one.get("sender_jid"))
     return who is not None and who == canonical_identity(other.get("sender_jid"))
+
+
+def _runs_as_owner_elsewhere(memo: Mapping[str, Any], extra: Any) -> bool:
+    """Would a replay of this DM message run as the owner, in a chat with someone else?
+
+    A summon always does. So does an owner's message in that chat that lacks the summon mark (see
+    owner.is_owner_dm). A group's messages have their own check, by sender.
+    """
+    if memo.get("trigger_source") == FROM_ME:
+        return True
+    chat = memo.get("entity_jid")
+    return memo.get("chat_type") == "dm" and is_owner(memo.get("sender_jid"), "dm", extra, chat) and not is_owner(
+        chat, "dm", extra, chat)
 
 
 def _with_retry_opt_in(memo: Mapping[str, Any], retry: Mapping[str, Any]) -> Dict[str, Any]:
@@ -3118,9 +3132,11 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
             { kind: "control",
               action: "new_conversation" | "stop" | "retry_last",
-              bot_token, session_id, chat_type, entity_jid, sender_jid, ts }
+              bot_token, session_id, chat_type, entity_jid, sender_jid, ts,
+              trigger_actor?: "owner" | "contact" | "api" }
 
-        The chat key is ``entity_jid``. Unknown actions are logged once and
+        The chat key is ``entity_jid``. ``trigger_actor`` says who gave the command; missing or
+        unknown counts as ``contact`` (issue #25). Unknown actions are logged once and
         IGNORED (forward-compat) — never dispatched as message text.
         """
         chat_id = env.get("entity_jid")
@@ -3386,6 +3402,16 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             logger.warning(
                 "control retry_last: refused to replay a summoned turn for chat %s "
                 "from another session",
+                chat_id,
+            )
+            return
+        # Issue #25: the session doesn't say who typed it. For a bot on the owner's own session a contact's /retry
+        # arrives on that session too, so the server says who sent the command. DO NOT treat a missing or
+        # unknown ``trigger_actor`` as the owner: an older server doesn't send it, and that is a contact here.
+        if _runs_as_owner_elsewhere(memo, getattr(self.config, "extra", None) or {}) and env.get("trigger_actor") != "owner":
+            logger.warning(
+                "control retry_last: refused to replay the owner's message in chat %s: the server doesn't say "
+                "that the owner sent the /retry",
                 chat_id,
             )
             return
