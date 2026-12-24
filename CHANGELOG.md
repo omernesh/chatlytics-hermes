@@ -10,6 +10,9 @@
   so after a stop in that moment nobody answered it. It is now acknowledged once hermes-agent has it. Otherwise the
   server sends it again after the start. If a message behind it was already answered, it isn't answered again.
 - **An approval or `/stop` that was cut off by a lost connection now runs again** when the server sends it again.
+- **A late `/approve` can no longer approve another command.** When hermes-agent sent no id for a request (0.14), the
+  answer to a timed-out one went to the oldest request still open in that session. It now reaches the request you were
+  shown, or none, and you get a message that nothing was approved.
 
 ### Added
 

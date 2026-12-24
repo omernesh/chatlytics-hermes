@@ -54,7 +54,12 @@ class** and calls it when a dangerous command is pending. The adapter:
 3. On 201, returns `SendResult(success=True, message_id=request_id)` — the
    runner waits. When the owner's `/approve` or `/deny` arrives, the
    resolution maps approved→`"once"` / anything-else→`"deny"` into
-   `tools.approval.resolve_gateway_approval(session_key, choice)`.
+   `tools.approval.resolve_gateway_approval(session_key, choice, request_id=…)`.
+
+**An answer reaches the request the owner was shown, or none.** The plugin passes on the id that hermes-agent gives each
+request. hermes-agent 0.14 gives none, so there the plugin remembers the waiting request itself. When it has timed out,
+or can't be told from another one, nothing is approved, and the owner gets a message that says so. The server's own
+"approved" only means that it passed the answer on.
 
 **Fail-closed:** an unresolved approval times out to **DENY**. Note that on
 POST failure the runner's typed-`/approve` text fallback is *effectively

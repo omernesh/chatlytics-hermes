@@ -706,6 +706,13 @@ def _coalesce_window_s(env_name: str, extra: Dict[str, Any], key: str, default_m
     return max(0, min(ms, max_ms)) / 1000.0
 
 
+_SAY_TIMEOUT_S = 10.0
+_APPROVAL_TOO_LATE = (
+    "⚠️ Nothing was approved. The request you answered is no longer open, or I can't tell it from another one. "
+    "If the command is still needed, ask me again."
+)
+
+
 class _Held(NamedTuple):
     """An event waiting for a follow-up."""
 
@@ -3814,7 +3821,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         runner, so an unresolved approval times out to deny (fail-closed).
         The WARNING below documents this for operators.
         """
-        cmd = command or ""
+        cmd = cmd_shown = command or ""
         if len(cmd) > _QUESTION_COMMAND_MAX_CHARS:
             cmd = cmd[:_QUESTION_COMMAND_MAX_CHARS] + "…"
         text = f"{description}:\n{cmd}"
@@ -3828,6 +3835,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 "kind": "approval",
                 "session_key": session_key,
                 "approval_request_id": request_id,
+                "approval_entry": None if request_id else self._shown_approval(session_key, cmd_shown, description),
                 "clarify_id": None,
                 "future": None,
                 "chat_id": chat_id,
@@ -4044,6 +4052,53 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             return answer
         return None
 
+    def _shown_approval(self, session_key: str, command: str, description: str) -> Any:
+        """The host's own request behind a prompt without an id (hermes-agent 0.14), or None.
+
+        The host queues the request just before it asks, so this is the newest one with this text that no other
+        question stands for.
+        """
+        try:
+            queue = list(host_attr(APPROVAL, "_gateway_queues").get(session_key) or [])
+        except Exception:  # noqa: BLE001 -- another host: the answer is refused then
+            return None
+        taken = [e.get("approval_entry") for e in self._pending_questions.values()]
+        for item in reversed(queue):
+            data = getattr(item, "data", None) or {}
+            if (data.get("command"), data.get("description")) == (command, description) and not any(
+                item is other for other in taken
+            ):
+                return item
+        return None
+
+    @staticmethod
+    def _answer_shown_approval(session_key: str, item: Any, choice: str) -> int:
+        """Answer exactly this request, if it still waits. Returns how many were answered, as the host's resolver does."""
+        if item is None:
+            return 0
+        with host_attr(APPROVAL, "_lock"):
+            queues = host_attr(APPROVAL, "_gateway_queues")
+            queue = queues.get(session_key) or []
+            if not any(item is other for other in queue):
+                return 0
+            queue[:] = [other for other in queue if other is not item]
+            if not queue:
+                queues.pop(session_key, None)
+            item.result = choice
+            item.event.set()
+        return 1
+
+    async def _say(self, chat_id: Any, text: str) -> None:
+        """A notice of the plugin's own. Unlike :meth:`send`, it leaves the chat's progress bubble alone. Never raises."""
+        try:
+            body, problem = self._build_send_body(chat_id, text, None)
+            if body is None:
+                logger.warning("could not send a notice: %s", problem)
+                return
+            await asyncio.wait_for(post_send(self._client_for_turn(chat_id, None), body), _SAY_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("could not send a notice (%s)", type(exc).__name__)
+
     async def _control_question_resolved(self, env: Dict[str, Any]) -> None:
         """Handle a ``question_resolved`` control envelope from the owner DM.
 
@@ -4106,24 +4161,25 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                         request_id,
                     )
                     return
-                # Without the host's id the resolver takes the session's
-                # oldest approval, which may be a different command. A host
-                # that never sends an id keeps that behaviour.
+                # DO NOT call the resolver without the host's id: it then answers the session's oldest
+                # request, which may be another command, one the person was never shown.
+                session_key = entry.get("session_key") or ""
                 host_request_id = entry.get("approval_request_id")
-                resolved_count = resolve_gateway_approval(
-                    entry.get("session_key") or "",
-                    choice,
-                    **({"request_id": host_request_id} if host_request_id else {}),
-                )
+                if host_request_id:
+                    resolved_count = resolve_gateway_approval(session_key, choice, request_id=host_request_id)
+                else:
+                    resolved_count = self._answer_shown_approval(session_key, entry.get("approval_entry"), choice)
                 if resolved_count == 0:
                     logger.warning(
                         "question_resolved %s: resolution %r mapped to %r but "
                         "resolved_count=0 — the gateway-side approval already "
-                        "timed out",
+                        "timed out, or can't be told from another one; nothing was approved",
                         request_id,
                         resolution,
                         choice,
                     )
+                    if choice == "once":  # the server has already told the owner "approved"
+                        await self._say(env.get("entity_jid"), _APPROVAL_TOO_LATE)
                 else:
                     logger.info(
                         "question_resolved %s: approval %s by owner "
