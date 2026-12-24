@@ -21,7 +21,7 @@ from tests.test_setup_check import home  # noqa: F401
 
 pytest.importorskip("hermes_cli.config")
 from chatlytics_hermes import doctor  # noqa: E402
-from chatlytics_hermes.setup import _KEY, _PLACES, _has_received, _restart_gateway, owner_ids, setup  # noqa: E402
+from chatlytics_hermes.setup import _KEY, _PLACES, _has_received, _restart_gateway, add_owner, owner_ids, setup  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -211,18 +211,37 @@ def test_after_five_wrong_codes_it_says_that_codes_are_locked(new: Path) -> None
     assert done == 0 and "for up to an hour" in last and not doctor.owner_setting().count(SECOND)
 
 
-def test_when_the_host_doesnt_take_the_owner_it_says_what_to_do(new: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("error", [SystemExit(1), RuntimeError("broken YAML"), OSError("read-only")])
+def test_when_the_host_doesnt_take_the_owner_it_says_what_to_do(
+    new: Path, monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
     from gateway.pairing import PairingStore
 
     _run(new, "15550001111", "y")
     code = PairingStore().generate_code("chatlytics", SECOND, "Me")
 
     def refuse(*_args: Any) -> None:
-        raise SystemExit(1)
+        raise error
 
     monkeypatch.setattr("hermes_cli.config.set_config_value", refuse)
     done, said = _run(new, code)
     assert done == 1 and f"Add {SECOND} to allow_admin_from" in said
+
+
+def test_a_broken_config_yaml_is_left_as_it_is(new: Path) -> None:
+    (new / "config.yaml").write_text("model: [m\n")
+    done, said = _run(new, "15550001111", "y")
+    assert done == 1 and "Add 15550001111@c.us to allow_admin_from" in said
+    assert (new / "config.yaml").read_text() == "model: [m\n"
+
+
+def test_a_write_that_the_gateway_doesnt_see_is_undone(new: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = "# mine\n" + yaml.safe_dump({
+        "platforms": {"chatlytics": {"extra": {_KEY: [PHONE]}}}, "gateway": {"chatlytics": {_KEY: ["15550002222@c.us"]}}})
+    (new / "config.yaml").write_text(config)
+    monkeypatch.setattr(doctor, "owner_setting", lambda: [PHONE])
+    assert add_owner([SECOND]) is False
+    assert (new / "config.yaml").read_text() == config
 
 
 def test_a_working_gateway_is_only_switched_after_a_yes(new: Path) -> None:

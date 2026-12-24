@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import logging
 import re
 import sqlite3
 import subprocess
@@ -22,6 +23,9 @@ from . import doctor
 from .owner import _coerce_ids
 
 _ID = re.compile(r"[1-9]\d{7,14}(@(c\.us|s\.whatsapp\.net))?|\d{5,20}@lid")  # a phone number has 8 to 15 digits
+
+
+logger = logging.getLogger(__name__)
 
 
 def owner_ids(answer: str) -> Optional[List[str]]:
@@ -86,13 +90,11 @@ _PLACES = ("platforms.chatlytics.extra", "platforms.chatlytics", "gateway.chatly
            "chatlytics.extra", "chatlytics", "gateway.platforms.chatlytics.extra", "gateway.platforms.chatlytics")
 
 
-def _owner_places() -> Dict[str, Any]:
+def _owner_places(config: Any) -> Dict[str, Any]:
     """Each place in ``config.yaml`` that names an owner, with what it holds."""
-    from hermes_cli.config import load_config
-
     found = {}
     for place in _PLACES:
-        block: Any = load_config()
+        block: Any = config
         for part in place.split("."):
             block = block.get(part) if isinstance(block, dict) else None
         if isinstance(block, dict) and block.get(_KEY):
@@ -105,8 +107,21 @@ def add_owner(new: List[str]) -> bool:
 
     hermes-agent reads several places. DO NOT write only to ``platforms.chatlytics.extra``: another one can win.
     """
-    from hermes_cli.config import set_config_value
+    try:
+        return _add_owner(new)
+    except Exception as exc:  # noqa: BLE001 -- broken YAML, a locked or read-only file; the caller says what to do
+        logger.warning("could not save the owner: %s", exc)
+        return False
 
+
+def _add_owner(new: List[str]) -> bool:
+    import yaml
+    from hermes_cli.config import get_config_path, set_config_value
+
+    path = get_config_path()
+    before = path.read_bytes() if path.exists() else None
+    # DO NOT leave a broken file to the host: 0.14 would replace it with the one setting.
+    places = _owner_places(yaml.safe_load(before or b""))
     now = doctor.owner_setting()
     old = now.split(",") if isinstance(now, str) else list(now) if isinstance(now, (list, tuple)) else [now]
     ids = list(dict.fromkeys(i for i in (str(o).strip() for o in old if o) if i))
@@ -115,9 +130,8 @@ def add_owner(new: List[str]) -> bool:
     def known() -> bool:
         return _coerce_ids(ids) <= _coerce_ids(doctor.owner_setting())
 
-    places = _owner_places()
     used = [place for place, value in places.items() if _coerce_ids(value) == _coerce_ids(now)]
-    for place in dict.fromkeys([*used, *_PLACES[:1], *places]):
+    for place in dict.fromkeys([*used, *_PLACES[:1]]):
         # The host refuses text where a list is. 0.14 stores a list as text, so there it becomes text.
         for value in ([json.dumps(ids)] if isinstance(places.get(place), list) else []) + [",".join(ids)]:
             # Its notices would only confuse: it says "may not read it" of places that it reads, checked below.
@@ -127,6 +141,11 @@ def add_owner(new: List[str]) -> bool:
                 set_config_value(f"{place}.{_KEY}", value)
             if known():
                 return True
+            # The gateway doesn't read this place, or another one wins. What was here before stays.
+            if before is None:
+                path.unlink(missing_ok=True)
+            elif path.read_bytes() != before:
+                path.write_bytes(before)
     return False
 
 
