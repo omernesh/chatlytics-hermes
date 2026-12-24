@@ -349,8 +349,8 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--token",
-        default=None,
-        help="Bot token (default: $CHATLYTICS_BOT_TOKEN / $CHATLYTICS_API_KEY)",
+        action="store_true",  # never a value: it would show in the process list and the shell history
+        help="Ask for a bot token to check, instead of using the one that is set",
     )
     parser.add_argument(
         "--plugins-dir",
@@ -359,9 +359,26 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def ask_secret(prompt: str) -> str:
+    try:
+        from hermes_cli.secret_prompt import masked_secret_prompt as ask
+    except ImportError:  # hermes-agent 0.14
+        from getpass import getpass as ask
+    return ask(prompt)
+
+
 def _run(args: argparse.Namespace) -> int:
     plugin_dir = Path(args.plugins_dir).expanduser() if args.plugins_dir else None
-    return doctor(base_url=args.base_url, token=args.token, plugin_dir=plugin_dir)
+    token = None
+    if args.token:
+        try:
+            token = ask_secret("Bot token: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            token = ""
+        if not token:
+            print("No token given.")
+            return 1
+    return doctor(base_url=args.base_url, token=token, plugin_dir=plugin_dir)
 
 
 def main(argv: Optional[List[str]] = None) -> int:

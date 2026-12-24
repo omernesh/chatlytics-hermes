@@ -115,3 +115,13 @@ def test_the_command_is_registered_and_returns_the_result(monkeypatch: pytest.Mo
     assert exit_.value.code == 1 and seen[0]["base_url"] == "http://x"
     with pytest.raises(SystemExit):
         parser.parse_args([])
+
+
+def test_a_token_is_asked_for_and_never_an_argument(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+    seen: List[Any] = []
+    monkeypatch.setattr(doctor_mod, "doctor", lambda **kw: seen.append(kw["token"]) or 0)
+    monkeypatch.setattr(doctor_mod, "ask_secret", lambda _prompt: " sk_bot_typed ")
+    assert doctor_mod.main(["--token"]) == 0 and doctor_mod.main([]) == 0
+    assert seen == ["sk_bot_typed", None]
+    monkeypatch.setattr(doctor_mod, "ask_secret", lambda _prompt: "")
+    assert doctor_mod.main(["--token"]) == 1 and len(seen) == 2
