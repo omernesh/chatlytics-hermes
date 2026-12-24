@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
@@ -252,3 +254,26 @@ async def test_disconnect_leaves_no_task_behind(
 )
 def test_two_ids_of_one_dm_count_as_the_same_chat(a: Any, b: Any, maybe: bool) -> None:
     assert lane._maybe_same_chat({"entity_jid": a}, {"entity_jid": b}) is maybe
+
+
+SERVER_LINE = json.loads((Path(__file__).parent / "fixtures" / "from-me-envelopes.json").read_text("utf-8"))[
+    "from_me_dm"]["text"].partition("\n")[0]
+
+
+@pytest.mark.parametrize("text", ["/reset", "/status", "/help", "/stop"])
+async def test_a_text_as_the_server_sends_it_is_no_command(server: FakeServer, download: Download, text: str) -> None:  # noqa: F811
+    """The server puts a line of its own before each text. A real /stop comes as a control."""
+    assert SERVER_LINE.startswith("[SECURITY:")
+    env = _envelope(OTHER, SESSION_A, f"{SERVER_LINE}\n{text}", "typed")
+    assert not lane.is_command(env)
+    a, log = _bot(server)
+    server.push(TOKEN_A, _file())
+    server.push(TOKEN_A, env)
+    await a.connect()
+    await _until(lambda: download.started)
+    await asyncio.sleep(0.2)
+    assert log == []
+    download.go.set()
+    await _until(lambda: len(log) == 2)
+    await a.disconnect()
+    assert log[1].endswith(text)

@@ -27,6 +27,9 @@ logger = logging.getLogger("chatlytics_hermes.lane")
 _CONTROLS = ("stop", "new_conversation", "question_resolved")
 _ENDING_CONTROLS = ("stop", "new_conversation")
 _ENDING_TEXTS = ("/stop", "/new", "/reset")
+# Only for a server that sends a text as it was typed. Chatlytics puts a line of its own before each text, so there none of
+# these match, and /stop, /new, /approve, /deny and /answer come as controls. DO NOT look behind that line: a sender
+# could then write a text that passes for a command.
 _TEXTS = _ENDING_TEXTS + ("/approve", "/deny", "/status", "/help")
 
 Frame = Dict[str, Any]
