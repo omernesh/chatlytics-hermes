@@ -6,6 +6,7 @@ installed hermes-agent make the call, so they fail when its names and the plugin
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import os
 import re
@@ -32,10 +33,25 @@ class Server:
         self.sent: List[Dict[str, Any]] = []
         self.refusals: List[str] = []
         self.status = 403
+        self.cap: Any = None  # a Clock turns the real rule on: 5 sends in any 60 s
+        self.arrived: List[Dict[str, Any]] = []
+        self.times: List[float] = []
+        self.refused = 0
+
+    async def aclose(self) -> None:
+        pass
 
     async def post(self, path: str, *, json: Any = None, **_options: Any) -> httpx.Response:
         self.sent.append(json)
         refused = self.refusals.pop(0) if self.refusals else None
+        if self.cap is not None:
+            if sum(t > self.cap.now - 60 for t in self.times) >= 5:
+                refused = _CAP
+                self.refused += 1
+            else:
+                self.times.append(self.cap.now)
+        if not refused:
+            self.arrived.append(json)
         return httpx.Response(
             self.status if refused else 200,
             json={"error": refused} if refused else {"ok": True, "messageId": "m1"},
@@ -65,6 +81,45 @@ def waits(monkeypatch: pytest.MonkeyPatch) -> List[float]:
         made.append(seconds)
 
     monkeypatch.setattr(adapter_module, "asyncio", SimpleNamespace(**{**vars(adapter_module.asyncio), "sleep": sleep}))
+    return made
+
+
+class Clock:
+    """Time that passes only while something sleeps."""
+
+    def __init__(self) -> None:
+        self.now, self.sleepers = 0.0, []
+
+    async def sleep(self, seconds: float) -> None:
+        if seconds <= 0:
+            return await _real_sleep(0)
+        done = asyncio.get_running_loop().create_future()
+        self.sleepers.append((self.now + seconds, len(self.sleepers), done))
+        asyncio.get_running_loop().call_later(0.001, self._wake)
+        await done
+
+    def _wake(self) -> None:
+        self.sleepers.sort()
+        if self.sleepers:
+            at, _, done = self.sleepers.pop(0)
+            self.now = max(self.now, at)
+            if not done.done():
+                done.set_result(None)
+
+    async def until(self, now: float) -> None:
+        await _real_sleep(0.01)  # what was started gets to its own sleep first
+        await self.sleep(now - self.now)
+
+
+_real_sleep = asyncio.sleep
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    made = Clock()
+    monkeypatch.setattr(
+        adapter_module, "asyncio", SimpleNamespace(**{**vars(adapter_module.asyncio), "sleep": made.sleep}))
+    monkeypatch.setattr(adapter_module, "time", SimpleNamespace(**{**vars(adapter_module.time), "monotonic": lambda: made.now}))
     return made
 
 
@@ -150,29 +205,104 @@ async def test_a_file_outside_the_allowed_folders_is_refused(
     assert [b for b in server.sent if "file" in b] == []
 
 
-async def test_a_file_refused_by_the_burst_cap_is_sent_after_its_window(
+async def _queue_done(adapter: ChatlyticsAdapter) -> None:
+    await asyncio.gather(*adapter._file_senders)
+    assert adapter._file_queues == {}
+
+
+async def _send(adapter: ChatlyticsAdapter, name: str, chat: str = CHAT_ID) -> Any:
+    return await adapter.send_document(chat_id=chat, file_path=f"https://example.com/{name}")
+
+
+async def test_a_refused_file_waits_without_holding_up_the_chat(
     adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, waits: List[float]
 ) -> None:
     file = tmp_path / "files" / "report.pdf"
     file.write_bytes(b"data")
     server.refusals = [_CAP]
     [result] = await _attach(adapter, file)
-    assert result.success and waits == [60.0] and len(server.sent) == 2
+    assert result.success and result.raw_response == {"queued": True}
+    assert waits == [] and len(server.sent) == 1
+    file.unlink()  # hermes-agent deletes a spoken reply right after it was sent
+    assert (await adapter.send(CHAT_ID, "next")).success
+    await _queue_done(adapter)
+    first, text, again = server.sent
+    assert text["text"] == "next" and again == first and round(waits[0]) == 60
 
 
-async def test_all_files_together_wait_for_one_window(
+async def test_twelve_files_all_arrive_in_order_and_leave_room_for_a_reply(
+    adapter: ChatlyticsAdapter, server: Server, clock: Clock
+) -> None:
+    server.cap = clock
+    names = [f"{n}.pdf" for n in range(12)]
+    for name in names:
+        assert (await _send(adapter, name)).success
+    await clock.until(130)
+    assert (await adapter.send(CHAT_ID, "a reply")).success
+    await _queue_done(adapter)
+    assert [os.path.basename(b["file"]["url"]) for b in server.arrived if "file" in b] == names
+    assert clock.now < 200
+
+
+async def test_two_chats_share_the_bots_pace(adapter: ChatlyticsAdapter, server: Server, clock: Clock) -> None:
+    server.cap = clock
+    for n in range(9):
+        await _send(adapter, f"{n}.pdf", CHAT_ID if n % 2 else "15550002222@c.us")
+    await _queue_done(adapter)
+    assert len(server.arrived) == 9 and server.refused == 2
+
+
+async def test_a_file_that_still_fails_is_named_in_the_chat(
+    adapter: ChatlyticsAdapter, server: Server, waits: List[float], tmp_path: Path
+) -> None:
+    file = tmp_path / "files" / "report.pdf"
+    file.write_bytes(b"data")
+    server.refusals = [_CAP, "broken"]
+    await _attach(adapter, file)
+    await _send(adapter, "second.pdf")
+    await _queue_done(adapter)
+    assert [b.get("text") or b["file"]["filename"] for b in server.sent] == [
+        "report.pdf", "report.pdf", "⚠️ I couldn't send `report.pdf`.", "second.pdf"]
+
+
+async def test_a_file_is_given_up_after_a_while(
+    adapter: ChatlyticsAdapter, server: Server, clock: Clock
+) -> None:
+    server.refusals = [_CAP] * 30
+    await _send(adapter, "a.pdf")
+    await _queue_done(adapter)
+    assert 900 <= clock.now < 1000 and len(server.sent) == 17
+
+
+async def test_an_unclear_delivery_is_not_repeated(
     adapter: ChatlyticsAdapter, server: Server, waits: List[float], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def send(chat: str = CHAT_ID) -> bool:
-        server.refusals = [_CAP]
-        return (await adapter.send_document(chat_id=chat, file_path="https://example.com/a.pdf")).success
+    server.refusals = [_CAP]
+    await _send(adapter, "a.pdf")
+    real = adapter_module.post_send
 
-    assert [await send(), await send(), await send()] == [True, False, False]
-    assert await send("15550002222@c.us")
-    assert waits == [60.0, 60.0]
-    later = adapter_module.time.monotonic() + 301
-    monkeypatch.setattr(adapter_module.time, "monotonic", lambda: later)
-    assert await send()
+    async def lost(client: Any, body: Any, **options: Any) -> Any:
+        if "file" in body:
+            raise adapter_module.DeliveryUnknown("no answer")
+        return await real(client, body, **options)
+
+    monkeypatch.setattr(adapter_module, "post_send", lost)
+    await _queue_done(adapter)
+    assert [b.get("text") for b in server.sent] == [None, "⚠️ I'm not sure that a file arrived."]
+
+
+async def test_the_queue_is_small(adapter: ChatlyticsAdapter, server: Server, clock: Clock) -> None:
+    server.refusals = [_CAP] * 40
+    results = [(await _send(adapter, f"{n}.pdf")).success for n in range(32)]
+    assert results == [True] * 30 + [False] * 2
+    await adapter.disconnect()
+    assert adapter._file_senders == set() and adapter._file_queues == {}
+
+
+async def test_the_tool_reports_the_cap_at_once(adapter: ChatlyticsAdapter, server: Server) -> None:
+    server.refusals = [_CAP]
+    result = await adapter.send_document(CHAT_ID, resource="https://example.com/a.pdf")
+    assert not result.success and adapter._file_queues == {}
 
 
 async def test_only_a_403_is_the_burst_cap(
