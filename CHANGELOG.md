@@ -28,7 +28,8 @@
   Such a turn now replies "I ran out of steps before I could finish this. Send another message and I'll
   continue." and the summary is not requested. Turns that keep their memory still get the summary.
 - **With two bots in one group, a reply leaves from the bot that was asked (#21).** When both bots got a message there,
-  the second took over the reply of the turn the first had started.
+  the second took over the reply of the turn the first had started. Needs hermes-agent 1.0.8; on an older one nothing
+  changes.
 - **Scheduled messages reach their chat again (#67).** A cron job that delivers without an agent, and
   any other send made while no gateway runs, failed with `_standalone_send() takes 1 positional
   argument but 3 were given`. The message now goes to the chat the job names, or to

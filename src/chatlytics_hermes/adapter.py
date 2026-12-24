@@ -85,6 +85,7 @@ from .diagnostics import (
 )
 from . import inbound as _inbound_module
 from .inbound import (
+    TURN_BOT_KEY,
     ChatOrder,
     delivery_key,
     forget_delivery,
@@ -865,7 +866,24 @@ class ChatlyticsLookupError(RuntimeError):
 _TURN_BOT: "contextvars.ContextVar[Tuple[Optional[str], Optional[str]]]" = contextvars.ContextVar(
     "chatlytics_turn_bot", default=(None, None)
 )
-_SOURCE_BOT_ATTR = "_chatlytics_bot"
+# hermes-agent 1.0.8 runs a session's queued messages in one task and lets the adapter set each one's own
+# state (``claim_admission_turn``). An older host can run them in one task without asking, so there the
+# bot is left unset and the per-chat map answers, as before #21. DO NOT set it there.
+_HOST_CLAIMS_ROWS = "_admission_raw" in getattr(_inbound_module.MessageEvent, "__dataclass_fields__", {})
+
+
+@contextlib.contextmanager
+def _turn_bot_bound(event: Any, raw: Any) -> Any:
+    """Everything sent to the event's chat in this block goes through the bot ``raw`` arrived on, if known."""
+    if not _HOST_CLAIMS_ROWS:
+        yield
+        return
+    bot = raw.get(TURN_BOT_KEY) if isinstance(raw, dict) else None
+    token = _TURN_BOT.set((getattr(getattr(event, "source", None), "chat_id", None), bot))
+    try:
+        yield
+    finally:
+        _TURN_BOT.reset(token)
 
 
 class _BotConn:
@@ -1435,19 +1453,27 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         while len(self._chat_bot) > _CHAT_BOT_BINDING_MAX:
             self._chat_bot.popitem(last=False)
 
-    async def _process_message_background(self, event: MessageEvent, *args: Any, **kwargs: Any) -> None:
-        """The host's body of one turn, run with the turn's bot set (chatlytics-hermes#21).
+    # chatlytics-hermes#21. Every place a turn starts sets the turn's own bot, as the host's Google Chat
+    # adapter does for its sender. DO NOT drop one: a queued message runs in a task that the message
+    # before it started, and would reply from that one's bot.
 
-        DO NOT move this to ``on_processing_start``: the host skips that hook for some senders, and a
-        queued message runs in the task of the turn before it, whose bot it would then keep. On a host
-        without this method nothing calls it, and the per-chat map answers.
-        """
-        source = getattr(event, "source", None)
-        token = _TURN_BOT.set((getattr(source, "chat_id", None), getattr(source, _SOURCE_BOT_ATTR, None)))
-        try:
+    async def handle_message(self, event: Any) -> None:
+        with _turn_bot_bound(event, getattr(event, "raw_message", None)):
+            await super().handle_message(event)
+
+    async def _process_message_background(self, event: Any, *args: Any, **kwargs: Any) -> None:
+        with _turn_bot_bound(event, getattr(event, "raw_message", None)):
             await super()._process_message_background(event, *args, **kwargs)
-        finally:
-            _TURN_BOT.reset(token)
+
+    def claim_admission_turn(self, event: Any, raw_message: Any) -> Any:
+        """The host's hook for one queued message: one task runs them all. No raw message after a restart."""
+        return _turn_bot_bound(event, raw_message)
+
+    async def on_processing_start(self, event: Any) -> None:
+        """A follow-up that runs inside the turn before it has only this. That turn's own scope ends it."""
+        raw = getattr(event, "raw_message", None)
+        if _HOST_CLAIMS_ROWS and isinstance(raw, dict) and raw.get(TURN_BOT_KEY):
+            _TURN_BOT.set((event.source.chat_id, raw[TURN_BOT_KEY]))
 
     def _conn_for_chat(self, chat_id: str) -> Optional["_BotConn"]:
         """The bot of the turn running here, else the one bound to ``chat_id``, else the primary."""
@@ -2611,8 +2637,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             self.register_chat_session(body["chatId"], body["session"])
         event = normalize_payload(body, self.platform, build_source=self.build_source)
         if conn is not None:
-            # On the source, which every later copy of the event shares.
-            setattr(event.source, _SOURCE_BOT_ATTR, conn.fp)
+            body[TURN_BOT_KEY] = conn.fp  # the event's raw_message, which every later copy shares
         # chatlytics-hermes#51: the same message from the webhook and the stream
         # is one turn. A /retry replay re-runs a message on purpose, so it is never a duplicate.
         dkey = delivery_key(
