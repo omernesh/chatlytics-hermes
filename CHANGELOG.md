@@ -68,6 +68,11 @@
   logged only at DEBUG. After 5 minutes without a stream the log now has an ERROR with the last failure,
   repeated every hour, and a WARNING when the bot receives again. `chatlytics_health` reports `down_s`,
   the seconds without a stream, for each bot.
+- **Ready for hermes-agent to drop its old module names (#48).** An owner's answer to an approval or a question,
+  and one check of a cut MCP tool name, imported modules by names that hermes-agent moved and keeps for a
+  limited time only. The plugin now uses the new names, and the old ones on an older host.
+- **The memory filter keeps hermes-agent's newer "Tool loop steer" note (#48).** On a memory tool's result, the
+  note was removed together with the whole result.
 - **Short `hermes` commands no longer log a failed import (#42).** With the plugin installed by pip,
   `hermes status`, `hermes gateway status` and others logged "importing hermes-agent's modules failed"
   each time they ran, because the host loads the package while it is itself half imported. The adapter
