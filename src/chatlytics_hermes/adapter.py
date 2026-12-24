@@ -109,6 +109,7 @@ from .stream import (
     run_stream_once,
 )
 from . import doctor, memory_strip, pictures, read_scope
+from .lane import Lane
 from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_bubble, post_send
 from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
 from .owner import (
@@ -1013,6 +1014,7 @@ class _BotConn:
         "own_session",
         "own_session_confirmed",
         "own_session_probe",
+        "lane",
     )
 
     def __init__(self, token: str, index: int) -> None:
@@ -1021,6 +1023,7 @@ class _BotConn:
         # reported (chatlytics INV-02). Plaintext never leaves this object.
         self.fp: str = _token_fingerprint(token, 8)
         self.client: Optional[ChatlyticsClient] = None
+        self.lane = Lane()
         # Display name from GET /api/v1/bot/me; falls back to the fingerprint
         # until the identity probe resolves it.
         self.label: str = f"bot fp={self.fp}"
@@ -2519,6 +2522,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     max_inflight=max_inflight,
                     should_run=lambda: self._running,
                     log_tag=tag,
+                    lane=conn.lane,
                 )
             except asyncio.CancelledError:
                 raise
@@ -3004,7 +3008,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # bot's token can't read.
         if admitted is not False and not is_summon and pictures.is_file(env):
             client = conn.client if conn is not None else self._client_for_chat(body["chatId"])
-            event = await pictures.attach_file(event, env, client)
+            # A /retry of a file isn't the stream's current envelope, so it has no say over the ones that wait.
+            with conn.lane.downloading() if conn is not None and not replay else contextlib.nullcontext() as cut:
+                event = await pictures.attach_file(event, env, client, cut=cut)
         progress["dispatched"] = True
         await self._handle_or_coalesce(event, env, conn, replay=replay)
 

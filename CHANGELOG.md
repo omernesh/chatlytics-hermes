@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Commands no longer wait while a file downloads.** A picture, video or document held up the bot's next messages for up
+  to 3 seconds, `/stop` in any chat included. `/stop`, `/new` and other harmless commands in another chat now run at once.
+  `/stop` or `/new` from the person who sent the file ends the download.
+
 ## [5.8.0] - 2026-12-26
 
 ### Before you upgrade from 5.7.0

@@ -124,13 +124,31 @@ def _message_id(env: Mapping[str, Any]) -> Optional[str]:
     return mid if isinstance(mid, str) and mid else None
 
 
-async def attach_file(event: Any, env: Mapping[str, Any], client: Any) -> Any:
+async def _unless_cut(loading: Any, cut: "Optional[asyncio.Future[None]]") -> Any:
+    """The result of ``loading``, or :class:`_NoFile` as soon as ``cut`` is done."""
+    if cut is None:
+        return await loading
+    task = asyncio.ensure_future(loading)
+    try:
+        await asyncio.wait({task, cut}, return_when=asyncio.FIRST_COMPLETED)
+        if not task.done():
+            raise _NoFile("a command came first")
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+async def attach_file(
+    event: Any, env: Mapping[str, Any], client: Any, *, cut: "Optional[asyncio.Future[None]]" = None,
+) -> Any:
     """``event`` with the file of ``env`` on this machine, and without the address in its text.
 
     DO NOT take the address from the text: a sender can type one there. The id comes from the envelope, and
     the client only talks to the bot's own server. DO NOT call this for an unsigned webhook, whose id is
     whatever the poster wrote. If the file can't be had, the turn runs anyway and its text says why.
-    Never raises, except when it is cancelled.
+    ``cut`` ends the download early (see lane.py). Never raises, except when it is cancelled.
     """
     mid = _message_id(env)
     kind = str(env.get("media_type"))
@@ -145,7 +163,7 @@ async def attach_file(event: Any, env: Mapping[str, Any], client: Any) -> Any:
         if left <= 0:
             raise _NoFile("too many files came at once, or the server is slow")
         try:
-            path, mime = await asyncio.wait_for(_to_file(client, mid, kind), min(BUDGET_S, left))
+            path, mime = await _unless_cut(asyncio.wait_for(_to_file(client, mid, kind), min(BUDGET_S, left)), cut)
         finally:
             ended = time.monotonic()
             client.media_held = [h for h in client.media_held if ended - h[0] < PAUSE_S] + [(ended, ended - began)]

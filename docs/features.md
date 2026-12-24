@@ -125,8 +125,11 @@ the agent where a video or document is saved.
 
 - The token and the file's address never go to the model.
 - A download goes only to the bot's own server and follows no redirect. It gets 3 seconds, with one more try after a
-  server error, and 25 MB. The bot's next messages wait meanwhile, `/stop` too, but for all files together no more
+  server error, and 25 MB. The bot's next messages wait meanwhile, but for all files together no more
   than 6 seconds in any 30. After one that took too long, that bot's files of the same kind are skipped for 30 seconds.
+- Commands don't wait: `/stop`, `/new`, `/reset`, `/approve`, `/deny`, `/answer`, `/status` and `/help` in another chat
+  run at once. `/stop` or `/new` from the person who sent the file ends the download, and that message says the file
+  could not be loaded.
 - hermes-agent doesn't count a message with a file as plain text. So it can't steer a turn that is already running,
   as a text message can.
 - hermes-agent removes the files from its cache after a day.
