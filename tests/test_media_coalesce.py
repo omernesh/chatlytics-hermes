@@ -28,6 +28,7 @@ def _adapter(**extra_over: Any) -> ChatlyticsAdapter:
         "bot_token": BOT_TOKEN,
         "inbound_mode": "longpoll",
         "media_coalesce_ms": WINDOW_MS,
+        "text_coalesce_ms": 0,  # texts have their own window: tests/test_text_coalesce.py
     }
     extra.update(extra_over)
     a = ChatlyticsAdapter(FakePlatformConfig(extra=extra))
@@ -89,7 +90,7 @@ async def test_media_alone_is_released_after_the_window() -> None:
     assert [e.text for e in events] == ["[media] video"]
 
 
-async def test_text_first_is_never_held() -> None:
+async def test_text_first_does_not_wait_for_media() -> None:
     a = _adapter()
     events = _record(a)
     await a._dispatch_envelope(_env("hello"))

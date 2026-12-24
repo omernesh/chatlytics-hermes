@@ -19,6 +19,7 @@ import pytest
 from chatlytics_hermes import read_scope
 from chatlytics_hermes.read_scope import pre_tool_call, transform_tool_result
 from chatlytics_hermes.trigger_context import SUMMON_TOKEN, render_trigger_context
+from tests._host_modules import host_module
 from tests.test_chat_read_scope import _bot  # noqa: F401
 from tests.test_owner_tagging import _dispatch
 from tests.test_read_scope_real_agent import (  # noqa: F401 -- the fixture
@@ -177,7 +178,7 @@ def test_why_the_plugin_checks_the_key_itself(real_check: Path, monkeypatch: pyt
     If this host behaviour changes, the check is still right. This pins why a connect error can't be trusted
     for a stdio server: the process runs, with no key from the host, and looks for its own.
     """
-    config = pytest.importorskip("tools.mcp_tool_config")
+    config = host_module("tools.mcp.transport", "tools.mcp_tool_config")
     monkeypatch.delenv(KEY_NAME)
     rendered = config._interpolate_env_vars({"LEXTROVE_API_KEY": "${LEXTROVE_LIMITED_API_KEY}"})
     assert "LEXTROVE_API_KEY" not in config._build_safe_env(rendered)
@@ -185,7 +186,7 @@ def test_why_the_plugin_checks_the_key_itself(real_check: Path, monkeypatch: pyt
 
 
 def test_the_documented_stanza_is_what_the_host_loads(real_check: Path) -> None:
-    config = pytest.importorskip("tools.mcp_tool_config")
+    config = host_module("tools.mcp.transport", "tools.mcp_tool_config")
     servers = config._load_mcp_config()
     assert set(servers) == {"lextrove", "lextrove_limited"}
     assert config._build_safe_env(servers["lextrove_limited"]["env"])["LEXTROVE_API_KEY"] == PLACEHOLDER
@@ -268,7 +269,7 @@ def test_other_tools_are_not_touched_on_a_turn_with_no_scope(real_check: Path) -
 
 
 def test_a_name_the_host_cut_is_known_by_the_registry(real_check: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    schema = pytest.importorskip("tools.mcp_tool_schema")
+    schema = host_module("tools.mcp.schema", "tools.mcp_tool_schema")
     registry = pytest.importorskip("tools.registry").registry
     server = "lextrove_limited_owner_session_of_a_very_long_name"
     cut = schema.mcp_prefixed_tool_name(server, "list_messages_with_a_long_name")
@@ -301,7 +302,7 @@ def test_a_registered_tool_of_another_toolset_is_not_taken_for_the_limited_serve
 
 
 def test_the_prefix_is_the_hosts(real_check: Path) -> None:
-    schema = pytest.importorskip("tools.mcp_tool_schema")
+    schema = host_module("tools.mcp.schema", "tools.mcp_tool_schema")
     assert schema.mcp_prefixed_tool_name("lextrove_limited", "list_messages") == f"{read_scope.summon_read_prefix()}list_messages"
 
 

@@ -79,6 +79,11 @@ The codes other than `limited_key_missing` and `limited_key_check_failed` are al
 
 What this can't see: the plugin can't tell a limited key from an unlimited one by its value, so a wrong key under the right name passes every check above. That is row K1. And the key is for one session: a summon on any other session gets Lextrove's 403 on the limited server, which also fails closed.
 
+### Images and voice notes
+
+The context line tells the agent to work from the text messages, and to open images, voice notes and other media
+only when the owner's message asks for them. It is an instruction, not a block: the media tools still work.
+
 ### Lextrove tools
 
 | Tool | On a summoned turn |
@@ -269,14 +274,14 @@ ERROR in the log.
 With `multiplex_profiles`, each profile has its own adapter, and a tool runs on the adapter of its own
 turn. A summon's tools find theirs by the scope key. If that adapter is gone, as after a disconnect or a
 restart, every `chatlytics_*` tool of the summon is refused and nothing is sent. An ordinary turn's tools
-find theirs by `HERMES_SESSION_PROFILE`:
+find theirs by `HERMES_SESSION_PROFILE`. A cron job has none, so its tools go by the home of the secret scope
+the host binds for the job, which is the home of the job's profile:
 
 | The turn | Several adapters live | One adapter live |
 |---|---|---|
 | Names a profile that has an adapter | That adapter | That adapter |
 | Names a profile with no adapter | Not connected | The last-connected adapter |
-| Names no profile, and the default profile's adapter is live | The default profile's, with a WARNING | The default profile's |
-| Names no profile, and the default profile's adapter isn't live | Not connected, with a WARNING | The last-connected adapter |
+| Can't be told whose it is | Not connected, with a WARNING | The last-connected adapter |
 
 "Not connected" is the tool's usual error, and nothing is sent. The WARNING names the tool, not its
 arguments. A summon doesn't use this table. A gateway with one adapter behaves as it did. The host's
@@ -284,13 +289,10 @@ arguments. A summon doesn't use this table. A gateway with one adapter behaves a
 
 What this still allows:
 
-- **A cron job names no profile**, because the host binds no session to it, and one gateway runs every
-  profile's jobs. A job of the default profile uses the default profile's adapter, whichever connected
-  last. A job of another profile can't be told apart from that, so it uses the default profile's bearer
-  too, or is not connected if the default profile has no adapter. The WARNING is how to find it.
 - **"One adapter live" is counted when the tool runs.** On a gateway of two bots, while one reconnects, its
   turn takes the other's bearer if the other connected last. If the other connected first the last-connected
-  entry is empty, and the turn is not connected.
+  entry is empty, and the turn is not connected. A cron job is the same: with one adapter live, a job of any
+  profile uses it.
 - **A `profile_routes` entry that moves bot A's turn to profile B, where B has an adapter, uses B's bearer.**
   The turn names B, so B's adapter is its own, and the hub moves its sends to B's number.
 

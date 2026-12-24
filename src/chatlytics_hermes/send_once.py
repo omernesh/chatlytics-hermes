@@ -23,6 +23,10 @@ VIDEO_TIMEOUT = httpx.Timeout(connect=10.0, read=150.0, write=60.0, pool=10.0)
 _LOOKUP_TIMEOUT = httpx.Timeout(10.0)
 
 _BACKOFF_S = (1.0, 3.0)  # one entry per repeat after a lost answer
+# One entry per repeat after an answer that says nothing about the message: long enough for a server restart.
+_NO_WORD_BACKOFF_S = (2.0, 5.0, 10.0, 20.0, 30.0)
+# A proxy's "I got no answer": the server may have had the message. A 503 means it never got there.
+_LOST_BEHIND_PROXY = frozenset({502, 504, 520, 522, 524})
 _IN_PROGRESS_WAITS = 12  # times the server's 5 s: a first attempt still running after that is given up on
 _IN_PROGRESS_WAIT_S = 5.0
 _MAX_WAIT_S = 10.0
@@ -80,8 +84,8 @@ async def post_send(client: Any, body: Dict[str, Any], *, timeout: Optional[http
     headers = {"Idempotency-Key": request_id}
     if timeout is None:
         timeout = VIDEO_TIMEOUT if body.get("type") == "video" else SEND_TIMEOUT
-    lost: Optional[str] = None  # the first answer that was lost, by exception name
-    repeats = waits = 0
+    lost: Optional[str] = None  # the first answer that was lost, by exception name or HTTP status
+    repeats = silent = waits = 0
     while True:
         try:
             response = await client.post("/api/v1/send", json=body, timeout=timeout, headers=headers)
@@ -101,8 +105,9 @@ async def post_send(client: Any, body: Dict[str, Any], *, timeout: Optional[http
         if code == "send_outcome_unknown":
             raise DeliveryUnknown("WhatsApp did not answer")
         wait = _wait_of(response) if response.status_code == 409 and code == "idempotency_in_progress" else None
-        if payload is None:
-            # A proxy in front of the server replaces the body of a 502, and with it "outcome unknown".
+        # A proxy in front of the server replaces the body of a 502, and with it "outcome unknown". And after a
+        # lost answer, a rate limit or server error can come before the server has looked at the id.
+        if payload is None or (lost and wait is None and (response.status_code == 429 or response.status_code >= 500)):
             found = await _look_up(client, request_id)
             status = found.get("status")
             if status == "unknown":
@@ -113,6 +118,19 @@ async def post_send(client: Any, body: Dict[str, Any], *, timeout: Optional[http
                 )
             if status == "in_progress":
                 wait = _IN_PROGRESS_WAIT_S
+            elif status != "not_found":
+                # No word on what became of it. DO NOT return this while ``lost`` is set: the host would send
+                # the message again under a new id.
+                if payload is None and response.status_code in _LOST_BEHIND_PROXY:
+                    lost = lost or f"HTTP {response.status_code}"
+                if silent < len(_NO_WORD_BACKOFF_S) and (lost or response.status_code >= 500):
+                    logger.warning("HTTP %d says nothing about a send; asking again with the same request id",
+                                   response.status_code)
+                    await _sleep(_NO_WORD_BACKOFF_S[silent])
+                    silent += 1
+                    continue
+                if lost:
+                    raise DeliveryUnknown(lost)
         if wait is None:
             return response
         if waits >= _IN_PROGRESS_WAITS:

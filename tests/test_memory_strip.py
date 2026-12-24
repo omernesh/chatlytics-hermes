@@ -1812,8 +1812,9 @@ def test_an_error_text_not_known_to_be_safe_is_replaced(error: Any) -> None:
     assert llm_request_middleware(request=out, turn_id="t") is None  # the next attempt changes nothing
 
 
-def test_a_guardrail_row_keeps_its_stop_text_and_loses_the_store() -> None:
-    tail = "\n\n[Tool loop hard stop: same_tool_failure_halt; count=5; Stopped memory: it failed 5 times this turn.]"
+@pytest.mark.parametrize("label", ["hard stop", "warning", "steer"])
+def test_a_guardrail_row_keeps_its_stop_text_and_loses_the_store(label: str) -> None:
+    tail = f"\n\n[Tool loop {label}: same_tool_failure_halt; count=5; Stopped memory: it failed 5 times this turn.]"
     request = _summoned("q")
     request["messages"] += _shaped_exchange("chat", "memory", FAILED_WRITE + tail)
     row = _run(request)["messages"][-1]["content"]

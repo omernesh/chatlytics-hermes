@@ -32,6 +32,7 @@ from chatlytics_hermes.tools import (
     chatlytics_unpin,
     chatlytics_unsend,
 )
+from tests._host_modules import host_module
 from tests.test_owner_tagging import BOT_TOKEN, _install_recorders, _lp_adapter
 from tests.test_trigger_context import ENVELOPES, OWNER, OWNER_SESSION, PEER
 
@@ -294,7 +295,7 @@ async def test_with_no_known_own_session_an_ordinary_body_is_what_it_was() -> No
     await adapter.send(PEER, "x")
     assert "session" not in hub.bodies[0][1]
     await adapter.send_typing(PEER)
-    assert hub.bodies[1] == ("/api/v1/typing", {"chatId": PEER, "duration": 3.0})
+    assert hub.bodies[1] == ("/api/v1/typing", {"chatId": PEER, "action": "start", "duration": 3.0})
 
 
 async def test_an_ordinary_envelope_teaches_the_connection_its_session() -> None:
@@ -864,7 +865,7 @@ async def test_typing_and_a_reaction_carry_the_envelopes_id() -> None:
     summon = await _summon_on_route(adapter, hub, ENVELOPES["from_me_dm"], conn)
     key = summon.source.thread_id
     await _in_turn(key, lambda: adapter.send_typing("+" + PEER_DIGITS))
-    assert hub.bodies[-1][1] == {"chatId": PEER, "duration": 3.0, "session": OWNER_SESSION}
+    assert hub.bodies[-1][1] == {"chatId": PEER, "action": "start", "duration": 3.0, "session": OWNER_SESSION}
     tool = _bound_tool(adapter, chatlytics_react, "chatlytics_react")
     await _in_turn(key, lambda: tool({"messageId": "true_x_y", "emoji": "ok", "chatId": PEER_DIGITS}))
     assert hub.bodies[-1][1]["session"] == OWNER_SESSION and hub.bodies[-1][1]["params"]["chatId"] == PEER
@@ -2077,7 +2078,7 @@ _LONG_SERVER = "a_very_long_operator_chosen_server_name_nothing_more"
 def mcp_tools() -> Any:
     """Register MCP tools in the host's real registry, under the name and toolset the host gives them."""
     registry = pytest.importorskip("tools.registry").registry
-    schema_module = pytest.importorskip("tools.mcp_tool_schema")
+    schema_module = host_module("tools.mcp.schema", "tools.mcp_tool_schema")
     names: List[str] = []
 
     def register(server: str, tool: str, description: str) -> str:

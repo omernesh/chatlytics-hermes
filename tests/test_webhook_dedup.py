@@ -30,6 +30,7 @@ def _adapter(**extra: Any) -> ChatlyticsAdapter:
         "webhook_host": "127.0.0.1",
         "webhook_port": unused_port(),
         "webhook_path": "/webhook",
+        "text_coalesce_ms": 0,
     }
     cfg.update(extra)
     return ChatlyticsAdapter(FakePlatformConfig(extra=cfg))
@@ -53,11 +54,17 @@ async def _post(adapter: ChatlyticsAdapter, payload: Dict[str, Any]) -> httpx.Re
         )
 
 
-def _msg(text: str, mid: str | None = None, chat: str = CHAT) -> Dict[str, Any]:
-    body: Dict[str, Any] = {"chatId": chat, "text": text, "senderId": "15550002222@c.us"}
-    if mid is not None:
-        body["messageId"] = mid
-    return body
+def _msg(text: str, mid: str = "", chat: str = CHAT) -> Dict[str, Any]:
+    """The body of the server's ``hermes`` webhook transform: these fields, and no session or ``edited``."""
+    return {
+        "chatId": chat, "text": text, "senderId": "15550002222@c.us", "senderName": "Dana", "messageId": mid,
+        "isGroup": chat.endswith("@g.us"), "timestamp": 1713484800, "platform": "whatsapp",
+    }
+
+
+def _hook(text: str, mid: str, session: str = BOT_SESSION, **more: Any) -> Dict[str, Any]:
+    """What the server posts to a bot's own ``webhook_url``: the stream's envelope and the event name."""
+    return {**_env(text, mid, session, **more), "event": "message"}
 
 
 def _record(adapter: ChatlyticsAdapter) -> List[Any]:
@@ -111,7 +118,7 @@ async def test_a_webhook_message_and_its_stream_redelivery_are_one_turn(mock_hea
     events = _record(adapter)
     await adapter.connect()
     try:
-        assert (await _post(adapter, {**_msg("hi there", "WAMID-9"), "session": BOT_SESSION})).status_code == 200
+        assert (await _post(adapter, _hook("hi there", "WAMID-9"))).status_code == 200
         await adapter._dispatch_envelope(
             {
                 "session_id": BOT_SESSION,
@@ -160,6 +167,7 @@ def _env(text: str, mid: str, session: str = BOT_SESSION, **more: Any) -> Dict[s
         "sender_jid": "15550002222@c.us",
         "text": text,
         "message_id": mid,
+        "dispatch": {"reason": "trigger-single", "god_mode": False},
         **more,
     }
 
@@ -169,10 +177,11 @@ async def test_an_edit_keeps_the_message_id_and_is_still_a_turn(mock_health) -> 
     events = _record(adapter)
     await adapter.connect()
     try:
-        await _post(adapter, _msg("meet at 5", "WAMID-E"))
-        await _post(adapter, {**_msg("meet at 6", "WAMID-E"), "edited": True})
+        await _post(adapter, _hook("meet at 5", "WAMID-E", ts=1000))
+        for _ in range(2):  # the edit and the forwarder's retry of it
+            await _post(adapter, _hook("meet at 6", "WAMID-E", edited=True, ts=2000))
         assert [e.text for e in events] == ["meet at 5", "meet at 6"]
-        await _post(adapter, _msg("meet at 5", "WAMID-E"))  # a retry of the original
+        await _post(adapter, _hook("meet at 5", "WAMID-E", ts=1000))  # a retry of the original
         assert len(events) == 2
     finally:
         await adapter.disconnect()
@@ -240,7 +249,7 @@ async def test_one_group_message_seen_by_two_sessions_is_two_turns_a_retry_is_on
     await adapter.connect()
     try:
         for session in ("sess-a", "sess-b", "sess-a"):
-            assert (await _post(adapter, {**_msg("hello", "WAMID-S"), "session": session})).status_code == 200
+            assert (await _post(adapter, _hook("hello", "WAMID-S", session))).status_code == 200
         assert len(events) == 2
         await adapter._dispatch_envelope(_env("hello", "WAMID-T", session="sess-a"))
         await adapter._dispatch_envelope(_env("hello", "WAMID-T", session="sess-b"))

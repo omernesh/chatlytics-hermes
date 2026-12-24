@@ -157,12 +157,12 @@ async def test_a_refused_edit_is_sent_plain_under_a_new_id(adapter, router) -> N
 
 @pytest.mark.parametrize(
     "status, outcome",
-    [("sent", "success"), ("unknown", "uncertain"), ("not_found", "retry"), (None, "retry")],
+    [("sent", "success"), ("unknown", "uncertain"), ("not_found", "retry")],
 )
 async def test_an_error_page_is_settled_by_asking_what_happened(adapter, router, status, outcome) -> None:
     route = router.post("/api/v1/send").mock(return_value=ERROR_PAGE)
     lookup = router.get(url__regex=r"/api/v1/send/\w+").mock(
-        return_value=ERROR_PAGE if status is None else httpx.Response(
+        return_value=httpx.Response(
             200, json={"success": True, "status": status, "outcome": {"ok": True, "message_id": "m-9"}}
         )
     )
@@ -175,6 +175,47 @@ async def test_an_error_page_is_settled_by_asking_what_happened(adapter, router,
     else:
         assert not result.success and result.retryable
     assert len(route.calls) == 1
+
+
+LOOKUP = r"/api/v1/send/\w+"
+RATE_LIMITED = httpx.Response(429, json={"error": "rate limited"})
+
+
+@pytest.mark.parametrize("page", [ERROR_PAGE, RATE_LIMITED, httpx.Response(503, json={"error": "starting"})])
+async def test_a_restart_during_a_send_does_not_send_it_twice(adapter, router, waits, page) -> None:
+    """Delivered, connection dropped, then nothing but error answers until the server is back."""
+    route = router.post("/api/v1/send").mock(side_effect=[httpx.ReadError(""), page, page, page, OK])
+    router.get(url__regex=LOOKUP).mock(return_value=page)
+    result = await adapter._send_with_retry(chat_id=CHAT, content="hello", base_delay=0)
+    assert result.success and result.message_id == "m-1"
+    assert len(set(keys(route))) == 1 and waits == [1.0, 2.0, 5.0, 10.0]
+
+
+@pytest.mark.parametrize("first", [httpx.ReadError(""), ERROR_PAGE])
+@pytest.mark.parametrize("bubble", [False, True])
+async def test_a_server_that_stays_away_after_a_lost_answer_leaves_it_unknown(adapter, router, waits, first, bubble):
+    route = router.post("/api/v1/send").mock(side_effect=[first, *[ERROR_PAGE] * 20])
+    router.get(url__regex=LOOKUP).mock(return_value=ERROR_PAGE)
+    if bubble:
+        adapter._store_progress_bubble(CHAT, "bubble-1")
+    result = await adapter._send_with_retry(chat_id=CHAT, content="hello", base_delay=0)
+    assert_never_sent_again(adapter, result)
+    assert len(set(keys(route))) == 1 and sum(waits) <= 70.0
+
+
+async def test_an_error_after_a_lost_answer_with_no_record_may_be_sent_again(adapter, router) -> None:
+    route = router.post("/api/v1/send").mock(side_effect=[httpx.ReadError(""), ERROR_PAGE])
+    router.get(url__regex=LOOKUP).mock(return_value=httpx.Response(200, json={"status": "not_found"}))
+    result = await adapter.send(CHAT, "hello")
+    assert result.retryable and len(route.calls) == 2
+
+
+async def test_a_proxy_without_a_server_behind_it_got_nothing(adapter, router) -> None:
+    page = httpx.Response(503, text="<html>no server</html>")
+    route = router.post("/api/v1/send").mock(return_value=page)
+    router.get(url__regex=LOOKUP).mock(return_value=page)
+    assert (await adapter.send(CHAT, "hello")).retryable
+    assert len(set(keys(route))) == 1
 
 
 # --- media, cron and tools -------------------------------------------------

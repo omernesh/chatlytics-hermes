@@ -153,7 +153,7 @@ async def test_send_typing_calls_typing_endpoint(
     assert typing_route.calls.last.request.headers.get("authorization") == EXPECTED_AUTH
     # Body shape.
     body = _json.loads(typing_route.calls.last.request.content)
-    assert body == {"chatId": CHAT_ID, "duration": 2.0}
+    assert body == {"chatId": CHAT_ID, "action": "start", "duration": 2.0}
     await adapter.disconnect()
 
 

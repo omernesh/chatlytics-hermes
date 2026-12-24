@@ -7,8 +7,6 @@ move on to agent.secret_scope.get_secret, then os.getenv.
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import sys
 import types
@@ -19,7 +17,7 @@ import respx
 from aiohttp.test_utils import unused_port
 
 from chatlytics_hermes import adapter, read_scope
-from tests._fixtures import FakePlatformConfig
+from tests._fixtures import FakePlatformConfig, signed_headers
 
 NAME = "CHATLYTICS_WEBHOOK_SECRET"
 SCOPED = ("gateway.platforms._shared", "get_scoped_secret")
@@ -156,10 +154,9 @@ async def test_webhook_secret_rejects_unsigned_accepts_signed(monkeypatch):
         try:
             async with httpx.AsyncClient(timeout=5.0) as c:
                 bad = await c.post(url, content=body, headers={"Content-Type": "application/json"})
-                sig = hmac.new(b"s3cret", body, hashlib.sha256).hexdigest()
                 ok = await c.post(
                     url, content=body,
-                    headers={"Content-Type": "application/json", "X-Chatlytics-Signature": sig},
+                    headers={"Content-Type": "application/json", **signed_headers("s3cret", body)},
                 )
         finally:
             await a.disconnect()

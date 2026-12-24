@@ -200,11 +200,12 @@ async def server():
     assert srv.longpoll_hits == [], "the retired long-poll routes were called"
 
 
-def _adapter(server: FakeServer, *, transport: Optional[str] = None, extra_tokens=None):
+def _adapter(server: FakeServer, *, transport: Optional[str] = None, extra_tokens=None, text_coalesce_ms: int = 0):
     extra: Dict[str, Any] = {
         "base_url": server.base_url,
         "bot_token": TOKEN_A,
         "inbound_mode": "longpoll",
+        "text_coalesce_ms": text_coalesce_ms,  # its own tests: test_text_coalesce.py
     }
     if transport:
         extra["transport"] = transport
@@ -340,6 +341,19 @@ async def test_stream_dedupes_on_env_id_and_still_acks(server: FakeServer) -> No
         await _until(lambda: (TOKEN_A, "cur-3") in server.acks)
         assert [e.text for e in events] == ["one", "two"]
         assert [c for _, c in server.acks] == ["cur-1", "cur-2", "cur-3"]
+    finally:
+        await a.disconnect()
+
+
+async def test_two_quick_texts_are_one_turn_and_both_are_acked(server: FakeServer) -> None:
+    a, events = _adapter(server, text_coalesce_ms=100)  # chatlytics-hermes#65
+    server.push(TOKEN_A, _envelope(CHAT_A, SESSION_A, "one", "m1"))
+    server.push(TOKEN_A, _envelope(CHAT_A, SESSION_A, "two", "m2"))
+    assert await a.connect()
+    try:
+        await _until(lambda: events)
+        assert [e.text for e in events] == ["one\ntwo"]
+        assert [c for _, c in server.acks] == ["cur-1", "cur-2"]
     finally:
         await a.disconnect()
 
@@ -634,7 +648,8 @@ async def test_multiplex_two_sockets_and_reply_bearer(server: FakeServer) -> Non
     server.push(TOKEN_B, _envelope(CHAT_B, SESSION_B, "to B", "mb"))
     assert await a.connect()
     try:
-        await _until(lambda: len(server.sends) == 2)
+        # The ack follows the reply, so wait for both acks too: seeing two replies is not enough.
+        await _until(lambda: len(server.sends) == 2 and len(server.acks) == 2)
         assert len(server.conns_for(TOKEN_A)) == 1 and len(server.conns_for(TOKEN_B)) == 1
         by_chat = {body["chatId"]: tok for tok, body in server.sends}
         assert by_chat == {CHAT_A: TOKEN_A, CHAT_B: TOKEN_B}
