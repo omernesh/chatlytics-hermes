@@ -424,3 +424,28 @@ async def test_a_file_that_changes_during_the_upload_fails_cleanly(
     assert server.sent == []
     monkeypatch.undo()
     assert (await adapter.send_document(CHAT_ID, resource=file)).success  # the connection is still usable
+
+
+@pytest.mark.parametrize("before", ["in progress", "error", "no answer"])
+async def test_an_upload_that_is_gone_after_a_first_try_may_have_been_sent(
+    adapter: ChatlyticsAdapter, server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_waits: None, before: str
+) -> None:
+    gone = web.json_response({"error": "upload_not_found", "code": "upload_not_found"}, status=410)
+    first = {"in progress": web.json_response({"code": "idempotency_in_progress"}, status=409),
+             "error": web.json_response({"error": "internal"}, status=500), "no answer": web.json_response({})}[before]
+    server.refusals = [first, gone]
+    if before == "no answer":
+        real, lost = adapter._client.post, [1]
+
+        async def post(*args: Any, **options: Any) -> httpx.Response:
+            answer = await real(*args, **options)
+            if lost:
+                lost.pop()
+                raise httpx.ReadTimeout("no answer")
+            return answer
+
+        monkeypatch.setattr(adapter._client, "post", post)
+    result = await adapter.send_document(CHAT_ID, resource=_file(tmp_path, "a.pdf", MB))
+    assert result.raw_response == {"delivery_uncertain": True} and not result.retryable
+    assert "may have been delivered" in result.error
+    assert len(server.uploads) == 1 and len(server.sent) == 2 and len(set(server.keys)) == 1
