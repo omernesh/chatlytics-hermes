@@ -437,6 +437,42 @@ def _read_file_sync(path: str) -> Tuple[bytes, str]:
         return fh.read(), os.path.basename(path) or "upload.bin"
 
 
+# A local file goes inside the JSON body of /api/v1/send as base64, and the server takes 1 MiB for the whole body.
+# The server's own number (chatlytics.ai src/media-limits.ts, inline_file_max_bytes). It has no upload route.
+INLINE_FILE_MAX_BYTES = 1024 * 1024 * 3 // 4 - 4096
+# That leaves about 5 KB for the caption and the rest, so a long caption can still go over. 1 KB is kept spare.
+_BODY_MAX_BYTES = 1024 * 1024 - 1024
+_BODY_TOO_LARGE = (
+    "Too large: the file and its caption are too long together. Nothing was sent. "
+    "Send the caption as a separate message, or make the file smaller."
+)
+
+
+def _json_size(body: Dict[str, Any]) -> int:
+    """Bytes of ``body`` as httpx sends it."""
+    return len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
+
+
+class FileTooLarge(ValueError):
+    """A local file the server would refuse. The message is for the agent: DO NOT tell it to put the file online."""
+
+    def __init__(self, size: int) -> None:
+        shown = f"{size / 1024 / 1024:.1f} MB" if size >= 1024 * 1024 else f"{-(-size // 1024)} KB"
+        super().__init__(
+            f"File too large: it is {shown}, and a local file can be at most {INLINE_FILE_MAX_BYTES // 1024} KB. "
+            "Nothing was sent. Make it smaller or, only if it is already online, send its link instead."
+        )
+
+
+def _read_inline_file(path: str) -> Tuple[bytes, str]:
+    """Like :func:`_read_file_sync`, but never reads more than the server takes."""
+    with open(path, "rb") as fh:
+        content = fh.read(INLINE_FILE_MAX_BYTES + 1)
+        if len(content) > INLINE_FILE_MAX_BYTES:
+            raise FileTooLarge(max(os.fstat(fh.fileno()).st_size, len(content)))
+    return content, os.path.basename(path) or "upload.bin"
+
+
 class _RemovedMethod:
     """Descriptor that raises ``AttributeError`` on access.
 
@@ -603,7 +639,9 @@ def _coerce_success_payload(
         err = (
             payload.get("error") if isinstance(payload, dict) else None
         ) or f"HTTP {status_code}"
-        return False, err
+        # The server's advice for a body over its limit (code payload_too_large): the error alone doesn't say what to do.
+        hint = payload.get("hint") if isinstance(payload, dict) and status_code == 413 else None
+        return False, f"{err}. {hint}" if isinstance(hint, str) and hint else err
     if isinstance(payload, dict) and status_code == 207 and payload.get("partial"):
         return False, (
             f"only {payload.get('chunks_sent', 'some')} of {payload.get('chunks', 'several')} parts of this message "
@@ -5208,6 +5246,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         """
         # Branch 1: raw bytes — inline as base64.
         if isinstance(resource, (bytes, bytearray)):
+            if len(resource) > INLINE_FILE_MAX_BYTES:
+                raise FileTooLarge(len(resource))
             name = upload_filename or "upload.bin"
             ctype = content_type or _guess_content_type(name)
             return {
@@ -5220,7 +5260,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         if isinstance(resource, Path):
             resolved = self._enforce_upload_allowlist(resource)
             content, basename = await asyncio.to_thread(
-                _read_file_sync, str(resolved)
+                _read_inline_file, str(resolved)
             )
             name = upload_filename or basename
             ctype = content_type or _guess_content_type(name)
@@ -5238,7 +5278,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         if isinstance(resource, str) and Path(resource).expanduser().exists():
             resolved = self._enforce_upload_allowlist(Path(resource))
             content, basename = await asyncio.to_thread(
-                _read_file_sync, str(resolved)
+                _read_inline_file, str(resolved)
             )
             name = upload_filename or basename
             ctype = content_type or _guess_content_type(name)
@@ -5296,6 +5336,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             # OR the allowlist is empty (default-deny). Distinct from a
             # generic OSError so the tool layer / operator can tell why.
             return SendResult(success=False, error=f"Permission denied: {exc}")
+        except FileTooLarge as exc:
+            return SendResult(success=False, error=str(exc))
         except ValueError as exc:
             # resource was neither a URL, a Path, nor an existing string path.
             return SendResult(success=False, error=f"Invalid resource: {exc}")
@@ -5328,6 +5370,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # for documents (the recipient sees this name on the attachment).
         if filename and media_kind in {"document", "image_file"}:
             body["filename"] = filename
+        if "data" in file_field and _json_size(body) > _BODY_MAX_BYTES:
+            return SendResult(success=False, error=_BODY_TOO_LARGE)
 
         logger.debug(
             "send_media (%s -> type=%s) -> /api/v1/send chatId=%s",

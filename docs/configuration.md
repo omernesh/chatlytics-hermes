@@ -247,6 +247,10 @@ When unset, every `filePath` upload returns
 URL-based uploads via `mediaUrl` are unaffected — only the local-file path
 is gated.
 
+**Size limit.** A local file can be at most 764 KB, because it travels inside the send request, which the server
+limits to 1 MB. A larger one isn't sent, and the agent is told so. A file sent as a link (`mediaUrl`) has the
+server's higher limit for its type.
+
 Recommended practice: point the allowlist at a dedicated upload directory
 that is OS-owned (mode `0700`), and pipe agent-produced files through that
 directory before invoking a media tool.
