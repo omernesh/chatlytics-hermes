@@ -1331,7 +1331,7 @@ LEXTROVE_RULES: Dict[str, Callable[[Mapping[str, Any], SummonScope], Optional[st
     "get_domain_analytics": _ANALYTICS,
     "get_sender_analytics": _ANALYTICS,
     "get_volume_analytics": _analytics_read({
-        "counts", "counts-daily", "counts-weekly", "counts-monthly", "hourly", "dow", "heatmap", "dm-group-ratio",
+        "counts", "counts-daily", "counts-weekly", "counts-monthly", "hourly", "dow", "heatmap",
     }),
 }
 

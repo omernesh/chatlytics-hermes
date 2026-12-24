@@ -283,7 +283,7 @@ def test_the_chat_filter_tools_follow_the_same_rule(name: str) -> None:
 
 CHAT_COUNTS = [
     *(("get_volume_analytics", e) for e in (
-        "counts", "counts-daily", "counts-weekly", "counts-monthly", "hourly", "dow", "heatmap", "dm-group-ratio")),
+        "counts", "counts-daily", "counts-weekly", "counts-monthly", "hourly", "dow", "heatmap")),
     *(("get_content_analytics", e) for e in ("distribution", "over-time", "trends", "media-volume")),
 ]
 
@@ -311,7 +311,7 @@ def test_counts_are_for_this_chat_and_session_only(name: str, endpoint: str, env
     assert _reason(_pre(tool, {k: v for k, v in args.items() if k != "session"})) == "session_missing"
 
 
-@pytest.mark.parametrize("endpoint", [None, "", "dashboard", "chat-report", "rankings", "COUNTS", "counts/../summary", "a-new-one"])
+@pytest.mark.parametrize("endpoint", [None, "", "dashboard", "chat-report", "rankings", "dm-group-ratio", "COUNTS", "counts/../summary", "a-new-one"])
 @pytest.mark.parametrize("name", ["get_volume_analytics", "get_content_analytics"])
 def test_an_analytics_endpoint_nobody_measured_is_refused(name: str, endpoint: Any) -> None:
     _open("from_me_group")
