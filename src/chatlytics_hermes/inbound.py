@@ -224,6 +224,10 @@ def bad_unsigned_field(body: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+# chatlytics-hermes#21: the fingerprint of the bot a message arrived on, in ``raw_message``.
+TURN_BOT_KEY = "_chatlytics_bot"
+
+
 def normalize_payload(
     body: Dict[str, Any],
     platform: Any,
@@ -257,6 +261,7 @@ def normalize_payload(
             "hermes-agent>=0.14,<1.0 is required for inbound normalization"
         )
 
+    body.pop(TURN_BOT_KEY, None)  # only adapter._dispatch_envelope may say which bot it was
     chat_id = str(body.get("chatId") or "")
     if not chat_id:
         raise ValueError("webhook payload missing required 'chatId'")
