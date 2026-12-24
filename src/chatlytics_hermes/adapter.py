@@ -108,6 +108,7 @@ from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
 from .owner import (
     apply_owner_access,
     apply_owner_tagging,
+    canonical_identity,
     neutralize_event_text,
     reauthorize_owner_role,
     report_gateway_refusal,
@@ -760,6 +761,12 @@ _SUMMONS_PER_CHAT_MAX = 16
 _ROUTE_EXPIRED = read_scope.ROUTE_EXPIRED
 _ROUTE_CLOSED_ERROR = read_scope.SummonRouteClosed.error
 _SUMMON_REFUSALS = {cls.error: cls.code for cls in (read_scope.SummonScopeLost, read_scope.SummonTargetUnclear)}
+
+
+def _same_sender(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """True when both envelopes name the same WhatsApp user. An id that can't be read matches nobody."""
+    who = canonical_identity(one.get("sender_jid"))
+    return who is not None and who == canonical_identity(other.get("sender_jid"))
 
 
 def _with_retry_opt_in(memo: Mapping[str, Any], retry: Mapping[str, Any]) -> Dict[str, Any]:
@@ -3236,6 +3243,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 "control retry_last: refused to replay a summoned turn for chat %s "
                 "from another session",
                 chat_id,
+            )
+            return
+        # Issue #23: a group shares one memo. The replay runs with the rights of whoever wrote the message, so
+        # anyone else's /retry would run an owner's words as the owner. DO NOT REMOVE.
+        if "dm" not in (env.get("chat_type"), memo.get("chat_type")) and not _same_sender(env, memo):
+            logger.warning(
+                "control retry_last: refused in chat %s: the last message there is someone else's", chat_id
             )
             return
         logger.info(

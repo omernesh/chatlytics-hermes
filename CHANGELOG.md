@@ -33,6 +33,9 @@
   `CHATLYTICS_HOME_CHANNEL` when it names none, and the token, URL, session and account also come
   from the platform's config. Attachments still need a running gateway: the result now says they were
   left out. A reply to a summoned turn is refused on this path.
+- **`/retry` in a group only repeats your own message (#23).** It repeated the group's last message whoever wrote it,
+  with that person's rights, so any member could run an owner's message again as the owner. If someone else wrote
+  last, `/retry` now does nothing and the log says why. DMs are unchanged.
 - **`hermes send -t chatlytics:<WhatsApp id>` accepts the id (#67)** on hosts that let a plugin
   declare its id format (hermes-agent 0.23 and later).
 - **A reply refused by the burst cap is no longer lost (#41)** on hosts whose `SendResult` has
