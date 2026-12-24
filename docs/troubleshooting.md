@@ -173,11 +173,11 @@ Without `CHATLYTICS_WEBHOOK_SECRET`, `chatId` and `senderId` must be WhatsApp id
 is refused. Your own test posts need real-looking ids too. In the same way a `chatType` must be `dm`, `group`,
 `channel`, `thread`, `newsletter` or `broadcast`, and a `mediaUrl` an http(s) address.
 
-### Local file upload returns "Permission denied: Local file uploads are disabled"
+### A local file isn't sent: "Permission denied: Refusing upload outside CHATLYTICS_UPLOAD_ALLOWED_ROOTS"
 
-`CHATLYTICS_UPLOAD_ALLOWED_ROOTS` is unset (default-deny) or the path is
-outside every allowed root. See the allowlist section in
-[configuration.md](configuration.md).
+That setting limits the folders files are sent from, and the file is in none of them. Add its folder, or remove the
+setting to send from any folder. See [configuration.md](configuration.md). Up to 5.8.0, an unset
+`CHATLYTICS_UPLOAD_ALLOWED_ROOTS` refused every local file ("Local file uploads are disabled").
 
 ### The bot receives nothing: `server has no stream route (HTTP 404)`
 

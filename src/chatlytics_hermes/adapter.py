@@ -19,7 +19,7 @@ Future phases:
   ``_keep_typing`` heartbeat. HERMES-15 (v3.0 BREAKING) collapsed
   the v2.0 ``send_image`` / ``send_image_file`` split into one
   unified ``send_image(chat_id, resource: str | Path | bytes, ...)``;
-  ``send_image_file`` is gone.
+  ``send_image_file`` takes the same, for hermes-agent.
 - HERMES-05 -- full Chatlytics tool surface via ``ctx.register_tool``
 
 The upstream import block is wrapped in ``try/except ImportError`` so
@@ -456,6 +456,18 @@ def _json_size(body: Dict[str, Any]) -> int:
     return len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
 
 
+def _is_speech(audio: Any, is_voice: Optional[bool]) -> bool:
+    """Whether audio from hermes-agent is speech. ``is_voice`` is its own mark, which 0.14 doesn't pass on."""
+    if is_voice or isinstance(audio, (bytes, bytearray)):
+        return True
+    path = str(audio or "").split("?", 1)[0]
+    # Its speech tool names a file tts_<time>, and marks it only on platforms that need Opus. This one doesn't:
+    # the server converts.
+    if os.path.basename(path).startswith("tts_"):
+        return True
+    return is_voice is None and path.lower().endswith((".ogg", ".opus"))
+
+
 class FileTooLarge(ValueError):
     """A local file the server would refuse. The message is for the agent: DO NOT tell it to put the file online."""
 
@@ -474,31 +486,6 @@ def _read_inline_file(path: str) -> Tuple[bytes, str]:
         if len(content) > INLINE_FILE_MAX_BYTES:
             raise FileTooLarge(max(os.fstat(fh.fileno()).st_size, len(content)))
     return content, os.path.basename(path) or "upload.bin"
-
-
-class _RemovedMethod:
-    """Descriptor that raises ``AttributeError`` on access.
-
-    Shadows an inherited base-class method so v3.0 BREAKING removals
-    surface as a clear migration error instead of silently inheriting
-    the base implementation. Used by :class:`ChatlyticsAdapter` to
-    block access to the removed ``send_image_file`` method (HERMES-15).
-
-    Compared to overriding ``__getattribute__``, the descriptor pays
-    its cost only at the removed-method's access site — all other
-    attribute lookups go through the normal C-level slot without
-    paying a per-access Python comparison.
-    """
-
-    def __init__(self, message: str) -> None:
-        self._message = message
-
-    def __get__(self, obj: Any, objtype: Any = None) -> Any:
-        raise AttributeError(self._message)
-
-    def __set_name__(self, owner: type, name: str) -> None:
-        # Stash the attribute name for nicer repr / introspection.
-        self._name = name
 
 
 # HERMES-10 (03-LOW-01 + PR-MED-01): webhook_path validation at __init__.
@@ -663,6 +650,10 @@ _BURST_CAP = re.compile(r"Send blocked: Burst cap reached \(\d+/\d+ in (\d+)s\)"
 _PARTIAL_ROUNDS = 3
 # The host sleeps at most this long itself; a longer wait makes it give the send up.
 _BURST_CAP_MAX_WAIT_S = 60.0
+_CAP_WAITS_PER_S = 300.0
+
+
+_Resource = Union[str, Path, bytes, bytearray]
 
 
 def _burst_cap_wait(status_code: int, error: Optional[str]) -> Optional[float]:
@@ -1348,14 +1339,17 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             _host_secret("CHATLYTICS_HOME_CHANNEL") or extra.get("home_channel")
         )
 
-        # HI-01 fix (HERMES-08): path allowlist for ``filePath`` uploads.
-        # Default-deny — when unset, ALL local-file uploads are rejected.
+        # The folders local files may be sent from (HERMES-08). Unset means no limit: which files
+        # a bot may send is up to hermes-agent and the operator.
         # Use OS pathsep separator (``:`` on POSIX, ``;`` on Windows).
         _roots_raw: str = (
             _host_secret("CHATLYTICS_UPLOAD_ALLOWED_ROOTS")
             or str(extra.get("upload_allowed_roots") or "")
         )
+        self._cap_waits: Dict[str, Tuple[float, float]] = {}  # chat: since when, seconds waited
         self.upload_allowed_roots: List[Path] = []
+        # Set, but with no folder that can be used, still limits: then nothing is sent.
+        self.uploads_limited: bool = bool(_roots_raw.strip())
         if _roots_raw:
             for entry in _roots_raw.split(os.pathsep):
                 entry = entry.strip()
@@ -5191,8 +5185,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         """Resolve + allowlist-check a local upload path. HI-01 fix preserved.
 
         Returns the resolved ``Path`` on success. Raises
-        :class:`PermissionError` when the allowlist is empty
-        (default-deny) or the path is outside every configured root.
+        :class:`PermissionError` when ``CHATLYTICS_UPLOAD_ALLOWED_ROOTS`` is set
+        and the path is outside every configured root.
 
         Used by :meth:`_resolve_media_url` from BOTH the explicit
         ``Path`` object branch and the implicit ``str`` + ``exists()``
@@ -5206,12 +5200,12 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             raise PermissionError(
                 f"Cannot resolve upload path {str(candidate)!r}: {exc}"
             ) from exc
+        if not self.uploads_limited:
+            return resolved
         if not self.upload_allowed_roots:
             raise PermissionError(
-                "Local file uploads are disabled: set "
-                "CHATLYTICS_UPLOAD_ALLOWED_ROOTS to an allowlist of "
-                "absolute paths (OS-pathsep separated) to enable "
-                "local-file uploads."
+                "CHATLYTICS_UPLOAD_ALLOWED_ROOTS is set, but names no folder that can be used. "
+                "Give absolute paths, or remove the setting to send files from any folder."
             )
         for root in self.upload_allowed_roots:
             # Path.is_relative_to landed in 3.9; we pin >=3.10 in
@@ -5268,8 +5262,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         Raises:
 
         - :class:`PermissionError` — path is outside
-          ``CHATLYTICS_UPLOAD_ALLOWED_ROOTS`` (HI-01 default-deny
-          preserved).
+          ``CHATLYTICS_UPLOAD_ALLOWED_ROOTS``, if that is set.
         - :class:`ValueError` — input is not bytes / Path / URL /
           existing string path. Caught by :meth:`_send_media_payload`
           and surfaced as ``SendResult(success=False, error=...)``.
@@ -5469,6 +5462,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         filename: Optional[str] = None,
         content_type: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        wait_for_cap: bool = False,
     ) -> "SendResult":
         """Resolve resource -> file field, build body, POST /api/v1/send.
 
@@ -5497,7 +5491,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             return SendResult(success=False, error=f"File not found: {exc}")
         except PermissionError as exc:
             # HI-01 surface: path is outside CHATLYTICS_UPLOAD_ALLOWED_ROOTS
-            # OR the allowlist is empty (default-deny). Distinct from a
+            # (only when that is set). Distinct from a
             # generic OSError so the tool layer / operator can tell why.
             return SendResult(success=False, error=f"Permission denied: {exc}")
         except FileTooLarge as exc:
@@ -5554,6 +5548,17 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             # v4.6.0 (MULTIBOT): same bearer-is-routing rule as send() — media
             # must egress on the account bound to this chat.
             response = await post_send(self._client_for_turn(chat_id, summon_key), body, timeout=media_timeout)
+            # Issue #41: the host sends a refused text again after the burst cap's window, but not a file.
+            # A refused send never left the server, so this can't send the file twice.
+            wait = _burst_cap_wait(response.status_code, response.text) if wait_for_cap else None
+            if wait is not None and self._may_wait_for_cap(chat_id, wait):
+                logger.info("a file was refused by the burst cap; sending it again in %.0f s", wait)
+                await asyncio.sleep(wait)
+                if read_scope.route_closed(summon_key, chat_id):
+                    return SendResult(
+                        success=False, error=_ROUTE_CLOSED_ERROR, raw_response={"code": _ROUTE_EXPIRED}
+                    )
+                response = await post_send(self._client_for_turn(chat_id, summon_key), body, timeout=media_timeout)
         except httpx.RequestError as exc:
             return _transport_failure(exc)
 
@@ -5570,20 +5575,45 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             )
         return self._make_send_result(response)
 
+    async def _send_file(
+        self, chat_id: str, kind: str, from_host: Optional[_Resource], resource: Optional[_Resource], **options: Any
+    ) -> "SendResult":
+        """hermes-agent names the file by its own argument (``file_path``, ``image_url``, ...), the plugin's tools say
+        ``resource``. DO NOT rename the host's: it passes them by name, and a wrong one lost every attached file.
+        """
+        from_tool = resource is not None
+        return await self._send_media_payload(
+            chat_id, kind, resource if from_tool else from_host, wait_for_cap=not from_tool, **options
+        )
+
+    def _may_wait_for_cap(self, chat_id: str, seconds: float) -> bool:
+        """At most one window of waiting per chat in 5 minutes, for all files together: a reply with many files must
+        not hold up the chat's next message for minutes."""
+        now = time.monotonic()
+        for chat, (since, _) in list(self._cap_waits.items()):
+            if now - since > _CAP_WAITS_PER_S:
+                del self._cap_waits[chat]
+        since, waited = self._cap_waits.get(chat_id, (now, 0.0))
+        if waited + seconds > _BURST_CAP_MAX_WAIT_S:
+            return False
+        self._cap_waits[chat_id] = (since, waited + seconds)
+        return True
+
     async def send_image(
         self,
         chat_id: str,
-        resource: Union[str, Path, bytes, bytearray],
+        image_url: Optional[_Resource] = None,
         caption: Optional[str] = None,
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
         """Send an image as a native WhatsApp photo attachment.
 
         HERMES-15 (v3.0 BREAKING — library API): unified resource shape.
-        The v2.0/v2.1 ``send_image_file`` companion is GONE. Callers
-        pass ``resource`` in any of four forms; the adapter auto-detects
+        Callers pass ``resource`` in any of four forms; the adapter auto-detects
         which branch applies in :meth:`_resolve_media_url`:
 
         - ``http(s)://...`` ``str`` — used as ``mediaUrl`` directly.
@@ -5609,17 +5639,19 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         See CHANGELOG entry "BREAKING — adapter send_* unified resource
         shape" for migration guidance from v2.x callers.
         """
-        return await self._send_media_payload(
-            chat_id, "image", resource, caption=caption, metadata=metadata
+        return await self._send_file(
+            chat_id, "image", image_url, resource, caption=caption, metadata=metadata
         )
 
     async def send_animation(
         self,
         chat_id: str,
-        resource: Union[str, Path, bytes, bytearray],
+        animation_url: Optional[_Resource] = None,
         caption: Optional[str] = None,
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
         """Send an animated GIF / short MP4 as inline video.
@@ -5634,45 +5666,40 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         HERMES-15: ``resource`` accepts URL str, Path, string path, or
         bytes (auto-detected by :meth:`_resolve_media_url`).
         """
-        return await self._send_media_payload(
-            chat_id, "animation", resource, caption=caption, metadata=metadata
+        return await self._send_file(
+            chat_id, "animation", animation_url, resource, caption=caption, metadata=metadata
         )
 
     async def send_voice(
         self,
         chat_id: str,
-        resource: Union[str, Path, bytes, bytearray],
+        audio_path: Optional[_Resource] = None,
         caption: Optional[str] = None,
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
-        """Send an audio file as a WhatsApp voice bubble (NOT media-player audio).
+        """Send speech as a voice message, and other audio from hermes-agent as a file.
 
-        ``mediaType=voice`` deliberately -- the gateway distinguishes
-        voice messages (push-to-talk UX, waveform, no controls) from
-        ``mediaType=audio`` (full media player, scrubber, title).  This
-        handler always emits voice; callers needing the media-player
-        experience should use :meth:`send_document` with an
-        appropriate filename.
-
-        HERMES-15: ``resource`` accepts URL str, Path, string path, or
-        bytes (auto-detected by :meth:`_resolve_media_url`).
+        hermes-agent sends every audio file here, music too. ``resource`` comes from the plugin's voice tool,
+        which was asked for a voice message, so that is always one.
         """
-        # caption is accepted for signature parity; voice bubbles
-        # technically support it but the gateway hides captions in some
-        # clients.  Pass it through anyway so the gateway can decide.
-        return await self._send_media_payload(
-            chat_id, "voice", resource, caption=caption, metadata=metadata
+        kind = "voice" if resource is not None or _is_speech(audio_path, kwargs.get("is_voice")) else "document"
+        return await self._send_file(
+            chat_id, kind, audio_path, resource, caption=caption, metadata=metadata
         )
 
     async def send_video(
         self,
         chat_id: str,
-        resource: Union[str, Path, bytes, bytearray],
+        video_path: Optional[_Resource] = None,
         caption: Optional[str] = None,
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
         """Send a video as inline playable media.
@@ -5680,18 +5707,20 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         HERMES-15: ``resource`` accepts URL str, Path, string path, or
         bytes (auto-detected by :meth:`_resolve_media_url`).
         """
-        return await self._send_media_payload(
-            chat_id, "video", resource, caption=caption, metadata=metadata
+        return await self._send_file(
+            chat_id, "video", video_path, resource, caption=caption, metadata=metadata
         )
 
     async def send_document(
         self,
         chat_id: str,
-        resource: Union[str, Path, bytes, bytearray],
+        file_path: Optional[_Resource] = None,
         caption: Optional[str] = None,
         file_name: Optional[str] = None,
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
         """Send a generic file as a downloadable WhatsApp document.
@@ -5709,39 +5738,19 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # shorter spelling.
         if file_name is None and "filename" in kwargs:
             file_name = kwargs.pop("filename")
-        return await self._send_media_payload(
+        return await self._send_file(
             chat_id,
             "document",
+            file_path,
             resource,
             caption=caption,
             filename=file_name,
             metadata=metadata,
         )
 
-    # HERMES-15 (v3.0 BREAKING): ``send_image_file`` was DELETED from
-    # the Chatlytics adapter. The unified :meth:`send_image` now
-    # accepts ``str | Path | bytes`` and auto-detects which branch to
-    # use via :meth:`_resolve_media_url`. No deprecation alias — clean
-    # break per operator preference.
-    #
-    # The base class ``BasePlatformAdapter.send_image_file`` provides
-    # a generic text-fallback default. To honor the "clean break"
-    # intent (no silent degradation to a text bubble), we shadow the
-    # inherited method with the ``_RemovedMethod`` descriptor below so
-    # v2.x callers see a clear ``AttributeError`` on upgrade with
-    # migration guidance, instead of an unexpected text-message side
-    # effect. Using a descriptor (rather than ``__getattribute__``)
-    # keeps the cost paid only at the removed-method's access site —
-    # all other attribute lookups continue through the C-level slot
-    # without paying a per-access Python comparison.
-    send_image_file = _RemovedMethod(
-        "ChatlyticsAdapter.send_image_file was removed in v3.0 "
-        "(HERMES-15). Use adapter.send_image(chat_id, resource: "
-        "str | Path | bytes) — the unified method auto-detects "
-        "URL vs local-file vs raw-bytes inputs. See the v3.0 "
-        "CHANGELOG entry 'BREAKING — adapter send_* unified "
-        "resource shape' for migration guidance."
-    )
+    async def send_image_file(self, chat_id: str, image_path: _Resource, *args: Any, **kwargs: Any) -> "SendResult":
+        """hermes-agent sends a local picture with this one. DO NOT remove it again: without it the picture is lost."""
+        return await self.send_image(chat_id, image_path, *args, **kwargs)
 
     # --- UX polish (HERMES-04 + HERMES-08 BL-01 fix) -----------------------
 
