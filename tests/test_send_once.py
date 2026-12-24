@@ -225,7 +225,8 @@ async def test_media_is_not_sent_twice(adapter, router) -> None:
     route = router.post("/api/v1/send").mock(side_effect=httpx.ReadError(""))
     result = await adapter.send_document(CHAT, "https://files.example/a.pdf")
     assert_never_sent_again(adapter, result)
-    assert len(set(keys(route))) == 1
+    files = [key for key, body in zip(keys(route), sends(route)) if "file" in body]
+    assert len(files) == 3 and len(set(files)) == 1  # what follows is the notice in the chat
     assert route.calls[0].request.extensions["timeout"]["read"] == 90.0
 
 
