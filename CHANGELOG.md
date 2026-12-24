@@ -1,7 +1,21 @@
 ## [Unreleased]
 
+### Before you upgrade from 5.8.0
+
+- Restart the whole gateway. Until then the old code runs. Afterwards `hermes chatlytics doctor` shows whether the new
+  code is running.
+- No setting is new or changed. The plugin now keeps up to two kinds of small files in the hermes home:
+  `chatlytics-running-….json` and, while a message waits, `chatlytics-unacked-….json`. Don't delete them while the
+  gateway runs. They hold no message text and no token.
+
 ### Fixed
 
+- **A late `/approve` can no longer approve another command.** When hermes-agent passed no id with a request (versions
+  before 0.22.6), the answer to a timed-out one went to the oldest request still open in that session. It now reaches the
+  request you were shown, or none.
+- **You are told when an answer came too late.** The server says "approved" as soon as it passes your answer on, also when
+  the request had timed out or the gateway had restarted since. You now get a message that nothing was approved, or that
+  your `/answer` didn't arrive, and that you can ask again.
 - **Commands no longer wait while a file downloads.** A picture, video or document held up the bot's next messages for up
   to 3 seconds, `/stop` in any chat included. `/stop`, `/new`, `/approve`, `/deny` and `/answer` in another chat now run at once.
   `/stop` or `/new` from the person who sent the file ends the download.
@@ -9,10 +23,7 @@
   second one follows, and a message with a file until the file is there. It was acknowledged before hermes-agent had it,
   so after a stop in that moment nobody answered it. It is now acknowledged once hermes-agent has it. Otherwise the
   server sends it again after the start. If a message behind it was already answered, it isn't answered again.
-- **An approval or `/stop` that was cut off by a lost connection now runs again** when the server sends it again.
-- **A late `/approve` can no longer approve another command.** When hermes-agent sent no id for a request (0.14), the
-  answer to a timed-out one went to the oldest request still open in that session. It now reaches the request you were
-  shown, or none, and you get a message that nothing was approved.
+- **An approval or `/stop` that was cut off by a lost connection now runs again (#122)** when the server sends it again.
 
 ### Added
 

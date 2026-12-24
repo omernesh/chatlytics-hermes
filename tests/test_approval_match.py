@@ -1,10 +1,12 @@
 """An approval answers the request the person was shown, or none.
 
-These run against hermes-agent's own queue and resolver, whichever version is installed. 0.14 gives a request no id.
+These run against hermes-agent's own queue and resolver, whichever version is installed. Versions before 0.22.6 don't
+pass an id. Those from 0.18 on hide a command's secrets in the prompt, but not in their queue.
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List
 
 import pytest
@@ -23,7 +25,7 @@ def queue() -> Iterator[List[Any]]:
     queues.pop(SESSION_KEY, None)
 
 
-@pytest.fixture(params=["as this host does", "without an id"])
+@pytest.fixture(params=["as this host does", "without an id", "without an id, secrets hidden"])
 def ask(request: pytest.FixtureRequest, queue: List[Any]) -> Any:
     """What the host does when a command needs approval: queue it, then ask."""
     adapter, fake = _adapter_with_client()
@@ -32,10 +34,10 @@ def ask(request: pytest.FixtureRequest, queue: List[Any]) -> Any:
         item = _entry_class()({"command": command, "description": "dangerous", "pattern_keys": []})
         queue.append(item)
         extra: Dict[str, Any] = {}
-        if request.param != "without an id" and "request_id" in item.data:
+        if request.param == "as this host does" and "request_id" in item.data:
             extra["request_id"] = item.data["request_id"]
         result = await adapter.send_exec_approval(
-            chat_id=CHAT_ID, command=command, session_key=SESSION_KEY, description="dangerous", **extra)
+            chat_id=CHAT_ID, command=_hidden(command) if request.param.endswith("hidden") else command, session_key=SESSION_KEY, description="dangerous", **extra)
         return item, result.message_id
 
     _ask.adapter, _ask.fake = adapter, fake  # type: ignore[attr-defined]
@@ -47,6 +49,16 @@ def _entry_class() -> Any:
         return host_attr(("approval.gateway_wait", "tools.approval_gateway_wait", "tools.approval"), "_ApprovalEntry")
     except ImportError:
         pytest.fail("this hermes-agent keeps its approvals elsewhere: look at _shown_approval")
+
+
+def _hidden(command: str) -> str:
+    from agent.redact import redact_sensitive_text
+
+    return redact_sensitive_text(command, force=True)
+
+
+def _with_secret(letter: str) -> str:
+    return f"curl -H 'Authorization: Bearer {'x' * 12}{letter * 20}{'x' * 12}' https://example.com"
 
 
 def _notices(fake: FakeQuestionsClient) -> List[Dict[str, Any]]:
@@ -110,18 +122,53 @@ async def test_the_same_command_twice(ask: Any, queue: List[Any]) -> None:
     assert second.result is None and third.result is None and len(_notices(ask.fake)) == 1
 
 
+async def test_a_command_with_a_secret_can_be_approved(ask: Any, queue: List[Any]) -> None:
+    command = _with_secret("a")
+    assert _hidden(command) != command
+    item, question = await ask(command)
+    await _answer(ask, question, "approved")
+    assert item.result == "once" and queue == [] and _notices(ask.fake) == []
+
+
+async def test_two_commands_that_look_the_same_are_not_mixed_up(queue: List[Any]) -> None:
+    """Both are queued before the first prompt goes out, and they differ only in the hidden secret."""
+    adapter, fake = _adapter_with_client()
+    items = [_entry_class()({"command": _with_secret(x), "description": "dangerous"}) for x in "ab"]
+    for item in items:
+        item.data.pop("request_id", None)
+    queue.extend(items)
+    result = await adapter.send_exec_approval(
+        chat_id=CHAT_ID, command=_hidden(_with_secret("a")), session_key=SESSION_KEY, description="dangerous")
+    await _answer(SimpleNamespace(adapter=adapter, fake=fake), result.message_id, "approved")
+    assert [i.result for i in items] == [None, None] and len(_notices(fake)) == 1
+
+
+@pytest.mark.parametrize(
+    "resolution, text", [("approved", "Nothing was approved"), ("answered", "didn't reach me"), ("denied", None)])
+async def test_an_answer_to_a_question_from_before_a_restart(resolution: str, text: Any) -> None:
+    adapter, fake = _adapter_with_client()
+    for _ in range(2):  # delivered twice, told once
+        await _answer(SimpleNamespace(adapter=adapter, fake=fake), "deadbeefdeadbeef", resolution)
+    notices = _notices(fake)
+    assert len(notices) == (1 if text else 0)
+    if text:
+        assert notices[0]["chatId"] == OWNER_DM and text in notices[0]["text"]
+
+
+async def test_an_approval_that_comes_twice_is_not_called_too_late(ask: Any, queue: List[Any]) -> None:
+    item, question = await ask("make deploy")
+    await _answer(ask, question, "approved")
+    await _answer(ask, question, "approved")
+    assert item.result == "once" and _notices(ask.fake) == []
+
+
 async def test_a_request_the_host_never_queued_is_refused(queue: List[Any]) -> None:
     """A host that sends no id, and keeps its requests where the plugin doesn't know them."""
     adapter, fake = _adapter_with_client()
     other = _entry_class()({"command": "rm -r /srv/b", "description": "dangerous"})
     queue.append(other)
     result = await adapter.send_exec_approval(chat_id=CHAT_ID, command="echo", session_key=SESSION_KEY)
-
-    class Ask:
-        pass
-
-    ask = Ask()
-    ask.adapter, ask.fake = adapter, fake  # type: ignore[attr-defined]
+    ask = SimpleNamespace(adapter=adapter, fake=fake)
     await _answer(ask, result.message_id, "approved")
     assert other.result is None and len(_notices(fake)) == 1
 

@@ -709,8 +709,9 @@ def _coalesce_window_s(env_name: str, extra: Dict[str, Any], key: str, default_m
 _SAY_TIMEOUT_S = 10.0
 _APPROVAL_TOO_LATE = (
     "⚠️ Nothing was approved. The request you answered is no longer open, or I can't tell it from another one. "
-    "If the command is still needed, ask me again."
+    "If it is still needed, ask me again."
 )
+_ANSWER_TOO_LATE = "⚠️ Your answer didn't reach me: that question is no longer open. If it still matters, ask me again."
 
 
 class _Held(NamedTuple):
@@ -1319,6 +1320,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # _control_question_resolved when the owner's /approve /deny /answer
         # reply arrives as a question_resolved control envelope.
         self._pending_questions: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+        self._answered_questions: "OrderedDict[str, None]" = OrderedDict()  # the last ones, for a second delivery
 
         # Webhook server settings (HERMES-03).
         self.webhook_host: str = (
@@ -3825,6 +3827,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         if len(cmd) > _QUESTION_COMMAND_MAX_CHARS:
             cmd = cmd[:_QUESTION_COMMAND_MAX_CHARS] + "…"
         text = f"{description}:\n{cmd}"
+        shown = None if request_id else self._shown_approval(session_key, cmd_shown, description)
+        if shown is not None:  # hermes-agent 0.21 to 0.22.5 has an id, but doesn't pass it on
+            request_id = shown.data.get("request_id")
         # v4.5.1 (review-d3 X15): register BEFORE the POST so a
         # question_resolved envelope racing the POST response can never
         # orphan the owner's reply.
@@ -3835,7 +3840,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 "kind": "approval",
                 "session_key": session_key,
                 "approval_request_id": request_id,
-                "approval_entry": None if request_id else self._shown_approval(session_key, cmd_shown, description),
+                "approval_entry": shown,
                 "clarify_id": None,
                 "future": None,
                 "chat_id": chat_id,
@@ -4053,23 +4058,37 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         return None
 
     def _shown_approval(self, session_key: str, command: str, description: str) -> Any:
-        """The host's own request behind a prompt without an id (hermes-agent 0.14), or None.
+        """The host's own request behind a prompt without an id (hermes-agent before 0.22.6), or None.
 
         The host queues the request just before it asks, so this is the newest one with this text that no other
-        question stands for.
+        question stands for. hermes-agent 0.18 and later shows the command with its secrets hidden, but queues it as it
+        is. Two commands that differ only in the secret look the same in the prompt, so then it is None.
         """
         try:
             queue = list(host_attr(APPROVAL, "_gateway_queues").get(session_key) or [])
         except Exception:  # noqa: BLE001 -- another host: the answer is refused then
             return None
         taken = [e.get("approval_entry") for e in self._pending_questions.values()]
+        found = []
         for item in reversed(queue):
             data = getattr(item, "data", None) or {}
-            if (data.get("command"), data.get("description")) == (command, description) and not any(
-                item is other for other in taken
+            if (
+                command in (data.get("command"), self._secrets_hidden(data.get("command")))
+                and data.get("description") in (description, None, "")  # the host shows a text of its own for none
+                and not any(item is other for other in taken)
             ):
-                return item
-        return None
+                found.append(item)
+        return found[0] if len({item.data["command"] for item in found}) == 1 else None
+
+    @staticmethod
+    def _secrets_hidden(command: Any) -> Any:
+        """As ``_redact_approval_command`` of hermes-agent 0.18 to 0.22.5 does. Later ones pass an id."""
+        try:
+            from agent.redact import redact_sensitive_text
+
+            return redact_sensitive_text(str(command or ""), force=True)
+        except Exception:  # noqa: BLE001 -- 0.14 hides nothing
+            return command
 
     @staticmethod
     def _answer_shown_approval(session_key: str, item: Any, choice: str) -> int:
@@ -4130,10 +4149,18 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 self._warn_unknown_control(
                     f"question_resolved:unknown:{request_id}",
                     "question_resolved for unknown/expired request_id %s — "
-                    "ignoring (already resolved, timed out, or evicted)",
+                    "ignoring (already resolved, timed out, evicted, or asked before a restart)",
                     request_id,
                 )
+                # The server has told the owner that it passed the answer on. After a denial nothing runs either way.
+                notice = {"approved": _APPROVAL_TOO_LATE, "answered": _ANSWER_TOO_LATE}.get(env.get("resolution"))
+                if notice and request_id not in self._answered_questions:  # not when its answer came twice
+                    self._answered_questions[request_id] = None
+                    await self._say(env.get("entity_jid"), notice)
                 return
+            self._answered_questions[request_id] = None
+            while len(self._answered_questions) > _PENDING_QUESTIONS_MAX:
+                self._answered_questions.popitem(last=False)
             resolution = env.get("resolution")
             answer = env.get("answer")
             kind = entry.get("kind")

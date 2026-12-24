@@ -57,9 +57,12 @@ class** and calls it when a dangerous command is pending. The adapter:
    `tools.approval.resolve_gateway_approval(session_key, choice, request_id=…)`.
 
 **An answer reaches the request the owner was shown, or none.** The plugin passes on the id that hermes-agent gives each
-request. hermes-agent 0.14 gives none, so there the plugin remembers the waiting request itself. When it has timed out,
-or can't be told from another one, nothing is approved, and the owner gets a message that says so. The server's own
-"approved" only means that it passed the answer on.
+request. Versions before 0.22.6 pass none, so there the plugin finds the waiting request itself. When it has timed out,
+was asked before a restart, or can't be told from another one, nothing is approved, and the owner gets a message that
+says so. The server's own "approved" only means that it passed the answer on. A late `/answer` gets a message too.
+
+hermes-agent 0.18 and later hides secrets in the command it shows. If two waiting commands differ only in the secret,
+versions before 0.22.6 can't tell which one was shown, so neither is approved.
 
 **Fail-closed:** an unresolved approval times out to **DENY**. Note that on
 POST failure the runner's typed-`/approve` text fallback is *effectively
