@@ -31,8 +31,7 @@ The live-loader contract is verified by ``tests/test_live_loader.py``,
 which drives a ``PluginContext``-compatible recorder through
 ``register(ctx)`` end-to-end and asserts the platform + 24 tools land
 correctly. That same file holds the strict-xfail regression tests for
-BL-01, HI-01, HI-03 surfaced by the v2.0 milestone-wide review
-(``.planning/v2.0-MILESTONE-CODE-REVIEW.md``); Phase 8 fixes them and
+BL-01, HI-01, HI-03 surfaced by the v2.0 milestone-wide review; Phase 8 fixes them and
 un-xfails the markers.
 """
 from typing import Any

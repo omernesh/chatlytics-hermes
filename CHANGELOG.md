@@ -2,6 +2,8 @@
 
 ### Fixed
 
+- **The planning notes in `.planning/` are no longer part of the plugin (#111).** The installer's security scan flagged
+  them, and every user downloaded them. They stay in the git history.
 - **A captured webhook can't be sent again later (#6).** With `CHATLYTICS_WEBHOOK_SECRET` set, the plugin checks
   `X-Chatlytics-Signature-V2`, which includes the time, and refuses a post signed more than 5 minutes ago.
   A post with only the older `X-Chatlytics-Signature` gets a 401.
