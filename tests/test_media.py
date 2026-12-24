@@ -42,10 +42,8 @@ EXPECTED_AUTH = f"Bearer {API_KEY}"
 
 @pytest.fixture
 def adapter() -> ChatlyticsAdapter:
-    # HERMES-08 HI-01 fix: ``upload_allowed_roots`` MUST be configured
-    # for local-file media tests to pass under the new default-deny
-    # allowlist.  ``tempfile.gettempdir()`` covers ``tmp_path`` (pytest's
-    # per-test temp dir lives under it).
+    # HERMES-08: with a limit on the upload folders. ``tempfile.gettempdir()``
+    # covers ``tmp_path`` (pytest's per-test temp dir lives under it).
     # Media-send fix: ``/api/v1/send`` REQUIRES a WAHA session (the P-19
     # contract shared with text send()), so the fixture pins one.
     return ChatlyticsAdapter(

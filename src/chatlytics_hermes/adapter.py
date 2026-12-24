@@ -1339,8 +1339,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             _host_secret("CHATLYTICS_HOME_CHANNEL") or extra.get("home_channel")
         )
 
-        # HI-01 fix (HERMES-08): path allowlist for ``filePath`` uploads.
-        # Default-deny — when unset, ALL local-file uploads are rejected.
+        # The folders local files may be sent from (HERMES-08). Unset means no limit: which files
+        # a bot may send is up to hermes-agent and the operator.
         # Use OS pathsep separator (``:`` on POSIX, ``;`` on Windows).
         _roots_raw: str = (
             _host_secret("CHATLYTICS_UPLOAD_ALLOWED_ROOTS")
@@ -1348,6 +1348,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         )
         self._cap_waits: Dict[str, Tuple[float, float]] = {}  # chat: since when, seconds waited
         self.upload_allowed_roots: List[Path] = []
+        # Set, but with no folder that can be used, still limits: then nothing is sent.
+        self.uploads_limited: bool = bool(_roots_raw.strip())
         if _roots_raw:
             for entry in _roots_raw.split(os.pathsep):
                 entry = entry.strip()
@@ -5183,8 +5185,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         """Resolve + allowlist-check a local upload path. HI-01 fix preserved.
 
         Returns the resolved ``Path`` on success. Raises
-        :class:`PermissionError` when the allowlist is empty
-        (default-deny) or the path is outside every configured root.
+        :class:`PermissionError` when ``CHATLYTICS_UPLOAD_ALLOWED_ROOTS`` is set
+        and the path is outside every configured root.
 
         Used by :meth:`_resolve_media_url` from BOTH the explicit
         ``Path`` object branch and the implicit ``str`` + ``exists()``
@@ -5198,12 +5200,12 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             raise PermissionError(
                 f"Cannot resolve upload path {str(candidate)!r}: {exc}"
             ) from exc
+        if not self.uploads_limited:
+            return resolved
         if not self.upload_allowed_roots:
             raise PermissionError(
-                "Local file uploads are disabled: set "
-                "CHATLYTICS_UPLOAD_ALLOWED_ROOTS to an allowlist of "
-                "absolute paths (OS-pathsep separated) to enable "
-                "local-file uploads."
+                "CHATLYTICS_UPLOAD_ALLOWED_ROOTS is set, but names no folder that can be used. "
+                "Give absolute paths, or remove the setting to send files from any folder."
             )
         for root in self.upload_allowed_roots:
             # Path.is_relative_to landed in 3.9; we pin >=3.10 in
@@ -5260,8 +5262,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         Raises:
 
         - :class:`PermissionError` — path is outside
-          ``CHATLYTICS_UPLOAD_ALLOWED_ROOTS`` (HI-01 default-deny
-          preserved).
+          ``CHATLYTICS_UPLOAD_ALLOWED_ROOTS``, if that is set.
         - :class:`ValueError` — input is not bytes / Path / URL /
           existing string path. Caught by :meth:`_send_media_payload`
           and surfaced as ``SendResult(success=False, error=...)``.
@@ -5490,7 +5491,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             return SendResult(success=False, error=f"File not found: {exc}")
         except PermissionError as exc:
             # HI-01 surface: path is outside CHATLYTICS_UPLOAD_ALLOWED_ROOTS
-            # OR the allowlist is empty (default-deny). Distinct from a
+            # (only when that is set). Distinct from a
             # generic OSError so the tool layer / operator can tell why.
             return SendResult(success=False, error=f"Permission denied: {exc}")
         except FileTooLarge as exc:

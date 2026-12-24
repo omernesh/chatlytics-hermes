@@ -59,7 +59,7 @@ read from the gateway's environment.
 | `CHATLYTICS_TEXT_COALESCE_MS` | no | Default `800`. A text waits this many milliseconds for another one. Texts that the same sender sends in quick succession reach the agent as **one** turn, so the agent answers once. Each new text starts the wait again, for at most 5 seconds in all. Commands never wait. `0` turns this off; the maximum is `5000`. Pull mode only. `extra.text_coalesce_ms` equivalent. |
 | `CHATLYTICS_STATUS_BUBBLE_AFTER_S` | no | Seconds an agent turn must run before the "working…" bubble fires (default `8`). Values `<= 0` disable the bubble. |
 | `CHATLYTICS_STATUS_BUBBLE_TEXT` | no | Text of the progress bubble (default `⏳ working…`). |
-| `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` | no | OS-pathsep-separated absolute paths that media tools may read from disk. **Default-deny when unset.** See below. |
+| `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` | no | OS-pathsep-separated absolute paths of the folders that local files may be sent from. Unset: any folder. See below. |
 | `CHATLYTICS_INJECT_SENDER_IDS` | no | When truthy (`1`/`true`/`yes`/`on`), prefixes every inbound message's text with the sender's platform id — `[15550001111@c.us] hello` — so agent sessions can identify WHO is speaking (display names are absent/spoofable on WhatsApp; the envelope `sender_jid` is the platform truth). Pull mode only. Per-profile opt-in; `extra.inject_sender_ids` equivalent. |
 | `CHATLYTICS_INJECT_MEDIA_MARKERS` | no | When truthy, appends `[media: document \| id: <message_id>]` to inbound messages that carry media (`has_media` on the envelope), so agent sessions know a file arrived even though the envelope carries no media URL. Pull mode only. Per-profile opt-in; `extra.inject_media_markers` equivalent. |
 | `CHATLYTICS_MEDIA_COALESCE_MS` | no | Default `1500`. A media message is held this many milliseconds. If the same sender then sends text in the same chat, the two reach the agent as **one** turn, so the agent answers once. Media with no follow-up goes alone when the time is up. `0` turns this off; the maximum is `10000`. Pull mode only. `extra.media_coalesce_ms` equivalent. |
@@ -219,26 +219,17 @@ field there, so a `pre_gateway_dispatch` rewrite hook drops it, while
 **Slash commands** from an owner keep their leading `/` (no text prefix, so
 Hermes still sees a command); the metadata flag is still set.
 
-## Security: filePath upload allowlist (`CHATLYTICS_UPLOAD_ALLOWED_ROOTS`)
+## Files from disk, and limiting their folders (`CHATLYTICS_UPLOAD_ALLOWED_ROOTS`)
 
-**This also covers files the agent attaches to a reply** (hermes-agent's `MEDIA:<path>`), such as a report or a picture it
-made. For those to arrive, the folder they are written to must be in the list. Otherwise the chat gets hermes-agent's
-"couldn't deliver" notice, and the log says why.
+The bot sends two kinds of local files: those the agent attaches to a reply (hermes-agent's `MEDIA:<path>`), and the
+`filePath` of the five media tools (`chatlytics_send_image`, `chatlytics_send_voice`, `chatlytics_send_video`,
+`chatlytics_send_file`, `chatlytics_send_animation`).
 
-- hermes-agent writes automatic voice replies to `hermes_voice` in the system's temp folder. For those to arrive,
-  allow that folder too.
-- Speech arrives as a voice message, and other audio, such as an MP3, as a file.
+**Without this setting, the plugin sends any file it is given** that the user hermes-agent runs as can read.
+hermes-agent has its own rules for `MEDIA:` files. They don't cover the `filePath` of the media tools.
 
-The 5 media tools (`chatlytics_send_image`, `chatlytics_send_voice`,
-`chatlytics_send_video`, `chatlytics_send_file`,
-`chatlytics_send_animation`) accept an optional `filePath` parameter that
-uploads a local file to the Chatlytics gateway. To prevent prompt-injection
-attacks from reading arbitrary host files (e.g. `/etc/passwd`), local-file
-uploads are **default-deny**: every `filePath` value is rejected unless it
-resolves under a configured allowed root.
-
-Configure the allowlist using the OS path separator (`:` on POSIX, `;` on
-Windows):
+**To limit it, name the folders.** Then only files in them are sent, for both kinds. Separate several with the OS path
+separator (`:` on POSIX, `;` on Windows):
 
 ```bash
 # POSIX
@@ -250,17 +241,17 @@ export CHATLYTICS_UPLOAD_ALLOWED_ROOTS="/var/lib/chatlytics/uploads:/tmp/chatlyt
 $env:CHATLYTICS_UPLOAD_ALLOWED_ROOTS = "C:\Users\Public\Documents\chatlytics;C:\Temp\chatlytics"
 ```
 
-With several profiles in one gateway, set it for each profile that uploads files.
+With several profiles in one gateway, each has its own setting. A profile without one has no limit.
 
-When unset, every `filePath` upload returns
-`{"success": false, "error": "Permission denied: Local file uploads are disabled; ..."}`.
-URL-based uploads via `mediaUrl` are unaffected — only the local-file path
-is gated.
+With the setting, a file from elsewhere isn't sent. The tool returns `{"success": false, "error": "Permission denied: …"}`,
+and for a file in a reply the log says why. If no folder in the setting can be used, no local file is sent. Links
+(`mediaUrl`) aren't affected.
+
+hermes-agent writes automatic voice replies to `hermes_voice` in the system's temp folder. If you set a limit, add that
+folder too.
+
+**Audio.** Speech arrives as a voice message, and other audio, such as an MP3, as a file.
 
 **Size limit.** A local file can be at most 764 KB, because it travels inside the send request, which the server
 limits to 1 MB. A larger one isn't sent, and the agent is told so. A file sent as a link (`mediaUrl`) has the
 server's higher limit for its type.
-
-Recommended practice: point the allowlist at a dedicated upload directory
-that is OS-owned (mode `0700`), and pipe agent-produced files through that
-directory before invoking a media tool.

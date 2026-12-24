@@ -7,6 +7,7 @@ installed hermes-agent make the call, so they fail when its names and the plugin
 from __future__ import annotations
 
 import inspect
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -112,7 +113,34 @@ def test_the_host_can_name_its_arguments(method: str) -> None:
     ours.bind(**named)
 
 
-async def test_a_file_outside_the_allowed_folders_is_still_refused(
+@pytest.mark.parametrize("setting", [None, "", "  "])
+async def test_without_a_limit_a_file_from_any_folder_is_sent(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: Any
+) -> None:
+    monkeypatch.delenv("CHATLYTICS_UPLOAD_ALLOWED_ROOTS", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("CHATLYTICS_UPLOAD_ALLOWED_ROOTS", setting)
+    adapter = _make_adapter()
+    adapter._client = server  # type: ignore[assignment]
+    file = tmp_path / "report.pdf"
+    file.write_bytes(b"data")
+    [attached] = await _attach(adapter, file)
+    by_tool = await adapter.send_document(CHAT_ID, resource=str(file))
+    assert attached.success and by_tool.success and len(server.sent) == 2
+
+
+async def test_a_limit_without_a_usable_folder_sends_nothing(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHATLYTICS_UPLOAD_ALLOWED_ROOTS", os.pathsep)
+    adapter = _make_adapter()
+    adapter._client = server  # type: ignore[assignment]
+    (tmp_path / "report.pdf").write_bytes(b"data")
+    result = await adapter.send_document(CHAT_ID, resource=str(tmp_path / "report.pdf"))
+    assert not result.success and "names no folder" in (result.error or "") and server.sent == []
+
+
+async def test_a_file_outside_the_allowed_folders_is_refused(
     adapter: ChatlyticsAdapter, server: Server, tmp_path: Path
 ) -> None:
     file = tmp_path / "secret.pdf"
