@@ -378,3 +378,12 @@ def test_the_token_is_random_per_process() -> None:
     assert len(tokens) == 3
     for token in tokens:
         assert re.fullmatch(r"[0-9a-f]{32}", token)
+
+
+def test_media_is_left_alone_unless_asked_for() -> None:
+    """chatlytics-hermes#34. A turn that can't read the chat has no media to skip."""
+    rule = "do not open, describe or transcribe images, voice notes or other media"
+    for name in ("from_me_dm", "from_me_group"):
+        line = render_trigger_context(ENVELOPES[name], read_prefix="mcp__lextrove_limited__")
+        assert line is not None and f"{rule} in the chat unless this message asks for them." in line
+        assert rule not in (render_trigger_context(ENVELOPES[name]) or "")
