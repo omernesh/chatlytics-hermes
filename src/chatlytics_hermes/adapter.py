@@ -4508,7 +4508,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         metadata: Optional[Dict[str, Any]] = None,
         duration: float = 3.0,
     ) -> None:
-        """POST /api/v1/typing with ``{chatId, duration}``.
+        """POST /api/v1/typing with ``{chatId, action, duration}``.
 
         Compatible with the base class signature (which uses ``metadata``)
         and the Chatlytics-specific ``duration`` knob (default 3.0 s).
@@ -4563,7 +4563,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # chatlytics#956: from the account the reply will leave from. Only in bot mode: the legacy
         # path has never named a session here.
         key = self._summon_key_of(metadata)
-        typing_body: Dict[str, Any] = {"chatId": chat_id, "duration": float(duration)}
+        # The server answers 400 without ``action`` (issue #30). It has no use for ``duration``.
+        typing_body: Dict[str, Any] = {"chatId": chat_id, "action": "start", "duration": float(duration)}
         if read_scope.route_closed(key, chat_id):
             return False
         if self._is_bot_token_mode():

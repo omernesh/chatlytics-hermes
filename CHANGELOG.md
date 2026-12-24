@@ -48,6 +48,7 @@
   each time they ran, because the host loads the package while it is itself half imported. The adapter
   is now imported only when the host registers the plugin. A failure that does last is logged once per
   distinct error, and once more when it is over.
+- **The typing indicator works (#30).** The request left out a field the server requires, so every one was refused.
 - **Four gaps in the memory guard are closed (#50).** A memory change hidden in JSON escapes, or a patch that
   completes a Chatlytics context line from two harmless pieces, is now refused. On turns that don't carry the
   owner's memory, a full memory no longer tells whether a text is already stored (hermes-agent 0.23 and later).
