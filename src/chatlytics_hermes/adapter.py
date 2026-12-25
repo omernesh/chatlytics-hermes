@@ -1511,7 +1511,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         self.home_channel: Optional[str] = (
             _host_secret("CHATLYTICS_HOME_CHANNEL") or extra.get("home_channel")
         )
-        self._server_home: Optional[str] = None  # the server's, as last seen; "" for none
+        self._server_home: Optional[str] = None  # the server's, as last seen; None until it named one
 
         # The folders local files may be sent from (HERMES-08). Unset means no limit: which files
         # a bot may send is up to hermes-agent and the operator.
@@ -4884,21 +4884,21 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         hermes-agent asks for that command, but the chatlytics server answers it, so hermes-agent never sees it. The
         server then names the chat in ``GET /api/v1/bot/me``. DO NOT let it replace a home channel that somebody set
-        here when the gateway starts: only one that changes while the gateway runs is newer for certain. The saved name
-        tells one that was taken over before from one that was set here.
+        here unless the server named another chat before: only a change is newer for certain. "None" counts as not known,
+        because the server says the same when it couldn't look the chat up. The saved name tells one that was taken over
+        before from one that was set here.
         """
         if not isinstance(me, dict) or "home_channel" not in me:
             return
         found = me["home_channel"]
         chat = found.get("entity_jid") if isinstance(found, dict) else None
         if not isinstance(chat, str) or not _SEND_TARGET_JID_RE.fullmatch(chat):
-            chat = ""
-        before = self._server_home
-        if chat or before is None:  # later, "none" can also mean that the server couldn't look it up
-            self._server_home = chat
-        if not chat or chat in (before, self.home_channel):
+            return
+        before, self._server_home = self._server_home, chat
+        if chat in (before, self.home_channel):
             return
         if before is None and self._home_was_set_here():
+            logger.info("chatlytics: the server has another home channel; keeping the one set in CHATLYTICS_HOME_CHANNEL")
             return
         try:
             from gateway.config import HomeChannel

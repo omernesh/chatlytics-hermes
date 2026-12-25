@@ -8,8 +8,12 @@ What a new customer runs into between the installation and the first week (#137)
 
 - Restart the whole gateway. Until then the old code runs.
 - **`/sethome` now takes effect in hermes-agent.** If you used it before and set no `CHATLYTICS_HOME_CHANNEL` yourself,
-  the plugin writes that chat into the profile's `.env` at the first start. Scheduled jobs for "chatlytics" without a chat go there, and hermes-agent writes "Gateway online" there after each
-  restart. `gateway_restart_notification: false` under `platforms.chatlytics` switches that message off.
+  the plugin writes that chat into the profile's `.env` at the first start. These then go there:
+  - scheduled jobs for "chatlytics" without a chat, jobs with `deliver: all`, and `origin` jobs that have no origin;
+  - "Gateway online" after each restart. `gateway_restart_notification: false` under `platforms.chatlytics` switches that
+    off, but not hermes-agent's own warnings, for example about its database or job storage.
+- **To undo it,** delete the lines `CHATLYTICS_HOME_CHANNEL` and `CHATLYTICS_HOME_CHANNEL_NAME` from `.env` and restart.
+  They stay active after going back to 5.12.0, and clearing the home channel in the dashboard doesn't remove them.
 - **You still don't get an answer in a group?** Run `hermes chatlytics setup` once. It asks whether to make you the owner in groups too.
 - Nothing else changes until you run the setup. There are no new files in the hermes home.
 

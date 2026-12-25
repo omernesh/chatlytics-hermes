@@ -75,6 +75,20 @@ async def test_a_home_that_was_set_here_stays_at_a_start(bot: Any, home: Path, m
     assert bot.home_channel == OTHER
 
 
+async def test_a_home_the_server_could_not_look_up_at_first_is_not_a_new_one(
+    bot: Any, home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture  # noqa: F811
+) -> None:
+    monkeypatch.setenv("CHATLYTICS_HOME_CHANNEL", OWN)
+    _restarted(bot)
+    caplog.set_level("INFO")
+    for me in (_me(None), _me(None), _me(CHAT), _me(None), _me(CHAT)):
+        await bot._note_home_channel(me)
+    assert bot.home_channel == OWN and CHAT not in _saved(home)
+    assert caplog.text.count("keeping the one set in CHATLYTICS_HOME_CHANNEL") == 1 and CHAT not in caplog.text
+    await bot._note_home_channel(_me(OTHER))
+    assert bot.home_channel == OTHER
+
+
 @pytest.mark.parametrize("me", [
     None, [], {}, _me(None), {"home_channel": "x"}, {"home_channel": {"entity_jid": 5}}, _me("not an id"), _me(CHAT + "\nX=1"),
 ])
