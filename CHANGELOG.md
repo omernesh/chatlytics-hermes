@@ -5,15 +5,16 @@
 ### Before you upgrade from 5.10.0
 
 - Restart the whole gateway. Until then the old code runs.
-- **Your Chatlytics server must be 6.382.0 or newer.** With an older one, `/retry` of a summon, or of your own message in
-  a chat with someone else, does nothing. Everything else works as before.
+- **Your Chatlytics server must be 6.382.0 or newer.** With an older one, `/retry` of a summon does nothing. The same
+  goes for a newer one if your own connection has the role "bot" there. Everything else works as before.
 - No setting is new or changed, and there are no new files in the hermes home.
 
 ### Fixed
 
-- **A contact's `/retry` can't repeat the owner's message (#25).** With a bot on the owner's own number, a contact's
-  `/retry` looked the same as the owner's. The plugin now repeats a summon only if the server says the owner sent the
-  command. With an older server, `/retry` of a summon does nothing.
+- **A contact's `/retry` can't repeat the owner's message (#25).** It happened when one
+  gateway runs two bots (`extra_bot_tokens`), one on the owner's number and one that the owner summons from another
+  number: a contact's `/retry` after a summon ran the summon again. The plugin now repeats a summon only if the server
+  says the owner sent the command.
 
 ## [5.10.0] - date not set yet
 

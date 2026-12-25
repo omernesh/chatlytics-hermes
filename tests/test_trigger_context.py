@@ -309,7 +309,7 @@ def _retry_by(actor: Any) -> Dict[str, Any]:
 
 @pytest.mark.parametrize("actor", NOT_THE_OWNER)
 async def test_a_retry_on_the_owners_session_by_someone_else_repeats_no_summon(actor: Any) -> None:
-    """Issue #25: a bot on the owner's own session gets a contact's /retry on that session too."""
+    """Issue #25: a second bot of this gateway, on the owner's own session, gets a contact's /retry there."""
     adapter = _adapter()
     events, _ = _install_recorders(adapter)
     await adapter._dispatch_envelope(dict(ENVELOPES["from_me_dm"]))

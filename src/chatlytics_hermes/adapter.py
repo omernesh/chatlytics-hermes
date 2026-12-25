@@ -3754,9 +3754,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 chat_id,
             )
             return
-        # Issue #25: the session doesn't say who typed it. For a bot on the owner's own session a contact's /retry
-        # arrives on that session too, so the server says who sent the command. DO NOT treat a missing or
-        # unknown ``trigger_actor`` as the owner: an older server doesn't send it, and that is a contact here.
+        # Issue #25: the session doesn't say who typed it. If this gateway also runs a bot on the owner's own
+        # number (extra_bot_tokens), a contact's /retry to that bot arrives on the summon's session too, so the
+        # server says who sent the command. DO NOT treat a missing or unknown ``trigger_actor`` as the owner:
+        # an older server doesn't send it, and that is a contact here.
         if _runs_as_owner_elsewhere(memo, getattr(self.config, "extra", None) or {}) and env.get("trigger_actor") != "owner":
             logger.warning(
                 "control retry_last: refused to replay the owner's message in chat %s: the server doesn't say "
