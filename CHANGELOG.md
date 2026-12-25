@@ -16,6 +16,8 @@ What a new customer runs into between the installation and the first week (#137)
   `CHATLYTICS_HOME_CHANNEL` and `CHATLYTICS_HOME_CHANNEL_NAME` from `.env` and restart. While the server still has the
   chat, the plugin writes them again. To use another chat, set `CHATLYTICS_HOME_CHANNEL` to it and delete the `_NAME` line.
 - **After going back to 5.12.0** both lines stay active until you delete them and restart.
+- **If you let everyone in and go back to 5.12.0,** the bot answers only you and the people you let in again. The line
+  `CHATLYTICS_ANSWER_EVERYONE=true` stays in `.env`, so a later 5.13.0 lets everyone in again without asking.
 - **You still don't get an answer in a group?** Run `hermes chatlytics setup` once. It asks whether to make you the owner in groups too.
 - Nothing else changes until you run the setup. There are no new files in the hermes home.
 
