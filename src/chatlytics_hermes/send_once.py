@@ -28,7 +28,9 @@ _NO_WORD_BACKOFF_S = (2.0, 5.0, 10.0, 20.0, 30.0)
 # A proxy's "I got no answer": the server may have had the message. A 503 means it never got there.
 _LOST_BEHIND_PROXY = frozenset({502, 504, 520, 522, 524})
 _IN_PROGRESS_WAITS = 12  # times the server's 5 s: a first attempt still running after that is given up on
-_IN_PROGRESS_WAITS_UPLOAD = 60  # an uploaded file can be large, and converting a video then takes minutes
+# The server downloads a file sent by link, converts a video and uploads both to WhatsApp, which takes minutes.
+# DO NOT go near 15 minutes: then the server forgets an id that is still in progress, and asking again sends a copy.
+_IN_PROGRESS_WAITS_FILE = 60
 _IN_PROGRESS_WAIT_S = 5.0
 _MAX_WAIT_S = 10.0
 
@@ -100,7 +102,7 @@ async def _post_once(
     client: Any, body: Dict[str, Any], timeout: Optional[httpx.Timeout], request_id: str
 ) -> httpx.Response:
     uploaded = "upload_id" in (body.get("file") or {})
-    in_progress_waits = _IN_PROGRESS_WAITS_UPLOAD if uploaded else _IN_PROGRESS_WAITS
+    in_progress_waits = _IN_PROGRESS_WAITS_FILE if body.get("file") else _IN_PROGRESS_WAITS
     headers = {"Idempotency-Key": request_id}
     if timeout is None:
         timeout = VIDEO_TIMEOUT if body.get("type") == "video" else SEND_TIMEOUT
