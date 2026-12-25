@@ -1038,6 +1038,7 @@ CHAT_COUNTS = [
     *(("get_content_analytics", e) for e in ("distribution", "over-time", "trends", "media-volume")),
     ("get_sender_analytics", "reaction-summary"),
     ("get_domain_analytics", "growth"),
+    *(("get_complex_analytics", e) for e in ("inactivity-gaps", "media-overview")),
 ]
 
 
@@ -1063,6 +1064,18 @@ async def test_counts_are_for_this_chat_and_session_only(name: str, endpoint: st
         assert _reason(_hook(tool, {**args, **bad})) == reason
     assert _reason(_hook(tool, {k: v for k, v in args.items() if k != "chat_id"})) == "chat_missing"
     assert _reason(_hook(tool, {k: v for k, v in args.items() if k != "session"})) == "session_missing"
+
+
+@pytest.mark.parametrize("turn", list(LIMITED))
+async def test_a_word_is_counted_in_this_chat_and_session_only(turn: str) -> None:
+    env, chat = LIMITED[turn]
+    await _limited(env)
+    tool = "mcp__lextrove__get_complex_analytics"
+    args = {"endpoint": "search-counts", "q": "invoice", "chat_id": chat, "session": BOT}
+    assert _hook(tool, args) is None and _hook(tool, {**args, "period": "30d"}) is None
+    assert _reason(_hook(tool, {**args, "chat_id": OTHER_CHAT})) == "chat_not_summon"
+    assert _reason(_hook(tool, {**args, "session": "all"})) == "session_not_summon"
+    assert _reason(_hook(tool, {**args, "sender_id": PEER})) == "arg_not_allowed"
 
 
 @pytest.mark.parametrize("endpoint", [

@@ -104,7 +104,7 @@ only when the owner's message asks for them. It is an instruction, not a block: 
 | `get_composite_analytics` | Refused: `dashboard` covers the whole account. `chat-report` names people (below), and its messages per day also depend on what another account saw in this chat. |
 | `get_sender_analytics` | As `get_volume_analytics`, with `endpoint` = `reaction-summary`: how many reactions, from how many people, and which emojis most. `rankings` stays refused because it names people (below). `sender-counts` adds little to `counts`, which already has the number of people writing. |
 | `get_domain_analytics` | As `get_volume_analytics`, with `endpoint` = `growth`: messages per period, and by how many percent they rose or fell. The others stay refused, for the reasons below or because they take no chat. |
-| `get_complex_analytics` | Refused: some endpoints take other chats or a person instead of this chat, or no chat at all. The rest haven't been measured. |
+| `get_complex_analytics` | As `get_volume_analytics`, with `endpoint` = `inactivity-gaps` (when nobody wrote, and for how long), `media-overview` (how many files of each kind, and their size) or `search-counts` (how many messages hold the word in `q`, from how many people, and when first and last). Only `search-counts` takes `q`. The others stay refused: some take other chats or a person instead of this chat, or no chat at all. |
 | Any other tool of a server with `lextrove` in its name | Refused. A server without that word isn't known to be Lextrove: see [How the main server is recognised](#two-keys). |
 
 **How the two analytics tools were measured (#35).** Lextrove's own queries ran on a test database, for a DM under both

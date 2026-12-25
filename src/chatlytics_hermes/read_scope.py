@@ -1334,7 +1334,8 @@ LEXTROVE_RULES: Dict[str, Callable[[Mapping[str, Any], SummonScope], Optional[st
     "list_unavailable_polls": _NOT_SCOPED,
     # Several endpoints ignore or don't take a chat, and not one is measured.
     "get_analytics": _ANALYTICS,
-    "get_complex_analytics": _ANALYTICS,
+    "get_complex_analytics": _analytics_read(
+        {"inactivity-gaps", "media-overview", "search-counts"}, words={"search-counts"}),
     "get_composite_analytics": _ANALYTICS,
     "get_content_analytics": _analytics_read({
         "distribution", "content-distribution", "over-time", "content-over-time", "trends", "content-trends", "media-volume",
