@@ -1,6 +1,6 @@
 # Features: inbound bot stream, control envelopes, channel prompts, progress bubbles
 
-> Applies to plugin **v5.9.0**. Everything below is verified behavior in
+> Applies to plugin **v5.10.0**. Everything below is verified behavior in
 > `src/chatlytics_hermes/adapter.py`; wire contracts are noted where the
 > chatlytics server is the counterpart.
 

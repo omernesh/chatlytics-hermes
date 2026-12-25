@@ -1,6 +1,6 @@
 # Installing chatlytics-hermes
 
-> Applies to plugin **v5.9.0**. Requires `hermes-agent>=0.14`
+> Applies to plugin **v5.10.0**. Requires `hermes-agent>=0.14`
 > (tested on 0.14.0, 0.23.1 and 1.0.8) and Python 3.10+.
 
 There are two install channels. **Use the directory plugin** unless you have
@@ -14,14 +14,14 @@ a specific reason not to:
 ## 1. Directory-plugin install (recommended)
 
 ```bash
-hermes plugins install omernesh/chatlytics-hermes   # clones the repo → $HERMES_HOME/plugins/chatlytics/
-hermes plugins enable chatlytics
+hermes plugins install omernesh/chatlytics-hermes --enable   # clones the repo → $HERMES_HOME/plugins/chatlytics/
 ```
 
-General plugins are **disabled by default**: install finds and fetches the
-plugin, but nothing loads until its name is in `plugins.enabled` (`hermes
-plugins enable` adds it; `hermes plugins install ... --enable` requests it in
-one step, `--no-enable` installs and leaves it off without asking).
+The installer asks for the bot token (see [section 2](#2-configure)).
+
+General plugins are **disabled by default**: nothing loads until the name is in
+`plugins.enabled`. `--enable` adds it in one step; without it the installer asks, and
+`hermes plugins enable chatlytics` does it later.
 
 What the installer does, per the Hermes plugin docs:
 
@@ -90,10 +90,14 @@ It asks for what is missing and changes nothing that is already set:
 
 1. **The bot token**, saved in the profile's `.env`. The installer may have asked for it already.
 2. **How messages arrive.** It sets `CHATLYTICS_INBOUND_MODE=longpoll`, unless a mode is set or the bot has a
-   webhook address. If the token was already there, it asks first: answer yes for a new bot, and no if the bot
-   already receives messages. The default, `webhook`, only works with an address that chatlytics can reach: without one the
+   webhook address. If the bot already had conversations in this profile, it asks first: answer no if it still
+   receives messages. The default, `webhook`, only works with an address that chatlytics can reach: without one the
    bot gets no messages (see [section 6](#6-inbound-transport-choice)).
-3. **Your number** with country code, saved as `allow_admin_from` in `config.yaml` after you confirm it.
+3. **Your number** with country code, saved as `allow_admin_from` in `config.yaml` after you confirm it. WhatsApp can deliver you
+   under a second id (`@lid`). Then the bot sends you a pairing code. Run the setup again and enter it: that makes
+   the id yours.
+
+At the end it checks the connection and, if something changed, offers to restart the gateway.
 
 To do it by hand, put this in the profile's `.env`. An `export` in a shell doesn't reach a gateway that runs as a
 service:
@@ -116,7 +120,8 @@ code from its number, and the agent doesn't see the message.
 
 - **You.** List yourself in `allow_admin_from`. You are then let in without a code, and only your own chat with
   the bot has full reading and your memory. WhatsApp can deliver you as a phone number (`@c.us`) or as an `@lid`
-  id, so list both. If you still get a code, the gateway log names the missing id: `Unauthorized user: <id>`.
+  id, so list both. If you get a code yourself, enter it in `hermes chatlytics setup`. `hermes pairing approve` would
+  let you in too, but not as the owner. The gateway log also names the missing id: `Unauthorized user: <id>`.
 - **Someone else.** `hermes pairing approve chatlytics <code>` lets one person in.
 - **Everyone.** `GATEWAY_ALLOW_ALL_USERS=true` in `.env` lets anyone who has the number use the agent and its
   tools, on every platform of this profile.
@@ -133,9 +138,10 @@ platforms:
 ### Start the gateway
 
 ```bash
-hermes gateway restart    # as a service
-hermes gateway run        # without one, for example in a container
+hermes gateway restart
 ```
+
+Without a service, for example in a container, this runs the gateway in the terminal, as `hermes gateway run` does.
 
 On success `agent.log` shows `chatlytics platform registered, authenticated as
 <bot name>`. A gateway with no token still boots (degraded, since v4.1.5):

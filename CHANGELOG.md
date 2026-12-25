@@ -1,5 +1,47 @@
 ## [Unreleased]
 
+## [5.10.0] - date not set yet
+
+### Before you upgrade from 5.9.0
+
+- Restart the whole gateway. Until then the old code runs. `hermes chatlytics doctor` shows whether the new code is running.
+- No setting is new or changed, and there are no new files in the hermes home.
+- On hermes-agent 0.14, `hermes chatlytics doctor` can now report a missing setting that it accepted before. That version ignores
+  some places in `config.yaml`, for example settings directly under `platforms.chatlytics`. The bot itself behaves as before.
+
+### Added
+
+- **Local files over 764 KB can be sent** once the server takes uploads. The plugin uploads the file first and then sends
+  it. This covers files in a reply and the media tools. The server sets the limits. Nothing needs to be set here, and
+  until the server takes uploads everything stays as it is.
+
+- **The agent can answer more questions about a limited chat (#35):** reactions and top emojis, growth, quiet times, files by
+  kind, and how often a word was written. Only for that chat and that WhatsApp account, and with counts instead of names.
+  Not on a summon. `docs/summoned-turns.md` says how to switch a tool off.
+
+### Changed
+
+- **A new bot is set up with two commands (#107, #109):** `hermes plugins install … --enable` and `hermes chatlytics setup`.
+  The setup no longer asks a new user how messages arrive, and it offers to restart the gateway when something changed.
+  Until the bot has had a conversation there is nothing to lose, so it chooses pull mode itself.
+- **If the bot sends you, its owner, a pairing code, enter it in `hermes chatlytics setup`.** WhatsApp can deliver you under
+  a second id (`@lid`), which the plugin didn't know as yours. `hermes pairing approve` let you in, but without full
+  reading and your memory.
+- **`hermes chatlytics setup` and `doctor` read the settings through hermes-agent**, so they find them in every place in
+  `config.yaml` that your version reads. A second id is added next to the owner's first one, as text or in a list.
+- **When it isn't clear whether a file in a reply arrived, the chat says exactly that.** Until now it said that the file
+  couldn't be delivered, also when it had arrived.
+- **Files that the burst cap refuses wait in a queue (#41)** and are sent when there is room, while the chat goes on. In
+  5.9.0 such a file was tried once more after a minute. Messages and voice replies go first. `/stop` and `/new` empty the
+  chat's queue, and so does a restart of the gateway.
+
+### Fixed
+
+- **A large file sent by link is waited for as long as an uploaded one (chatlytics#2021):** five minutes instead of one,
+  while the server says that it is still sending. Until now a slow one was reported as unclear although it still arrived.
+- **`chatlytics_dispatch` answers before hermes-agent gives the call up,** as the media tools already do. It says that the
+  message may have arrived and must not be sent again.
+
 ## [5.9.0] - date not set yet
 
 ### Before you upgrade from 5.8.0
