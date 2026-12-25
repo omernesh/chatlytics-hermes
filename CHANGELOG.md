@@ -6,6 +6,10 @@
   it. This covers files in a reply and the media tools. The server sets the limits. Nothing needs to be set here, and
   until the server takes uploads everything stays as it is.
 
+- **The agent can answer more questions about a limited chat (#35):** reactions and top emojis, growth, quiet times, files by
+  kind, and how often a word was written. Only for that chat and that WhatsApp account, and with counts instead of names.
+  Not on a summon. `docs/summoned-turns.md` says how to switch a tool off.
+
 ### Changed
 
 - **A new bot is set up with two commands (#107, #109):** `hermes plugins install … --enable` and `hermes chatlytics setup`.
