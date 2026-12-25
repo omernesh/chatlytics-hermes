@@ -12,10 +12,17 @@ What a new customer runs into between the installation and the first week (#137)
   - scheduled jobs for "chatlytics" without a chat, jobs with `deliver: all`, and `origin` jobs that have no origin;
   - "Gateway online" after each restart. `gateway_restart_notification: false` under `platforms.chatlytics` switches that
     off, but not hermes-agent's own warnings, for example about its database or job storage.
-- **To undo it,** delete the lines `CHATLYTICS_HOME_CHANNEL` and `CHATLYTICS_HOME_CHANNEL_NAME` from `.env` and restart.
-  They stay active after going back to 5.12.0, and clearing the home channel in the dashboard doesn't remove them.
+- **To undo it on 5.13.0,** first clear the home channel in the bot's settings in the dashboard. Then delete the lines
+  `CHATLYTICS_HOME_CHANNEL` and `CHATLYTICS_HOME_CHANNEL_NAME` from `.env` and restart. While the server still has the
+  chat, the plugin writes them again. To use another chat, set `CHATLYTICS_HOME_CHANNEL` to it and delete the `_NAME` line.
+- **After going back to 5.12.0** both lines stay active until you delete them and restart.
 - **You still don't get an answer in a group?** Run `hermes chatlytics setup` once. It asks whether to make you the owner in groups too.
 - Nothing else changes until you run the setup. There are no new files in the hermes home.
+
+### Added
+
+- **One place to decide who may talk to the bot.** The setup asks once whether hermes-agent answers everyone that
+  Chatlytics lets through. The default is no, as before. The answer is `CHATLYTICS_ANSWER_EVERYONE` in `.env`.
 
 ### Fixed
 

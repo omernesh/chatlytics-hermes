@@ -119,7 +119,7 @@ gateway URL defaults to `https://node.chatlytics.ai`; set
 
 ### Who may talk to the bot
 
-hermes-agent answers only people it knows, whatever is allowed in chatlytics. Anyone else who writes to the bot in a
+Chatlytics decides who gets through to the bot. After that, hermes-agent answers only people it knows. Anyone else who writes to the bot in a
 direct message gets a pairing code from its number, and the agent doesn't see the message. In a group the bot doesn't
 answer them at all, and only the gateway log says so.
 
@@ -131,8 +131,9 @@ answer them at all, and only the gateway log says so.
   direct message to the bot gets a code.
 - **Everyone in one group.** List the group's id in `group_allowed_chats`. It ends in `@g.us`. hermes-agent 0.14 doesn't
   have this setting.
-- **Everyone.** `GATEWAY_ALLOW_ALL_USERS=true` in `.env` lets anyone who has the number use the agent and its
-  tools, on every platform of this profile.
+- **Everyone that Chatlytics lets through.** `CHATLYTICS_ANSWER_EVERYONE=true` in `.env`, or yes to the question in
+  `hermes chatlytics setup`. You then decide only in Chatlytics who may talk to the bot. Everyone it lets through can use the agent and its
+  tools. It counts only for Chatlytics; `GATEWAY_ALLOW_ALL_USERS=true` does the same for every platform of this profile.
 - **No codes to strangers.** `unauthorized_dm_behavior: ignore` leaves their messages unanswered.
 
 ```yaml

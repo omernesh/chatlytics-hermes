@@ -154,6 +154,20 @@ def inbound_mode_is_set() -> bool:
     return bool(_setting("CHATLYTICS_INBOUND_MODE") or _extra().get("inbound_mode"))
 
 
+# DO NOT rename it to CHATLYTICS_ALLOW_ALL_USERS: the beta's guide named that one, and an old line would open the bot.
+ANSWER_EVERYONE = "CHATLYTICS_ANSWER_EVERYONE"
+
+
+def answers_everyone() -> Optional[str]:
+    """The setting that lets everybody in, else None. hermes-agent reads both and takes the same words for yes."""
+    on = ("true", "1", "yes")
+    return next((name for name in (ANSWER_EVERYONE, "GATEWAY_ALLOW_ALL_USERS") if _setting(name).lower() in on), None)
+
+
+def answer_everyone_is_set() -> bool:
+    return bool(_setting(ANSWER_EVERYONE))
+
+
 def owner_setting(key: str = "allow_admin_from") -> Any:
     return _extra().get(key)
 

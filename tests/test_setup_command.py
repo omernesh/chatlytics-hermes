@@ -27,11 +27,13 @@ from chatlytics_hermes.setup import _GROUP_KEY, _KEY, _PLACES, _has_received, _r
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _run(home: Path, *answers: str, secret: Any = "sk_bot_new", me: Any = None, restart: Any = None) -> "tuple[int, str]":  # noqa: F811
+def _run(home: Path, *answers: str, secret: Any = "sk_bot_new", me: Any = None, restart: Any = None, everyone: Any = "") -> "tuple[int, str]":  # noqa: F811
     lines: List[str] = []
     left = list(answers)
 
-    def ask(_prompt: str) -> str:
+    def ask(prompt: str) -> str:
+        if "Answer everyone" in prompt:
+            return everyone if isinstance(everyone, str) else everyone()
         if not left:
             raise EOFError
         return left.pop(0)
@@ -56,7 +58,7 @@ def new(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:  # noqa: F811
     monkeypatch.setattr("gateway.pairing.PAIRING_DIR", home / "pairing", raising=False)  # 0.14 sets it once
     (home / "pairing").mkdir(exist_ok=True)
     yield home
-    for name in ("CHATLYTICS_BOT_TOKEN", "CHATLYTICS_INBOUND_MODE"):
+    for name in ("CHATLYTICS_BOT_TOKEN", "CHATLYTICS_INBOUND_MODE", "CHATLYTICS_ANSWER_EVERYONE"):
         os.environ.pop(name, None)  # the host's save_env_value sets them for this process too
 
 
@@ -176,9 +178,10 @@ def test_the_code_adds_to_the_owner_wherever_it_is_set(new: Path, place: str, he
         return
     environment = dict(os.environ)
     assert is_owner(PHONE, "dm", doctor._extra())
-    (new / ".env").write_text(f"CHATLYTICS_BASE_URL={BASE_URL}\nCHATLYTICS_BOT_TOKEN=sk_bot_x\nCHATLYTICS_INBOUND_MODE=longpoll\n")
+    (new / ".env").write_text(f"CHATLYTICS_BASE_URL={BASE_URL}\nCHATLYTICS_BOT_TOKEN=sk_bot_x\nCHATLYTICS_INBOUND_MODE=longpoll\n"
+                              "CHATLYTICS_ANSWER_EVERYONE=false\n")
     code = PairingStore().generate_code("chatlytics", SECOND, "Me")
-    result, said = _run(new, code, "n")
+    result, said = _run(new, code, "n", everyone=lambda: pytest.fail("asked again"))
     assert result == 0 and f"Saved. {SECOND} is now you as well." in said, said
     extra = doctor._extra()
     assert is_owner(PHONE, "group", extra) and is_owner(SECOND, "group", extra)
@@ -261,7 +264,7 @@ def test_a_working_gateway_is_only_switched_after_a_yes(new: Path) -> None:
 
 def test_the_owner_is_shown_and_saved_only_after_a_yes(new: Path) -> None:
     asked: List[str] = []
-    answers = iter(["5550001111", "", ""])
+    answers = iter(["5550001111", "", "", ""])
     with respx.mock(base_url=BASE_URL, assert_all_called=False) as router:
         router.route().mock(return_value=httpx.Response(200, json={"webhook_url": None}))
         setup(lambda q: asked.append(q) or next(answers), lambda _p: "sk_bot_new", lambda _l: None)
@@ -375,6 +378,56 @@ def test_an_owner_who_let_the_second_id_in_can_still_become_the_owner(new: Path)
     assert not is_owner("222222222222222@lid", "dm", extra)
     code, said = _run(new)
     assert code == 0 and "A friend" not in said
+
+
+def _lets_in(chat_type: str, chat: str) -> bool:
+    """The host's own answer for a stranger, with the platform as the plugin registers it."""
+    from types import SimpleNamespace
+
+    from gateway.config import GatewayConfig, Platform
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from gateway.run import GatewayRunner
+    from gateway.session import SessionSource
+
+    from chatlytics_hermes import adapter
+
+    said: dict = {}
+    adapter.register(SimpleNamespace(register_platform=lambda **kw: said.update(kw), register_tool=lambda **_: None))
+    known = PlatformEntry.__dataclass_fields__
+    platform_registry.register(PlatformEntry(**{k: v for k, v in said.items() if k in known}))
+    runner = object.__new__(GatewayRunner)
+    runner.config, runner.adapters = GatewayConfig(), {}
+    runner.pairing_store = SimpleNamespace(is_approved=lambda *_: False)
+    try:
+        return runner._is_user_authorized(
+            SessionSource(platform=Platform("chatlytics"), chat_id=chat, chat_type=chat_type, user_id="15550009999@c.us"))
+    finally:
+        platform_registry.unregister("chatlytics")
+
+
+@pytest.mark.parametrize("answer", ["", "n", "y"])
+def test_answering_everyone_is_asked_once_and_the_host_does_it(new: Path, monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+    monkeypatch.setenv("CHATLYTICS_ALLOW_ALL_USERS", "true")  # a line from the beta's guide must not do it
+    code, said = _run(new, "15550001111", "y", everyone=answer)
+    yes = answer == "y"
+    assert code == 0 and "Chatlytics decides who gets through to the bot at all" in said
+    assert f"CHATLYTICS_ANSWER_EVERYONE={'true' if yes else 'false'}" in _env(new)
+    assert ("get a pairing code first" in said) is not yes
+    for chat_type, chat in (("dm", "15550009999@c.us"), ("group", "120363000000000001@g.us")):
+        assert _lets_in(chat_type, chat) is yes
+    before = _env(new)
+    code, said = _run(new, everyone=lambda: pytest.fail("asked twice"))
+    assert code == 0 and _env(new) == before and ("everyone that Chatlytics lets through (CHATLYTICS_ANSWER_EVERYONE)" in said) is yes
+
+
+def test_who_answers_everyone_already_isnt_asked(new: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEWAY_ALLOW_ALL_USERS", "true")
+    code, said = _run(new, "", everyone=lambda: pytest.fail("asked"))
+    assert "lets through (GATEWAY_ALLOW_ALL_USERS)" in said and "ANSWER_EVERYONE" not in _env(new)
+
+
+def test_without_an_answer_a_stranger_isnt_let_in(new: Path) -> None:
+    assert not _lets_in("dm", "15550009999@c.us")
 
 
 def test_the_installer_hides_the_token_and_says_where_to_get_one() -> None:

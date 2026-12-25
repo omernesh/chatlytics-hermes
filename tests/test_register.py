@@ -95,6 +95,7 @@ def test_register_declares_hermes_04_hooks() -> None:
     assert callable(entry.get("env_enablement_fn"))
     assert callable(entry.get("check_fn"))
     assert callable(entry.get("setup_fn"))  # `hermes gateway setup` (issue #107)
+    assert entry.get("allow_all_env") == "CHATLYTICS_ANSWER_EVERYONE"  # the setup's question (issue #137)
     # check_fn should be safe to call and return True (deps are pre-imported).
     assert entry["check_fn"]() is True
 
@@ -104,7 +105,6 @@ def test_register_declares_hermes_04_hooks() -> None:
         "validate_config",
         "is_connected",
         "allowed_users_env",
-        "allow_all_env",
     }
     leaked = deferred_hooks & set(entry)
     assert not leaked, f"HERMES-04 leaked hooks owned by later phases: {leaked}"

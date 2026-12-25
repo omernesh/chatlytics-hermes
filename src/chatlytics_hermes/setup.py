@@ -323,13 +323,30 @@ def setup(ask: Callable[[str], str] = input, ask_secret: Callable[[str], str] = 
                 changed = True
             else:
                 say("   Not set.")
+
+        open_to_all = doctor.answers_everyone()
+        if open_to_all:
+            say(f"4. Who gets an answer: everyone that Chatlytics lets through ({open_to_all}).")
+        elif doctor.answer_everyone_is_set():
+            say("4. Who gets an answer: you, and the people you let in. Already set.")
+        else:
+            say("4. Who gets an answer. Chatlytics decides who gets through to the bot at all. That stays as it is.")
+            say("   hermes-agent then asks once more: it answers only you and the people you let in, one by one.")
+            say("   With yes it answers everyone that Chatlytics lets through, in direct chats and groups, with all its tools.")
+            everyone = _yes(ask("   Answer everyone that Chatlytics lets through? (y/N): "))
+            save_env_value(doctor.ANSWER_EVERYONE, "true" if everyone else "false")
+            changed = changed or everyone
+            say(f"   {'Saved' if everyone else 'It stays as it was'}. The setting is {doctor.ANSWER_EVERYONE} in .env.")
     except (EOFError, KeyboardInterrupt):
         say("\nStopped. What was already answered is saved. Run it in a terminal to finish: hermes chatlytics setup")
         return 1
 
     say("")
     code = doctor.doctor(print_fn=say)
-    say("\nOther people who write to the bot get a pairing code first, and in a group it doesn't answer them until you let them in:")
+    if doctor.answers_everyone():
+        say("\nThe bot answers everyone that Chatlytics lets through. How to change that:")
+    else:
+        say("\nOther people who write to the bot get a pairing code first, and in a group it doesn't answer them until you let them in:")
     say("https://github.com/omernesh/chatlytics-hermes/blob/main/docs/install.md#who-may-talk-to-the-bot")
     if changed and code == 0:
         try:

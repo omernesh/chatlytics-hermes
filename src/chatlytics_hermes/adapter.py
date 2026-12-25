@@ -6966,6 +6966,8 @@ def _register_impl(ctx: Any) -> None:
         # HERMES-04: cron home-channel routing. ``deliver=chatlytics``
         # cron jobs use this env var to find the target chat.
         cron_deliver_env_var="CHATLYTICS_HOME_CHANNEL",
+        # hermes-agent's own "answer everyone", for this platform only. Off unless the setup or somebody sets it (#137).
+        allow_all_env=doctor.ANSWER_EVERYONE,
         # HERMES-04: out-of-process cron delivery hook so ``hermes
         # cron`` running in a separate process from ``hermes gateway``
         # can fire deliveries without an active adapter.
