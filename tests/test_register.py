@@ -94,6 +94,7 @@ def test_register_declares_hermes_04_hooks() -> None:
     assert callable(entry.get("standalone_sender_fn"))
     assert callable(entry.get("env_enablement_fn"))
     assert callable(entry.get("check_fn"))
+    assert callable(entry.get("setup_fn"))  # `hermes gateway setup` (issue #107)
     # check_fn should be safe to call and return True (deps are pre-imported).
     assert entry["check_fn"]() is True
 
@@ -102,7 +103,6 @@ def test_register_declares_hermes_04_hooks() -> None:
         "apply_yaml_config_fn",
         "validate_config",
         "is_connected",
-        "setup_fn",
         "allowed_users_env",
         "allow_all_env",
     }
@@ -125,7 +125,7 @@ def test_plugin_yaml_is_valid() -> None:
 
     assert manifest["name"] == "chatlytics"
     assert manifest["kind"] == "platform"
-    assert manifest["version"] == "5.7.0"
+    assert manifest["version"] == "5.8.0"
 
     required = {entry["name"] for entry in manifest["requires_env"]}
     assert required == {"CHATLYTICS_BOT_TOKEN"}
@@ -160,12 +160,12 @@ def test_pyproject_declares_hermes_entry_point() -> None:
 
     entry_points = data["project"]["entry-points"]["hermes_agent.plugins"]
     # v4.1: bare-module entry point (Hermes-compat fix #1 carried forward
-    # from hpg6) — NOT the "chatlytics_hermes:register" colon form, which
+    # from the production host) — NOT the "chatlytics_hermes:register" colon form, which
     # made Hermes' PluginManager fail to load the plugin.
     assert entry_points["chatlytics"] == "chatlytics_hermes"
 
     project = data["project"]
-    assert project["version"] == "5.7.0"  # v5.7.0 (chatlytics_dispatch send verbs go through /send, #45); v5.6.1 (chatlytics_poll sends via /send, #43); v5.6.0 (edits go through /send edit_message_id, omernesh/chatlytics.ai#1102); v5.5.1 (tests run against hermes v0.23.1); v5.5.0 (summon reads through a limited Lextrove key, #31); v5.4.0 (summon read scope, detached conversations, version single-sourced); v5.3.2 (host import retry); v5.3.1 (approval keywords; v5.3.0 memory strip on summoned turns, chatlytics#952); v5.2.0 (fromMe turn context, chatlytics#956); v5.0.3 (gateway instance id, #838); v5.0.2 (hermes 0.22.5 native admission); v5.0.0 (bot stream, chatlytics#793); v4.8.2 (#5); v4.8.1 — hermes-agent dropped from deps (#4).
+    assert project["version"] == "5.8.0"  # v5.8.0 (setup and doctor commands, media as files); v5.7.0 (chatlytics_dispatch send verbs go through /send, #45); v5.6.1 (chatlytics_poll sends via /send, #43); v5.6.0 (edits go through /send edit_message_id, omernesh/chatlytics.ai#1102); v5.5.1 (tests run against hermes v0.23.1); v5.5.0 (summon reads through a limited Lextrove key, #31); v5.4.0 (summon read scope, detached conversations, version single-sourced); v5.3.2 (host import retry); v5.3.1 (approval keywords; v5.3.0 memory strip on summoned turns, chatlytics#952); v5.2.0 (fromMe turn context, chatlytics#956); v5.0.3 (gateway instance id, #838); v5.0.2 (hermes 0.22.5 native admission); v5.0.0 (bot stream, chatlytics#793); v4.8.2 (#5); v4.8.1 — hermes-agent dropped from deps (#4).
     assert project["name"] == "chatlytics-hermes"
 
     deps = project["dependencies"]

@@ -30,8 +30,8 @@ from tests._fixtures import HOST_TURN_ACTOR
 BOT = ENVELOPES["third_party_dm"]["session_id"]
 GROUP = ENVELOPES["from_me_group"]["entity_jid"]
 OWNER_LID = "200000000000001@lid"
-MEMBER = "972544000007@c.us"
-OTHER_CHAT = "972544000099@c.us"
+MEMBER = "12025550117@c.us"
+OTHER_CHAT = "12025550199@c.us"
 SID = "20260101_000000_chat"
 LM = "mcp__lextrove__list_messages"
 SUMMON_LM = "mcp__lextrove_limited__list_messages"
@@ -330,7 +330,7 @@ async def test_an_unreadable_turn_isnt_told_to_use_chatlytics_read() -> None:
 @pytest.mark.parametrize("sender,chat", [
     (OWNER, OWNER),
     (OWNER_LID, OWNER_LID),
-    ("972544000001:26@s.whatsapp.net", OWNER),
+    ("12025550111:26@s.whatsapp.net", OWNER),
     (OWNER_LID, OWNER),  # Both forms are on the list.
 ])
 async def test_the_owners_dm_under_any_listed_form(sender: str, chat: str) -> None:
@@ -485,7 +485,7 @@ def _child(chat: str, profile: str = "") -> Optional[str]:
 
 
 async def test_another_profiles_turn_in_the_chat_doesnt_limit_the_owners_dm() -> None:
-    # The owner DMs Sammie, then under the same chat id a bot on a profile that doesn't list them.
+    # The owner DMs Robin, then under the same chat id a bot on a profile that doesn't list them.
     assert (await _dispatch(_bot(), dict(OWNER_DM))).channel_prompt is None
     assert _child(OWNER) is None
     assert CHAT_LIMIT_MARKER in (await _dispatch(_extra_profile(), dict(OWNER_DM))).channel_prompt
@@ -582,7 +582,7 @@ async def test_another_message_mid_turn_keeps_the_ids_the_turn_read() -> None:
     _read_rows("m1")
     assert _hook(GET, {"message_id": "m1"}) is None
     # Another member's trigger. The running turn's next provider request binds the same line again.
-    next_turn = await _dispatch(adapter, _env(GROUP, "972544000008@c.us", "group"))
+    next_turn = await _dispatch(adapter, _env(GROUP, "12025550118@c.us", "group"))
     _request(next_turn)
     assert _hook(GET, {"message_id": "m1"}) is None
     assert _reason(_hook(GET, {"message_id": "m-not-read"})) == "id_not_from_this_chat"
@@ -612,12 +612,12 @@ async def test_reusing_the_scope_doesnt_keep_the_owners_verdict() -> None:
 
 async def test_the_chats_facts_are_this_envelopes_when_the_scope_is_reused() -> None:
     adapter = _bot()
-    first = await _dispatch(adapter, _env(PEER, PEER, chat_phone="972544000001"))
+    first = await _dispatch(adapter, _env(PEER, PEER, chat_phone="12025550111"))
     scope = next(iter(read_scope._chat_scopes.values()))
-    assert scope.phone == "972544000001" and "972544000001@c.us" in scope.chat_forms
+    assert scope.phone == "12025550111" and "12025550111@c.us" in scope.chat_forms
     await _dispatch(adapter, _env(PEER, PEER))
     assert read_scope._chat_scopes[scope.key] is scope
-    assert scope.phone is None and "972544000001@c.us" not in scope.chat_forms
+    assert scope.phone is None and "12025550111@c.us" not in scope.chat_forms
     assert first.channel_prompt is not None
 
 
@@ -745,7 +745,7 @@ async def test_ordinary_turns_dont_evict_a_running_summon(monkeypatch: pytest.Mo
     adapter = _bot()
     summon = await _dispatch(adapter, dict(ENVELOPES["from_me_dm"]))
     for i in range(5):
-        await _dispatch(adapter, _env(f"97254400010{i}@c.us", f"97254400010{i}@c.us"))
+        await _dispatch(adapter, _env(f"1202555013{i}@c.us", f"1202555013{i}@c.us"))
     assert read_scope.scope_for_key(summon.source.thread_id) is not None
 
 
@@ -780,7 +780,7 @@ async def test_the_line_is_the_same_on_every_turn_of_a_chat() -> None:
 
 @pytest.mark.parametrize("env", [MEMBER_GROUP, OWNER_GROUP], ids=["group member", "owner in a group"])
 async def test_a_groups_memory_goes_but_it_reads_as_a_limited_chat_not_a_summon(env: Dict[str, Any]) -> None:
-    # chatlytics#952 (Omer, 2026-12-05): groups lose the owner's memory too.
+    # chatlytics#952 (the owner's decision, 2026-12-05): groups lose the owner's memory too.
     event = await _dispatch(_bot(), dict(env))
     assert is_summoned_request({"messages": [{"role": "system", "content": event.channel_prompt}]})
     _request(event)
@@ -1028,3 +1028,55 @@ def test_the_real_host_binds_the_platform_variable_a_child_is_found_by() -> None
 def test_the_memory_middleware_is_what_this_module_uses() -> None:
     # The binding is in the summon's middleware, so a host without it has only the context variables.
     assert memory_strip.llm_request_middleware is llm_request_middleware
+
+
+# --- counts of this chat (chatlytics-hermes#35) --------------------------------------------------
+
+CHAT_COUNTS = [
+    *(("get_volume_analytics", e) for e in (
+        "counts", "counts-daily", "counts-weekly", "counts-monthly", "hourly", "dow", "heatmap")),
+    *(("get_content_analytics", e) for e in ("distribution", "over-time", "trends", "media-volume")),
+]
+
+
+@pytest.mark.parametrize("name, endpoint", CHAT_COUNTS)
+@pytest.mark.parametrize("turn", list(LIMITED))
+async def test_counts_are_for_this_chat_and_session_only(name: str, endpoint: str, turn: str) -> None:
+    env, chat = LIMITED[turn]
+    await _limited(env)
+    tool = f"mcp__lextrove__{name}"
+    args = {"endpoint": endpoint, "chat_id": chat, "session": BOT}
+    assert _hook(tool, args) is None
+    assert _hook(tool, {**args, "period": "30d", "tz": "Europe/Berlin"}) is None
+    for bad, reason in (
+        ({"chat_id": OTHER_CHAT}, "chat_not_summon"),
+        ({"chat_id": None}, "chat_missing"),
+        ({"chat_id": ""}, "chat_not_summon"),
+        ({"session": "all"}, "session_not_summon"),
+        ({"session": f"{BOT},other"}, "session_not_summon"),
+        ({"sender_id": PEER}, "arg_not_allowed"),
+        ({"chat_ids": GROUP}, "arg_not_allowed"),
+        ({"q": "x"}, "arg_not_allowed"),
+    ):
+        assert _reason(_hook(tool, {**args, **bad})) == reason
+    assert _reason(_hook(tool, {k: v for k, v in args.items() if k != "chat_id"})) == "chat_missing"
+    assert _reason(_hook(tool, {k: v for k, v in args.items() if k != "session"})) == "session_missing"
+
+
+@pytest.mark.parametrize("endpoint", [
+    None, "", "dashboard", "chat-report", "rankings", "dm-group-ratio", "COUNTS", "counts/../summary", "a-new-one", ["counts"], {"a": 1},
+])
+@pytest.mark.parametrize("name", ["get_volume_analytics", "get_content_analytics"])
+async def test_an_analytics_endpoint_nobody_measured_is_refused(name: str, endpoint: Any) -> None:
+    await _limited(MEMBER_GROUP)
+    args = {"endpoint": endpoint, "chat_id": GROUP, "session": BOT}
+    assert _reason(_hook(f"mcp__lextrove__{name}", args)) == "analytics_not_scoped"
+
+
+@pytest.mark.parametrize("name, endpoint", [
+    ("get_composite_analytics", "chat-report"), ("get_sender_analytics", "rankings"), ("get_sender_analytics", "sender-counts"),
+])
+async def test_reports_that_name_people_stay_refused(name: str, endpoint: str) -> None:
+    await _limited(MEMBER_GROUP)
+    args = {"endpoint": endpoint, "chat_id": GROUP, "session": BOT}
+    assert _reason(_hook(f"mcp__lextrove__{name}", args)) == "analytics_not_scoped"

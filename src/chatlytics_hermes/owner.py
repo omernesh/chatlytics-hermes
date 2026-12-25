@@ -741,7 +741,7 @@ def _refusal_should_warn(sender: Any, chat: Any, now: Optional[float] = None) ->
 def mask_id(value: Any) -> str:
     """Mask a WhatsApp id for logs: keep the last 4 digits and the domain.
 
-    ``972544329000@c.us`` → ``***9000@c.us``; ids of 4 chars or fewer are
+    ``12025550100@c.us`` → ``***0100@c.us``; ids of 4 chars or fewer are
     fully masked.
     """
     if value is None:

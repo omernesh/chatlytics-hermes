@@ -20,9 +20,7 @@ owner's DM, and a cron-delivery hook for scheduled sends.
 
 ## Status
 
-**Stable v4.7.0.** Requires `hermes-agent>=0.14,<1.0` (runs on 0.14.x through
-0.16.x — the v4.5.2/v4.5.3 hotfixes specifically target the hermes 0.16
-`PluginContext` and tool-registry dispatch shapes). Python 3.10+.
+**Stable v5.8.0.** Requires `hermes-agent>=0.14` (tested on 0.14.0, 0.23.1 and 1.0.8) and Python 3.10+.
 
 Releases ship from this GitHub repo via the Hermes **directory-plugin**
 channel (see [Install](#install)). PyPI hosts the 3.x line only.
@@ -88,16 +86,17 @@ hermes plugins update chatlytics
 hermes plugins update --yes          # no terminal (scripts, cron): --yes applies to the nameless update
 ```
 
-Then set your bot token and restart the gateway:
+Then set it up and start the gateway:
 
 ```bash
-export CHATLYTICS_BOT_TOKEN="sk_bot_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-hermes gateway start
+hermes chatlytics setup      # asks for what is missing: bot token, how messages arrive, your number
+hermes gateway restart       # without a service, for example in a container: hermes gateway run
 ```
 
-That's it — `base_url` defaults to `https://node.chatlytics.ai`. Get a token
-at https://app.chatlytics.ai → Bots → Create Bot (shown only once), or via
-`chatlytics bots create`.
+Get a token first at https://app.chatlytics.ai → Bots → Create Bot (shown only once), or via
+`chatlytics bots create`. The setup saves the token in the profile's `.env`. It also sets
+`CHATLYTICS_INBOUND_MODE=longpoll`: without it a new bot gets no messages. Other people who write to the bot get
+a pairing code first: see [Who may talk to the bot](docs/install.md#who-may-talk-to-the-bot).
 
 Full instructions — including per-profile installs, updating with
 `hermes plugins update` / `check-updates`, `--ref` pinning, the `--python ... --no-deps` rule for pip installs into an existing
@@ -111,7 +110,7 @@ a declared dependency** of the package at all (issue #4): no resolver can act
 on it. A plain `pip install` of older releases once **silently downgraded a
 production hermes-agent 0.15.1 -> 0.14.0** (v4.1.1 pinned
 `hermes-agent==0.14.0`) and on 2026-10-09 a non-isolated install broke
-`hermes update` on hpg6. The remaining dependencies are lower-bound only, but
+`hermes update` on a production host. The remaining dependencies are lower-bound only, but
 `--no-deps` is still the rule: the host already provides httpx, aiohttp, PyYAML
 and jsonschema, and the only thing that should ever change in that env is this
 package. Target the hermes tool's own interpreter explicitly:
@@ -133,15 +132,16 @@ never blocks an otherwise-working load.
 ## Self-check (doctor)
 
 When the bot goes silent — classic symptom: the gateway boots with
-"2 platforms" instead of 3 — run the doctor from the gateway venv:
+"2 platforms" instead of 3 — run the doctor:
 
 ```bash
-python -m chatlytics_hermes.doctor
-# or explicitly:
-python -m chatlytics_hermes.doctor --base-url https://node.chatlytics.ai --token sk_bot_...
+hermes chatlytics doctor
+hermes -p <profile> chatlytics doctor   # another profile
 ```
 
-It prints `PASS`/`FAIL` per check and exits non-zero on any failure:
+No such command? Then the plugin didn't load: see [docs/troubleshooting.md](docs/troubleshooting.md).
+
+It prints `PASS`/`FAIL` per check and exits non-zero on any failure. `WARN` lines name a setting to look at:
 
 | Check         | What it verifies                                                              |
 | ------------- | ----------------------------------------------------------------------------- |
@@ -162,7 +162,7 @@ log. Symptom → fix mappings (timeout / refused / 401 / 502) are in
 The only required setting is an auth token. Set `CHATLYTICS_BOT_TOKEN`
 (your `sk_bot_...` per-bot bearer — **preferred**) and every other variable
 has a sane default. The legacy operator `CHATLYTICS_API_KEY` still works as
-a fallback but is **removed in plugin v5.0** — migrate now.
+a fallback, but is deprecated.
 
 Resolution precedence (highest first): env `CHATLYTICS_BOT_TOKEN` →
 config `extra.bot_token` → env `CHATLYTICS_API_KEY` → `extra.api_key`.
@@ -173,10 +173,10 @@ Quick reference (full table + per-profile YAML examples in
 | Variable | Required | Description |
 | -------- | -------- | ----------- |
 | `CHATLYTICS_BOT_TOKEN` | yes\* | Per-bot bearer (`sk_bot_...`). **Preferred auth.** |
-| `CHATLYTICS_API_KEY` | yes\* | Legacy operator bearer. Fallback; removed in plugin v5.0. |
+| `CHATLYTICS_API_KEY` | yes\* | Legacy operator bearer. Deprecated fallback. |
 | `CHATLYTICS_BASE_URL` | no | Gateway base URL. Default `https://node.chatlytics.ai`. Change it only if you host the gateway yourself. |
 | `CHATLYTICS_INBOUND_MODE` | no | `webhook` (default) or `longpoll` (pull mode over the bot stream — use behind NAT; the value keeps its old name). |
-| `CHATLYTICS_SESSION` | no | **Deprecated (v4.5.8).** Legacy webhook mode only; no-op when `CHATLYTICS_BOT_TOKEN` is set. Will be removed in v5.0. |
+| `CHATLYTICS_SESSION` | no | **Deprecated (v4.5.8).** Legacy webhook mode only; no-op when `CHATLYTICS_BOT_TOKEN` is set. |
 | `CHATLYTICS_EXTRA_BOT_TOKENS` | no | **v4.6.0.** Additional `sk_bot_...` bearers this one platform instance also serves, comma-separated (config: `extra.extra_bot_tokens`, a YAML list). Requires pull mode (`longpoll` inbound mode). |
 | `CHATLYTICS_STATUS_EDIT_IN_PLACE` | no | Progress-bubble edit-in-place (default `true`). |
 | `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` | no | Default-deny allowlist for local-file media uploads. |
@@ -185,7 +185,7 @@ Quick reference (full table + per-profile YAML examples in
 \* One of `CHATLYTICS_BOT_TOKEN` / `CHATLYTICS_API_KEY`. Since v4.1.5 a
 token-less gateway still boots (degraded): data tools return a
 get-a-token prompt instead of failing the whole platform load.
-`CHATLYTICS_SESSION` is deprecated as of v4.5.8 and will be removed in v5.0.
+`CHATLYTICS_SESSION` is deprecated as of v4.5.8.
 
 ### Serving several bots from one agent (v4.6.0)
 
@@ -303,7 +303,7 @@ Once installed and enabled, `chatlytics` is auto-registered as a Hermes
 platform plugin. Start the gateway as usual:
 
 ```bash
-hermes gateway start
+hermes gateway restart   # as a service; without one: hermes gateway run
 ```
 
 Send a text message from an agent toolset:
@@ -318,7 +318,7 @@ result = await ctx.tools.chatlytics_send(
 
 ## Tool catalog
 
-Twenty-two tools are registered under the `chatlytics` toolset, grouped by
+24 tools are registered under the `chatlytics` toolset, grouped by
 function. Full JSON schemas live in
 [`src/chatlytics_hermes/tools.py`](src/chatlytics_hermes/tools.py).
 
@@ -338,8 +338,8 @@ instead of guessing when it isn't sure.
 
 `chatlytics_send_image`, `chatlytics_send_voice`, `chatlytics_send_video`,
 `chatlytics_send_file`, `chatlytics_send_animation`. Each accepts either a
-remote `mediaUrl` or a local `filePath`; local files are uploaded to the
-gateway's `/api/v1/upload` endpoint first and gated by the
+remote `mediaUrl` or a local `filePath`; local files are sent inside the
+request itself and gated by the
 `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` default-deny allowlist.
 
 ### Directory / search (4)
@@ -377,7 +377,7 @@ tools enforce strict JID validation (`@c.us` / `@g.us` / `@lid` /
 ## Migration notes
 
 - **3.x → 4.x:** `CHATLYTICS_BOT_TOKEN` becomes the preferred auth;
-  `CHATLYTICS_API_KEY` keeps working as a fallback (removed in v5.0). Full
+  `CHATLYTICS_API_KEY` keeps working as a deprecated fallback. Full
   5-step checklist in [CHANGELOG.md](CHANGELOG.md) `## [4.0.0]`.
 - **2.x → 3.x:** `chatlytics_get_chat_info` return shape, strict JID regex on
   `chatId` schemas, and the adapter-level `send_*_file` → `send_*(resource=...)`

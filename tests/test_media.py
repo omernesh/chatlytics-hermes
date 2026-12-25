@@ -36,7 +36,7 @@ from tests._fixtures import FakePlatformConfig
 BASE_URL = "https://gateway.test.chatlytics.ai"
 API_KEY = "test-api-key-abc123"
 CHAT_ID = "120363100000000000@g.us"
-SESSION = "3cf11776_logan"
+SESSION = "1a2b3c4d_mybot"
 EXPECTED_AUTH = f"Bearer {API_KEY}"
 
 

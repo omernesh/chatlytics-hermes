@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chatlytics-hermes"
-version = "5.7.0"
+version = "5.8.0"
 description = "Production-grade WhatsApp for Hermes Agent — full upstream contract, 24 tools, every media type, per-bot bearer auth (chatlytics v4.0 Multi-Bot Platform)"
 license = {text = "MIT"}
 readme = "README.md"
@@ -20,7 +20,7 @@ classifiers = [
 # hermes-agent is deliberately NOT listed (issue #4). It is the HOST this plugin
 # loads into, never something the plugin installs. Declaring it let a plain
 # `pip install` / `uv pip install` resolve the host DOWN (v4.1.1 did this to
-# production; 2026-10-09 it broke `hermes update` on hpg6). The >=0.14 floor is
+# production; 2026-10-09 it broke `hermes update` on a production host). The >=0.14 floor is
 # enforced at load time by register() and the doctor instead.
 # Every dependency below is LOWER-BOUND ONLY: an upper cap can force the
 # resolver to downgrade a package the host already has. Do not add caps or
@@ -45,7 +45,7 @@ dev = [
 # register(ctx). Must be the bare module path, NOT "chatlytics_hermes:register"
 # (the colon form makes Hermes try to import an attribute named ``register``
 # as a submodule and the plugin silently fails to load). Carried forward from
-# hpg6's running tree (HERMES-compat fix #1).
+# the production host's running tree (HERMES-compat fix #1).
 chatlytics = "chatlytics_hermes"
 
 [project.urls]

@@ -34,6 +34,9 @@ _MAX_WAIT_S = 10.0
 # The connection was never made, so nothing was sent and a new send is safe.
 NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
+# Questions about a bubble whose answer was lost: the server can hold a send for 60 s, and a restart takes about 30 s.
+_BUBBLE_LOOKUPS_S = (1.0, 3.0, 5.0, 10.0, 15.0)
+
 _sleep = asyncio.sleep
 
 
@@ -137,3 +140,34 @@ async def post_send(client: Any, body: Dict[str, Any], *, timeout: Optional[http
             raise DeliveryUnknown("still being sent")
         waits += 1
         await _sleep(wait)
+
+
+async def post_bubble(client: Any, body: Dict[str, Any]) -> Optional[httpx.Response]:
+    """Send a "working…" bubble. When the answer is lost, ask what became of it, so that it can still be removed.
+
+    DO NOT send it again instead: a bubble that never arrived isn't needed any more. ``None``: it isn't in the
+    chat, or nobody can say. Raises only when it was never sent.
+    """
+    request_id = uuid.uuid4().hex
+    try:
+        response = await client.post("/api/v1/send", json=body, headers={"Idempotency-Key": request_id})
+        if _json(response) is not None:
+            return response
+        why = f"HTTP {response.status_code}"  # a proxy's page
+    except NEVER_SENT:
+        raise
+    except httpx.RequestError as exc:
+        why = type(exc).__name__
+    status = None
+    for wait in _BUBBLE_LOOKUPS_S:
+        await _sleep(wait)
+        found = await _look_up(client, request_id)
+        status = found.get("status")
+        if status in ("sent", "partial"):
+            return httpx.Response(200, json=found.get("outcome") or {})
+        if status == "not_found":
+            return None
+        if status == "unknown":
+            break
+    logger.warning("no answer to a progress bubble (%s, status %s): it may stay in the chat", why, status)
+    return None

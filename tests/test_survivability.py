@@ -165,7 +165,7 @@ def test_no_hint_names_a_private_address(symptom: dict) -> None:
 
 
 def test_extract_bot_name_shapes() -> None:
-    assert extract_bot_name({"name": "Sammie"}) == "Sammie"
+    assert extract_bot_name({"name": "Robin"}) == "Robin"
     assert extract_bot_name({"bot": {"name": "BotDaddy"}}) == "BotDaddy"
     assert extract_bot_name({"bot_name": "Henry "}) == "Henry"
     assert extract_bot_name({"success": True}) is None
@@ -301,7 +301,7 @@ async def test_connect_logs_identity_info_line(caplog) -> None:
     with respx.mock(base_url=BASE_URL, assert_all_called=False) as router:
         router.get("/health").mock(return_value=httpx.Response(200, json={}))
         router.get("/api/v1/bot/me").mock(
-            return_value=httpx.Response(200, json={"bot": {"name": "Sammie"}})
+            return_value=httpx.Response(200, json={"bot": {"name": "Robin"}})
         )
         with caplog.at_level(logging.INFO, logger="chatlytics_hermes.adapter"):
             assert await adapter.connect() is True
@@ -310,7 +310,7 @@ async def test_connect_logs_identity_info_line(caplog) -> None:
     identity = [
         r
         for r in caplog.records
-        if "registered, authenticated as Sammie" in r.getMessage()
+        if "registered, authenticated as Robin" in r.getMessage()
     ]
     assert len(identity) == 1
 
@@ -426,7 +426,7 @@ def test_doctor_stream_check(tmp_path, stream_status, expected_code, expected_li
     with respx.mock(base_url=BASE_URL, assert_all_called=False) as router:
         router.get("/health").mock(return_value=httpx.Response(200, json={}))
         router.get("/api/v1/bot/me").mock(
-            return_value=httpx.Response(200, json={"name": "Sammie"})
+            return_value=httpx.Response(200, json={"name": "Robin"})
         )
         router.get("/api/v1/bot/stream").mock(
             return_value=httpx.Response(stream_status)
@@ -450,7 +450,7 @@ def test_doctor_all_pass(tmp_path) -> None:
     with respx.mock(base_url=BASE_URL, assert_all_called=False) as router:
         router.get("/health").mock(return_value=httpx.Response(200, json={}))
         router.get("/api/v1/bot/me").mock(
-            return_value=httpx.Response(200, json={"name": "Sammie"})
+            return_value=httpx.Response(200, json={"name": "Robin"})
         )
         router.get("/api/v1/bot/stream").mock(return_value=httpx.Response(426))
         code = doctor_mod.doctor(
@@ -462,7 +462,7 @@ def test_doctor_all_pass(tmp_path) -> None:
 
     assert code == 0, "\n".join(lines)
     report = "\n".join(lines)
-    assert "authenticated as Sammie" in report
+    assert "authenticated as Robin" in report
     assert "FAIL" not in report
     assert "all checks passed" in report
 

@@ -49,7 +49,7 @@ def _token_adapter() -> ChatlyticsAdapter:
             extra={
                 "base_url": BASE_URL,
                 "bot_token": BOT_TOKEN,
-                "session": "3cf11776_logan",
+                "session": "1a2b3c4d_mybot",
             }
         )
     )

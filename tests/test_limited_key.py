@@ -422,14 +422,14 @@ def test_a_dm_keeps_its_rows_stored_under_another_form(real_check: Path) -> None
 
 def test_a_dm_with_no_phone_keeps_its_rows_under_a_phone(real_check: Path) -> None:
     _summon("from_me_dm_lid_unmapped")
-    assert _after(LIMITED_LM, UNMAPPED, "972544000099@c.us", "972544000099@s.whatsapp.net", "972544000099:26@c.us") is None
+    assert _after(LIMITED_LM, UNMAPPED, "12025550199@c.us", "12025550199@s.whatsapp.net", "12025550199:26@c.us") is None
 
 
 def test_the_row_check_cant_catch_a_wrong_person_it_can_not_name(real_check: Path) -> None:
     # The limit docs/summoned-turns.md states: with no phone on the envelope any digits pass, and with a phone any
     # @lid does, so a wrong lid_mappings row in Lextrove passes here. Lextrove's chat_id filter is what decides.
     _summon("from_me_dm_lid_unmapped")
-    assert _after(LIMITED_LM, "972544000777@c.us") is None
+    assert _after(LIMITED_LM, "12025550177@c.us") is None
     _summon("from_me_dm")
     assert _after(LIMITED_LM, "200000000000777@lid") is None
 
@@ -458,14 +458,14 @@ def test_a_main_server_without_the_word_is_known_only_by_its_tool_names(real_che
 @pytest.mark.parametrize(
     "name, row",
     [
-        ("from_me_dm", "972544000099@c.us"),  # Another phone.
+        ("from_me_dm", "12025550199@c.us"),  # Another phone.
         ("from_me_dm", GROUP),
         ("from_me_dm", "someone"),
         # Not a phone, whatever follows the @. A person's id here is digits.
         ("from_me_dm", "abc@c.us"),
         ("from_me_dm", "abc@s.whatsapp.net"),
         ("from_me_dm", "@c.us"),
-        ("from_me_dm", "972544000003abc@c.us"),
+        ("from_me_dm", f"{PHONE}abc@c.us"),
         ("from_me_dm_lid", "abc@c.us"),
         ("from_me_dm_lid_unmapped", "abc@c.us"),
         ("from_me_dm_lid_unmapped", "abc@s.whatsapp.net"),

@@ -1,14 +1,22 @@
 # Troubleshooting
 
-> Applies to plugin **v5.7.0**.
+> Applies to plugin **v5.8.0**.
 
 ## First move: run the doctor
 
 ```bash
-python -m chatlytics_hermes.doctor
-# explicit overrides:
-python -m chatlytics_hermes.doctor --base-url https://node.chatlytics.ai --token sk_bot_... --plugins-dir ~/.hermes/plugins/chatlytics
+hermes chatlytics doctor
+hermes -p <profile> chatlytics doctor   # another profile
 ```
+
+It reads the token and settings of the profile, as the gateway does. If the plugin doesn't load, there is no
+`hermes chatlytics`. Then run it with the Python that hermes-agent uses:
+
+```bash
+PYTHONPATH=~/.hermes/plugins/chatlytics/src <hermes python> -m chatlytics_hermes.doctor
+```
+
+`<hermes python>` is usually in the first line of the `hermes` program: `head -1 "$(command -v hermes)"`.
 
 Six checks, `PASS`/`FAIL` per line, exits non-zero on any failure:
 
@@ -20,6 +28,9 @@ Six checks, `PASS`/`FAIL` per line, exits non-zero on any failure:
 | `health` | base_url reachable — `GET /health` |
 | `bot-me` | token valid — `GET /api/v1/bot/me` (prints the bot name) |
 | `stream` | the bot stream is enabled on the server: a probe of `/api/v1/bot/stream` answers 426. A 404 fails, because the bot cannot receive |
+
+A `WARN` line isn't a failure: `inbound` means the bot probably gets no messages (webhook mode without a
+webhook address), `owner` means `allow_admin_from` isn't set.
 
 Second move: grep the gateway log for the stable load-failure prefix —
 every partial load failure emits exactly one line:
@@ -151,6 +162,13 @@ The bot stream is off on the chatlytics server (404), or the server is too old
 (426). Enable the stream on the server. The bot retries every 60 s and recovers
 by itself; no gateway restart is needed.
 
+### `the WhatsApp connection of bot fp=… is DOWN`
+
+The plugin reaches the chatlytics server, but the bot's own WhatsApp session is stopped, failed or waiting for a QR
+code. Start or link it again in chatlytics; the gateway needs no restart. In pull mode the plugin asks the server
+every 5 minutes, logs the error after two such answers in a row and then once an hour, and says when the connection
+is up again. A paused session raises no error.
+
 ### `transport 'longpoll' is ignored` at startup
 
 The server retired long-poll. Remove `CHATLYTICS_TRANSPORT` /
@@ -160,6 +178,16 @@ The server retired long-poll. Remove `CHATLYTICS_TRANSPORT` /
 
 Expected and self-healing: the bot reconnects with jittered backoff.
 **Do not restart the gateway.**
+
+### `hermes plugins validate` fails on "no core override"
+
+Known, and on purpose (#64). It doesn't stop the plugin from loading.
+
+`memory_strip.py` replaces seven hermes-agent functions, so that the owner's memory stays out of chats with other
+people. Three kinds of model call never pass through the plugin's `llm_request` middleware: the summary when a turn
+runs out of steps, MoA's models, and compaction. hermes-agent 1.0.8 has no hook that can change those, and its
+validator has no way to declare an exception. DO NOT remove these replacements to make the check pass: the owner's
+memory would reach those calls again. They can go once hermes-agent's middleware covers all three.
 
 ### WhatsApp-side errors
 

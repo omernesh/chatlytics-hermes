@@ -52,8 +52,8 @@ from tests.test_dispatch import (
     _make_adapter,
 )
 
-SENDER = "972544329000@c.us"
-OWNER_DM = "972544329000@c.us"
+SENDER = "12025550100@c.us"
+OWNER_DM = "12025550100@c.us"
 SESSION_KEY = "chatlytics:group:120363100000000000@g.us"
 CLARIFY_ID = "clf_test_1"
 

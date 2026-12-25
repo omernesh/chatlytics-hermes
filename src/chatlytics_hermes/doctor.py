@@ -1,12 +1,17 @@
 """chatlytics plugin self-check CLI (v4.2.0, P3 survivability).
 
-Run inside the gateway venv (or any env with this package importable)::
+Run through hermes-agent, which finds the plugin and the profile's settings::
 
-    python -m chatlytics_hermes.doctor
-    python -m chatlytics_hermes.doctor --base-url https://node.chatlytics.ai --token sk_bot_...
+    hermes chatlytics doctor
+    hermes -p <profile> chatlytics doctor
+
+When the plugin doesn't load there is no ``hermes chatlytics``. Then run the module with the Python
+hermes-agent uses::
+
+    PYTHONPATH=~/.hermes/plugins/chatlytics/src <hermes python> -m chatlytics_hermes.doctor
 
 Prints one ``PASS — ...`` / ``FAIL — ...`` line per check and exits non-zero
-if ANY check fails. Designed for the "gateway boots with 2 platforms instead
+if ANY check fails. A ``WARN`` line is something to look at, and doesn't count as a failure. Designed for the "gateway boots with 2 platforms instead
 of 3 and nobody notices" failure class: when the bot goes silent, this is the
 first command an operator runs.
 
@@ -25,6 +30,11 @@ e. bot stream enabled — a NON-consuming probe of ``/api/v1/bot/stream``:
    (4409) the live gateway's socket.
 f. hermes-agent version >= plugin floor (no-downgrade guard)
 
+Warnings:
+
+- webhook mode while the bot has no webhook address: it probably gets no messages (issue #107)
+- no ``allow_admin_from``: the plugin doesn't know who the owner is (issue #109)
+
 Network checks share one sync ``httpx.Client`` and classify failures through
 :func:`chatlytics_hermes.diagnostics.map_connect_error` so the doctor's FAIL
 lines carry the same actionable fixes the adapter logs at runtime.
@@ -36,7 +46,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -44,6 +54,7 @@ from .diagnostics import (
     DNS_BASE_URL,
     check_hermes_agent_version,
     extract_bot_name,
+    inbound_warning,
     installed_hermes_agent_version,
     map_connect_error,
 )
@@ -56,11 +67,45 @@ CheckResult = Tuple[bool, str]
 _HTTP_TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=10.0, pool=10.0)
 
 
+def _host_env() -> Dict[str, str]:
+    """The profile's ``.env``, read by hermes-agent. Empty without one, or outside its Python."""
+    try:
+        from hermes_cli.config import load_env
+
+        return dict(load_env())
+    except Exception:  # noqa: BLE001 -- the doctor must run when the host can't
+        return {}
+
+
+def _setting(name: str) -> str:
+    """An environment setting as the gateway sees it: the profile's ``.env`` wins over the shell."""
+    return (_host_env().get(name) or os.getenv(name) or "").strip()
+
+
+def _extra() -> Dict[str, Any]:
+    """The plugin's settings in the profile's ``config.yaml``, under ``extra`` or next to it, as the host merges them."""
+    try:
+        from hermes_cli.config import load_config
+
+        config = load_config()
+        gateway = config.get("gateway") or {}
+        merged: Dict[str, Any] = {}
+        # The places hermes-agent reads (gateway/config_loader.py), a later one wins.
+        for places in (gateway.get("platforms"), config.get("platforms"), gateway):
+            block = (places or {}).get("chatlytics") or {}
+            merged.update(block)
+            merged.update(block.get("extra") or {})
+        return merged
+    except Exception:  # noqa: BLE001 -- see _host_env
+        return {}
+
+
 def resolve_base_url(base_url: Optional[str] = None) -> str:
-    """CLI arg > env > the cloud default."""
+    """CLI arg > env > config.yaml > the cloud default."""
     return (
         (base_url or "").strip()
-        or (os.getenv("CHATLYTICS_BASE_URL") or "").strip()
+        or _setting("CHATLYTICS_BASE_URL")
+        or str(_extra().get("base_url") or "").strip()
         # Default mirrors ChatlyticsAdapter / _standalone_send (v4.1.2
         # token-only onboarding). Override it only for a self-hosted gateway.
         or DNS_BASE_URL
@@ -68,12 +113,28 @@ def resolve_base_url(base_url: Optional[str] = None) -> str:
 
 
 def resolve_token(token: Optional[str] = None) -> str:
-    """CLI arg > CHATLYTICS_BOT_TOKEN > legacy CHATLYTICS_API_KEY > ''."""
+    """CLI arg, then the adapter's order: bot token (env, config.yaml), then the legacy key (env, config.yaml)."""
+    extra = _extra()
     return (
         (token or "").strip()
-        or (os.getenv("CHATLYTICS_BOT_TOKEN") or "").strip()
-        or (os.getenv("CHATLYTICS_API_KEY") or "").strip()
+        or _setting("CHATLYTICS_BOT_TOKEN")
+        or str(extra.get("bot_token") or "").strip()
+        or _setting("CHATLYTICS_API_KEY")
+        or str(extra.get("api_key") or "").strip()
     )
+
+
+def inbound_mode_is_set() -> bool:
+    return bool(_setting("CHATLYTICS_INBOUND_MODE") or _extra().get("inbound_mode"))
+
+
+def owner_is_set() -> bool:
+    return bool(_extra().get("allow_admin_from"))
+
+
+def resolve_inbound_mode() -> str:
+    """Env > config.yaml > ``webhook``, as in the adapter."""
+    return (_setting("CHATLYTICS_INBOUND_MODE") or str(_extra().get("inbound_mode") or "") or "webhook").strip().lower()
 
 
 def default_plugins_dir() -> Path:
@@ -123,8 +184,7 @@ def check_config(token: str) -> CheckResult:
         return True, "auth token present (bot token, sk_bot_*)"
     return True, (
         "auth token present (legacy operator api_key shape — migrate to a "
-        "per-bot CHATLYTICS_BOT_TOKEN; the legacy fallback is removed in "
-        "plugin v5.0)"
+        "per-bot CHATLYTICS_BOT_TOKEN)"
     )
 
 
@@ -153,8 +213,8 @@ def check_health(client: httpx.Client) -> CheckResult:
     return True, "base_url reachable (GET /health 200)"
 
 
-def check_bot_me(client: httpx.Client) -> CheckResult:
-    """(d) token valid — GET /api/v1/bot/me, prints bot name."""
+def check_bot_me(client: httpx.Client, answer: Optional[List[Any]] = None) -> CheckResult:
+    """(d) token valid — GET /api/v1/bot/me, prints bot name. ``answer`` gets the server's answer."""
     try:
         resp = client.get("/api/v1/bot/me")
     except httpx.RequestError as exc:
@@ -173,6 +233,8 @@ def check_bot_me(client: httpx.Client) -> CheckResult:
         payload: Any = resp.json()
     except Exception:  # noqa: BLE001
         payload = None
+    if answer is not None:
+        answer.append(payload)
     name = extract_bot_name(payload)
     if name:
         return True, f"token valid — authenticated as {name}"
@@ -220,7 +282,10 @@ def doctor(
     resolved_url = resolve_base_url(base_url)
     resolved_token = resolve_token(token)
 
-    print_fn(f"chatlytics doctor — base_url={resolved_url}")
+    mode = resolve_inbound_mode()
+
+    print_fn(f"chatlytics doctor — base_url={resolved_url}, inbound_mode={mode}")
+    warnings: List[Tuple[str, str]] = []
     results: List[Tuple[str, CheckResult]] = [
         ("plugin-dir", check_plugin_dir(plugin_dir)),
         ("config", check_config(resolved_token)),
@@ -240,7 +305,11 @@ def doctor(
     ) as client:
         results.append(("health", check_health(client)))
         if resolved_token:
-            results.append(("bot-me", check_bot_me(client)))
+            me: List[Any] = []
+            results.append(("bot-me", check_bot_me(client, me)))
+            inbound = inbound_warning(mode, me[0] if me else None)
+            if inbound:
+                warnings.append(("inbound", inbound))
             results.append(("stream", check_stream(client)))
         else:
             results.append(
@@ -257,18 +326,22 @@ def doctor(
             failures += 1
         print_fn(f"{status} — {label}: {message}")
 
+    if not owner_is_set():
+        warnings.append(("owner", (
+            "no allow_admin_from in config.yaml, so the plugin doesn't know who the owner is: every chat, the owner's "
+            "own too, has limited reading and no owner's memory. Fix: hermes chatlytics setup."
+        )))
+    for label, message in warnings:
+        print_fn(f"WARN — {label}: {message}")
+
     if failures:
         print_fn(f"doctor: {failures} check(s) FAILED")
         return 1
-    print_fn("doctor: all checks passed")
+    print_fn("doctor: all checks passed" + (f", but see the {len(warnings)} warning(s) above" if warnings else ""))
     return 0
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="python -m chatlytics_hermes.doctor",
-        description="Self-check the chatlytics Hermes plugin environment.",
-    )
+def _add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--base-url",
         default=None,
@@ -276,17 +349,61 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument(
         "--token",
-        default=None,
-        help="Bot token (default: $CHATLYTICS_BOT_TOKEN / $CHATLYTICS_API_KEY)",
+        action="store_true",  # never a value: it would show in the process list and the shell history
+        help="Ask for a bot token to check, instead of using the one that is set",
     )
     parser.add_argument(
         "--plugins-dir",
         default=None,
         help="Plugin install dir to check (default: $HERMES_HOME/plugins/chatlytics)",
     )
-    args = parser.parse_args(argv)
+
+
+def ask_secret(prompt: str) -> str:
+    try:
+        from hermes_cli.secret_prompt import masked_secret_prompt as ask
+    except ImportError:  # hermes-agent 0.14
+        from getpass import getpass as ask
+    return ask(prompt)
+
+
+def _run(args: argparse.Namespace) -> int:
     plugin_dir = Path(args.plugins_dir).expanduser() if args.plugins_dir else None
-    return doctor(base_url=args.base_url, token=args.token, plugin_dir=plugin_dir)
+    token = None
+    if args.token:
+        try:
+            token = ask_secret("Bot token: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            token = ""
+        if not token:
+            print("No token given.")
+            return 1
+    return doctor(base_url=args.base_url, token=token, plugin_dir=plugin_dir)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m chatlytics_hermes.doctor",
+        description="Self-check the chatlytics Hermes plugin environment.",
+    )
+    _add_arguments(parser)
+    return _run(parser.parse_args(argv))
+
+
+def setup_cli(parser: argparse.ArgumentParser) -> None:
+    """``hermes chatlytics doctor`` and ``setup``: hermes-agent hands over the parser of ``hermes chatlytics``."""
+    commands = parser.add_subparsers(dest="chatlytics_command", metavar="{setup,doctor}", required=True)
+    commands.add_parser("setup", help="Ask for the settings that are still missing, and save them")
+    _add_arguments(commands.add_parser("doctor", help="Check the plugin's setup and the connection to chatlytics"))
+
+
+def run_cli(args: argparse.Namespace) -> None:
+    # hermes-agent ignores a returned number, so exit with it.
+    if args.chatlytics_command == "setup":
+        from .setup import setup
+
+        sys.exit(setup())
+    sys.exit(_run(args))
 
 
 if __name__ == "__main__":  # pragma: no cover — exercised via main() tests

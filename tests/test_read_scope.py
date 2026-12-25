@@ -280,6 +280,15 @@ def test_the_chat_filter_tools_follow_the_same_rule(name: str) -> None:
     assert _pre(tool, {"chat_id": GROUP}) is not None  # some of these default to every session
 
 
+# Lextrove answers 403 to a limited key on every analytics route. The rules for other turns: test_chat_read_scope.py.
+@pytest.mark.parametrize("name, endpoint", [("get_volume_analytics", "counts"), ("get_content_analytics", "distribution")])
+def test_a_summon_is_told_it_cannot_get_counts(name: str, endpoint: str) -> None:
+    _open("from_me_group")
+    verdict = _pre(f"mcp__lextrove_limited__{name}", {"endpoint": endpoint, **GROUP_LIST})
+    assert _reason(verdict) == "analytics_not_on_limited_key"
+    assert "counts aren't available on this turn" in verdict["message"] and "list_messages" in verdict["message"]
+
+
 def test_a_reaction_by_message_id_alone_is_refused() -> None:
     _open("from_me_group")
     assert _reason(_pre("mcp__lextrove_limited__list_reactions", {"message_id": "m1", "session": OWNER_SESSION})) == "arg_not_allowed"
@@ -835,7 +844,7 @@ async def test_a_host_that_cannot_enforce_gets_no_summoned_turn(monkeypatch: pyt
 
 
 async def test_a_signed_webhook_summon_gets_a_scope_and_an_unsigned_one_does_not() -> None:
-    payload = {**_wh_payload("!sammie hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
+    payload = {**_wh_payload("!robin hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
 
     signed = (await _webhook(_wh_adapter(secret=True, allow_admin_from=[OWNER]), payload, sign=True))[0]
     scope = read_scope._scopes[signed.source.thread_id]
@@ -848,7 +857,7 @@ async def test_a_signed_webhook_summon_gets_a_scope_and_an_unsigned_one_does_not
 
 
 async def test_a_webhook_summon_the_scope_cannot_open_for_is_not_dispatched(monkeypatch: pytest.MonkeyPatch) -> None:
-    payload = {**_wh_payload("!sammie hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
+    payload = {**_wh_payload("!robin hi", PEER), "senderId": OWNER, **ENVELOPES["from_me_dm"]}
     monkeypatch.setattr(read_scope, "open_for_event", lambda *_a, **_k: None)
     assert await _webhook(_wh_adapter(secret=True, allow_admin_from=[OWNER]), payload, sign=True) == []
 

@@ -196,7 +196,7 @@ async def test_resolve_entity_calls_resolve_target_action(
             200,
             json={
                 "success": True,
-                "query": "Nesher",
+                "query": "Example",
                 "searchedTypes": ["contact"],
                 "matches": [],
                 "best": None,
@@ -205,11 +205,11 @@ async def test_resolve_entity_calls_resolve_target_action(
             },
         )
     )
-    result = await chatlytics_resolve_entity(client, query="Nesher")
+    result = await chatlytics_resolve_entity(client, query="Example")
     assert result["success"] is True
 
     body = _json.loads(route.calls.last.request.content)
-    assert body == {"action": "resolveTarget", "params": {"query": "Nesher"}}
+    assert body == {"action": "resolveTarget", "params": {"query": "Example"}}
 
 
 async def test_resolve_entity_passes_type_when_given(
@@ -220,9 +220,9 @@ async def test_resolve_entity_passes_type_when_given(
             200, json={"success": True, "matches": [], "best": None, "reason": "no_match"}
         )
     )
-    await chatlytics_resolve_entity(client, query="Nesher", type="contact")
+    await chatlytics_resolve_entity(client, query="Example", type="contact")
     body = _json.loads(route.calls.last.request.content)
-    assert body["params"] == {"query": "Nesher", "type": "contact"}
+    assert body["params"] == {"query": "Example", "type": "contact"}
 
 
 async def test_resolve_entity_best_match_renders_decisively(
@@ -414,7 +414,7 @@ async def test_resolve_entity_older_server_multiple_matches_is_ambiguous(
     assert "Best match" not in result["message"]
 
 
-# --- live-bug regression (found on hpg6, 2026-09-07): the real server -----
+# --- live-bug regression (found on a production host, 2026-09-07): the real server -----
 # --- wraps the resolveTarget payload in a dispatch envelope --------------
 
 
@@ -424,7 +424,7 @@ def _wrapped_response(inner: Dict[str, Any]) -> httpx.Response:
         200,
         json={
             "success": True,
-            "session_used": "3cf11776_logan",
+            "session_used": "1a2b3c4d_mybot",
             "result": {
                 "content": [{"type": "text", "text": _json.dumps(inner)}],
                 "details": {},
@@ -440,11 +440,11 @@ async def test_resolve_entity_unwraps_dispatch_envelope_ambiguous(
     mock_router.post("/api/v1/actions").mock(
         return_value=_wrapped_response(
             {
-                "query": "Nesher",
+                "query": "Example",
                 "searchedTypes": ["contact"],
                 "matches": [
-                    {"jid": "9725001@c.us", "name": "Nesher A", "type": "contact", "confidence": 0.8},
-                    {"jid": "9725002@c.us", "name": "Nesher B", "type": "contact", "confidence": 0.8},
+                    {"jid": "9725001@c.us", "name": "Example A", "type": "contact", "confidence": 0.8},
+                    {"jid": "9725002@c.us", "name": "Example B", "type": "contact", "confidence": 0.8},
                 ],
                 "best": None,
                 "ambiguous": True,
@@ -452,7 +452,7 @@ async def test_resolve_entity_unwraps_dispatch_envelope_ambiguous(
             }
         )
     )
-    result = await chatlytics_resolve_entity(client, query="Nesher")
+    result = await chatlytics_resolve_entity(client, query="Example")
     assert result["success"] is True
     assert "ask the user" in result["message"]
     assert "Best match" not in result["message"]
@@ -466,20 +466,20 @@ async def test_resolve_entity_unwraps_dispatch_envelope_best_match(
     mock_router.post("/api/v1/actions").mock(
         return_value=_wrapped_response(
             {
-                "query": "Nesher",
+                "query": "Example",
                 "matches": [
-                    {"jid": "9725001@c.us", "name": "Nesher A", "type": "contact", "confidence": 0.95}
+                    {"jid": "9725001@c.us", "name": "Example A", "type": "contact", "confidence": 0.95}
                 ],
-                "best": {"jid": "9725001@c.us", "name": "Nesher A", "type": "contact", "confidence": 0.95},
+                "best": {"jid": "9725001@c.us", "name": "Example A", "type": "contact", "confidence": 0.95},
                 "ambiguous": False,
                 "reason": "single_best",
             }
         )
     )
-    result = await chatlytics_resolve_entity(client, query="Nesher")
+    result = await chatlytics_resolve_entity(client, query="Example")
     assert result["success"] is True
-    assert "Best match: Nesher A" in result["message"]
-    assert result["best"]["name"] == "Nesher A"
+    assert "Best match: Example A" in result["message"]
+    assert result["best"]["name"] == "Example A"
 
 
 async def test_resolve_entity_envelope_with_non_json_text_does_not_crash(
@@ -492,7 +492,7 @@ async def test_resolve_entity_envelope_with_non_json_text_does_not_crash(
             200,
             json={
                 "success": True,
-                "session_used": "3cf11776_logan",
+                "session_used": "1a2b3c4d_mybot",
                 "result": {
                     "content": [{"type": "text", "text": "not json at all"}],
                     "details": {},
@@ -500,7 +500,7 @@ async def test_resolve_entity_envelope_with_non_json_text_does_not_crash(
             },
         )
     )
-    result = await chatlytics_resolve_entity(client, query="Nesher")
+    result = await chatlytics_resolve_entity(client, query="Example")
     assert result["success"] is True
     assert "Could not read" in result["message"]
     assert "Best match" not in result["message"]
@@ -889,15 +889,15 @@ async def test_access_grant_permanent_sends_explicit_null(client, mock_router) -
     route = mock_router.post("/api/v1/bot/me/access-grants").mock(
         return_value=httpx.Response(201, json={"ok": True})
     )
-    await chatlytics_access(client, action="grant", target="972501234567@c.us", permanent=True)
+    await chatlytics_access(client, action="grant", target="12025550101@c.us", permanent=True)
     assert _json.loads(route.calls.last.request.content) == {
-        "jid": "972501234567@c.us", "scope": "dm", "expires_at": None,
+        "jid": "12025550101@c.us", "scope": "dm", "expires_at": None,
     }
 
 
 async def test_access_grant_hours_and_permanent_refused(client, mock_router) -> None:
     result = await chatlytics_access(
-        client, action="grant", target="972501234567@c.us", permanent=True, hours=2
+        client, action="grant", target="12025550101@c.us", permanent=True, hours=2
     )
     assert result["success"] is False
     assert "not both" in result["error"]
@@ -905,7 +905,7 @@ async def test_access_grant_hours_and_permanent_refused(client, mock_router) -> 
 
 async def test_access_grant_resolves_name(client, mock_router) -> None:
     resolve = mock_router.post("/api/v1/actions").mock(
-        return_value=httpx.Response(200, json=_resolve_envelope({"jid": "972501234567@c.us", "name": "Dana"}))
+        return_value=httpx.Response(200, json=_resolve_envelope({"jid": "12025550101@c.us", "name": "Dana"}))
     )
     grant = mock_router.post("/api/v1/bot/me/access-grants").mock(
         return_value=httpx.Response(201, json={"ok": True})
@@ -914,7 +914,7 @@ async def test_access_grant_resolves_name(client, mock_router) -> None:
     assert result["success"] is True
     assert _json.loads(resolve.calls.last.request.content)["action"] == "resolveTarget"
     assert _json.loads(grant.calls.last.request.content) == {
-        "jid": "972501234567@c.us", "scope": "dm", "hours": 3,
+        "jid": "12025550101@c.us", "scope": "dm", "hours": 3,
     }
 
 
@@ -932,10 +932,10 @@ async def test_access_revoke_uses_delete_with_query(client, mock_router) -> None
     route = mock_router.delete("/api/v1/bot/me/access-grants").mock(
         return_value=httpx.Response(200, json={"revoked": 1})
     )
-    result = await chatlytics_access(client, action="revoke", target="972501234567@c.us")
+    result = await chatlytics_access(client, action="revoke", target="12025550101@c.us")
     assert result["success"] is True
     q = route.calls.last.request.url.params
-    assert q["jid"] == "972501234567@c.us" and q["scope"] == "dm"
+    assert q["jid"] == "12025550101@c.us" and q["scope"] == "dm"
 
 
 async def test_access_grant_needs_target(client, mock_router) -> None:

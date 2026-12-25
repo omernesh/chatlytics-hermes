@@ -82,6 +82,7 @@ from .client import ChatlyticsClient, USER_AGENT
 from .diagnostics import (
     check_hermes_agent_version,
     extract_bot_name,
+    inbound_warning,
     map_connect_error,
 )
 from . import inbound as _inbound_module
@@ -107,8 +108,8 @@ from .stream import (
     reconnect_delay,
     run_stream_once,
 )
-from . import memory_strip, read_scope
-from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_send
+from . import doctor, memory_strip, pictures, read_scope
+from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_bubble, post_send
 from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
 from .owner import (
     apply_owner_access,
@@ -172,6 +173,10 @@ _STREAM_AUTH_RETRY_S: float = 300.0
 # a lasting outage was one WARNING and then only DEBUG lines, so nobody saw it until a manual check.
 _STREAM_DOWN_ALERT_S: float = 300.0
 _STREAM_DOWN_REPEAT_S: float = 3600.0
+# chatlytics-hermes#41: the stream can be open while the bot's WhatsApp connection is down, and then nothing
+# arrives either. Checked this often; two checks in a row must agree, so a server restart is no alert.
+_SESSION_CHECK_S: float = 300.0
+_SESSION_DOWN: frozenset = frozenset({"STOPPED", "FAILED", "PAIRING"})
 
 # v4.3.0: control-envelope action set (chatlytics v5.4 wire contract).
 # ``kind=="control"`` envelopes carry one of these in ``action``; anything
@@ -216,6 +221,8 @@ _UNKNOWN_CONTROL_WARN_CAP: int = 64
 # a later turn — the TTL remains only as a hard bound for the send-time pop.
 _PROGRESS_BUBBLE_MAX: int = 100
 _PROGRESS_BUBBLE_TTL_S: float = 600.0
+# How long the end of a turn waits for the id of a bubble that is still being sent.
+_LATE_BUBBLE_WAIT_S = 5.0
 
 # v4.5.1 (review-d3 X20): default threshold (seconds) before the ONE
 # "working…" progress bubble fires. Was a magic 8.0 inline in __init__.
@@ -352,7 +359,7 @@ _HEBREW_RE = re.compile(r"[\u0590-\u05FF]")
 def _rtl_align(text: str) -> str:
     """Prepend an RLM (U+200F) so Hebrew-bearing texts render RTL-aligned.
 
-    Omer directive (2026-09-23): Hebrew replies must ALWAYS be right-aligned
+    Owner directive (2026-09-23): Hebrew replies must ALWAYS be right-aligned
     in WhatsApp. The invisible Right-to-Left Mark forces the paragraph
     direction to RTL even when the text leads with Latin/digits/emoji that
     would otherwise resolve the paragraph LTR. English-only texts are
@@ -429,6 +436,42 @@ def _read_file_sync(path: str) -> Tuple[bytes, str]:
     """
     with open(path, "rb") as fh:
         return fh.read(), os.path.basename(path) or "upload.bin"
+
+
+# A local file goes inside the JSON body of /api/v1/send as base64, and the server takes 1 MiB for the whole body.
+# The server's own number (chatlytics.ai src/media-limits.ts, inline_file_max_bytes). It has no upload route.
+INLINE_FILE_MAX_BYTES = 1024 * 1024 * 3 // 4 - 4096
+# That leaves about 5 KB for the caption and the rest, so a long caption can still go over. 1 KB is kept spare.
+_BODY_MAX_BYTES = 1024 * 1024 - 1024
+_BODY_TOO_LARGE = (
+    "Too large: the file and its caption are too long together. Nothing was sent. "
+    "Send the caption as a separate message, or make the file smaller."
+)
+
+
+def _json_size(body: Dict[str, Any]) -> int:
+    """Bytes of ``body`` as httpx sends it."""
+    return len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
+
+
+class FileTooLarge(ValueError):
+    """A local file the server would refuse. The message is for the agent: DO NOT tell it to put the file online."""
+
+    def __init__(self, size: int) -> None:
+        shown = f"{size / 1024 / 1024:.1f} MB" if size >= 1024 * 1024 else f"{-(-size // 1024)} KB"
+        super().__init__(
+            f"File too large: it is {shown}, and a local file can be at most {INLINE_FILE_MAX_BYTES // 1024} KB. "
+            "Nothing was sent. Make it smaller or, only if it is already online, send its link instead."
+        )
+
+
+def _read_inline_file(path: str) -> Tuple[bytes, str]:
+    """Like :func:`_read_file_sync`, but never reads more than the server takes."""
+    with open(path, "rb") as fh:
+        content = fh.read(INLINE_FILE_MAX_BYTES + 1)
+        if len(content) > INLINE_FILE_MAX_BYTES:
+            raise FileTooLarge(max(os.fstat(fh.fileno()).st_size, len(content)))
+    return content, os.path.basename(path) or "upload.bin"
 
 
 class _RemovedMethod:
@@ -597,7 +640,9 @@ def _coerce_success_payload(
         err = (
             payload.get("error") if isinstance(payload, dict) else None
         ) or f"HTTP {status_code}"
-        return False, err
+        # The server's advice for a body over its limit (code payload_too_large): the error alone doesn't say what to do.
+        hint = payload.get("hint") if isinstance(payload, dict) and status_code == 413 else None
+        return False, f"{err}. {hint}" if isinstance(hint, str) and hint else err
     if isinstance(payload, dict) and status_code == 207 and payload.get("partial"):
         return False, (
             f"only {payload.get('chunks_sent', 'some')} of {payload.get('chunks', 'several')} parts of this message "
@@ -1113,6 +1158,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # an evicted (or never-seen) chat falls back to the primary bot.
         self._chat_bot: "OrderedDict[str, _BotConn]" = OrderedDict()
         self._owner_notes: "set[asyncio.Task[Any]]" = set()  # keeps the running ones alive
+        self._late_bubbles: "set[asyncio.Future[Any]]" = set()  # the same, for _delete_late_bubble
         # v4.1.5 (telegram-style onboarding): degraded "no-credential" state.
         # Set True by connect() when no auth token is configured. When True the
         # adapter has loaded (platform registered, tools callable) but has NO
@@ -1123,9 +1169,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         self.account_id: Optional[str] = (
             _host_secret("CHATLYTICS_ACCOUNT_ID") or extra.get("account_id")
         )
-        # P-19 fix (carried forward from hpg6's running tree): Chatlytics
+        # P-19 fix (carried forward from the production host's running tree): Chatlytics
         # gateway's /api/v1/send REQUIRES `session` (the WAHA session name,
-        # e.g. "3cf11776_logan"). Without it the server returns 400
+        # e.g. "1a2b3c4d_mybot"). Without it the server returns 400
         # "chatId and session are required" and every reply fails.
         # Resolution order at send() time:
         #   1. per-chat session recorded on inbound (webhook handler OR
@@ -1196,7 +1242,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # AND bot-token auth is in use (the env var is a no-op in that path).
         if _session_env and self._auth_token and self._auth_token.startswith("sk_bot_"):
             logger.warning(
-                "CHATLYTICS_SESSION is deprecated and will be removed in v5.0; "
+                "CHATLYTICS_SESSION is deprecated; "
                 "bot tokens pin the session server-side."
             )
 
@@ -1645,6 +1691,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 if conn.task is None or conn.task.done():
                     conn.task = asyncio.create_task(self._inbound_loop(conn))
                     conn.task.add_done_callback(self._on_poll_task_done)
+                    self._start_session_watch(conn, conn.task)
                     logger.info(
                         "chatlytics inbound: stream loop started for extra "
                         "bot #%d %s (fp=%s)",
@@ -2274,17 +2321,23 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # v4.7.4: shield the in-flight POST. If the timer is cancelled while
         # the server is posting the bubble, we must still learn its id -
         # otherwise it is an orphan nobody can ever drop/delete. On
-        # cancellation we wait the POST out, record the id, THEN re-raise.
-        post_task = asyncio.ensure_future(
-            _client.post("/api/v1/send", json=body)
-        )
+        # cancellation we wait for the POST, record the id, THEN re-raise.
+        # The turn is over then, so it waits only _LATE_BUBBLE_WAIT_S: after
+        # that a task of its own deletes the bubble once its id is known.
+        post_task = asyncio.ensure_future(post_bubble(_client, body))
         cancelled = False
         try:
             try:
                 response = await asyncio.shield(post_task)
             except asyncio.CancelledError:
                 cancelled = True
-                response = await post_task
+                try:
+                    response = await asyncio.wait_for(asyncio.shield(post_task), _LATE_BUBBLE_WAIT_S)
+                except (asyncio.TimeoutError, asyncio.CancelledError):
+                    late = asyncio.ensure_future(self._delete_late_bubble(chat_id, post_task))
+                    self._late_bubbles.add(late)
+                    late.add_done_callback(self._late_bubbles.discard)
+                    raise
         except httpx.RequestError as exc:
             logger.debug(
                 "progress bubble transport error for chat %s: %s", chat_id, exc
@@ -2302,9 +2355,22 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             if cancelled:
                 raise asyncio.CancelledError()
 
+    async def _delete_late_bubble(self, chat_id: str, post_task: "asyncio.Future[Optional[httpx.Response]]") -> None:
+        """Delete a bubble whose turn ended before the server said its id. Never raises."""
+        try:
+            response = await post_task
+            payload = response.json() if response is not None and response.status_code == 200 else None
+        except (httpx.RequestError, ValueError):
+            return
+        message_id = self._extract_message_id(payload)
+        if message_id:
+            await self._delete_progress_bubble(chat_id, message_id)
+
     async def _record_bubble_response(
-        self, chat_id: str, owner: Optional[str], response: httpx.Response
+        self, chat_id: str, owner: Optional[str], response: Optional[httpx.Response]
     ) -> None:
+        if response is None:
+            return
         if response.status_code != 200:
             logger.debug(
                 "progress bubble send returned HTTP %d for chat %s",
@@ -2584,6 +2650,53 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             "failure: %s. It keeps retrying by itself; check that the chatlytics server is reachable.",
             tag, conn.fp, (conn.down_s() or 0) // 60, failure,
         )
+
+    def _start_session_watch(self, conn: "_BotConn", inbound: "asyncio.Task") -> None:
+        """Watch the bot's WhatsApp connection for as long as its inbound task lives."""
+        watch = asyncio.create_task(self._watch_session(conn))
+        inbound.add_done_callback(lambda _t: watch.cancel())
+
+    async def _watch_session(self, conn: "_BotConn") -> None:
+        """An ERROR while the bot's own WhatsApp connection is down, repeated hourly (chatlytics-hermes#41).
+
+        Reads ``session_status`` of ``GET /api/v1/bot/me``. Silent when the server doesn't send it, when its
+        last check is old (a paused session's is), and for MUTED or UNKNOWN: none of them says it is down.
+        """
+        tag: str = "" if conn.is_primary else f"[{conn.label} fp={conn.fp}] "
+        down_from: Optional[float] = None
+        alerted: Optional[float] = None
+        while True:
+            await asyncio.sleep(_SESSION_CHECK_S)
+            if conn.down_from is not None or conn.client is None:
+                down_from = None
+                continue  # no stream: that has its own alert
+            try:
+                resp = await asyncio.wait_for(conn.client.get("/api/v1/bot/me"), timeout=30.0)
+                state = resp.json().get("session_status") if resp.status_code == 200 else None
+            except Exception as exc:  # noqa: BLE001 -- a check must never hurt the bot
+                logger.debug("%sWhatsApp connection check failed: %s", tag, type(exc).__name__)
+                state = None
+            if not isinstance(state, dict) or state.get("stale") is not False:
+                down_from = None  # two in a row, or it would count the time nobody knew as down
+                continue
+            now = time.monotonic()
+            if state.get("connected") is True:
+                if alerted is not None:
+                    logger.warning("%schatlytics: the WhatsApp connection of bot fp=%s is up again", tag, conn.fp)
+                down_from = alerted = None
+            elif state.get("status") in _SESSION_DOWN:
+                if down_from is None:
+                    down_from = now
+                elif alerted is None or now - alerted >= _STREAM_DOWN_REPEAT_S:
+                    alerted = now
+                    logger.error(
+                        "%schatlytics: the WhatsApp connection of bot fp=%s is DOWN (%s, for at least %d min), so it "
+                        "receives and sends nothing. Check the bot's WhatsApp session in chatlytics; it may need to "
+                        "be started or linked again with the QR code.",
+                        tag, conn.fp, state["status"], (now - down_from) // 60,
+                    )
+            else:
+                down_from = None
 
     def inbound_status(self) -> List[Dict[str, Any]]:
         """Per-bot inbound transport report (no secrets — fingerprints only)."""
@@ -2878,13 +2991,20 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
 
         # #5: a refusal must never be silent — WARN with the reason before the
         # gateway (which logs only "Unauthorized user") drops it.
-        report_gateway_refusal(
+        admitted = report_gateway_refusal(
             self,
             event,
             getattr(self.config, "extra", None) or {},
             sender_authenticated=True,
             pinned=_owner_pinned,
         )
+        # A picture, video or document as a file, not as an address that needs the bot's token (see pictures.py). Last, so a
+        # turn that is refused fetches nothing, and before "dispatched", so a message whose connection drops
+        # meanwhile is sent again. Not for a summon: that message is on the owner's session, which this
+        # bot's token can't read.
+        if admitted is not False and not is_summon and pictures.is_file(env):
+            client = conn.client if conn is not None else self._client_for_chat(body["chatId"])
+            event = await pictures.attach_file(event, env, client)
         progress["dispatched"] = True
         await self._handle_or_coalesce(event, env, conn, replay=replay)
 
@@ -4078,7 +4198,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 "%s no auth token configured (degraded no-credential load). "
                 "Fix: set CHATLYTICS_BOT_TOKEN (sk_bot_...) in the gateway "
                 "profile config/.env and restart. Run "
-                "`python -m chatlytics_hermes.doctor` to verify.",
+                "`hermes chatlytics doctor` to verify.",
                 _LOAD_FAIL_PREFIX,
             )
             # v4.5.2: registered even in the degraded state so health/login
@@ -4187,6 +4307,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 # be unmissable in the log.
                 self._poll_task.add_done_callback(self._on_poll_task_done)
                 self._conns[0].task = self._poll_task
+                self._start_session_watch(self._conns[0], self._poll_task)
             logger.info(
                 "chatlytics inbound: pull mode (receiving over the bot stream)"
             )
@@ -4339,6 +4460,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 bot_name,
                 _token_fingerprint(self._auth_token, 8),
             )
+            inbound = inbound_warning(self.inbound_mode, payload)
+            if inbound:
+                logger.warning("chatlytics: %s", inbound)
         elif resp.status_code in (401, 403):
             logger.error(
                 "%s bot token rejected (HTTP %d on /api/v1/bot/me, fp=%s) — %s",
@@ -4379,6 +4503,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             with contextlib.suppress(asyncio.CancelledError):
                 await self._poll_task
             self._poll_task = None
+
+        # Their clients are about to close, and a later request would open new ones that nothing closes.
+        for late in list(self._late_bubbles):
+            late.cancel()
 
         # v4.6.0 (MULTIBOT): tear down every EXTRA bot (index >= 1). The
         # primary's task is self._poll_task, cancelled above, and its client
@@ -5122,6 +5250,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         """
         # Branch 1: raw bytes — inline as base64.
         if isinstance(resource, (bytes, bytearray)):
+            if len(resource) > INLINE_FILE_MAX_BYTES:
+                raise FileTooLarge(len(resource))
             name = upload_filename or "upload.bin"
             ctype = content_type or _guess_content_type(name)
             return {
@@ -5134,7 +5264,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         if isinstance(resource, Path):
             resolved = self._enforce_upload_allowlist(resource)
             content, basename = await asyncio.to_thread(
-                _read_file_sync, str(resolved)
+                _read_inline_file, str(resolved)
             )
             name = upload_filename or basename
             ctype = content_type or _guess_content_type(name)
@@ -5152,7 +5282,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         if isinstance(resource, str) and Path(resource).expanduser().exists():
             resolved = self._enforce_upload_allowlist(Path(resource))
             content, basename = await asyncio.to_thread(
-                _read_file_sync, str(resolved)
+                _read_inline_file, str(resolved)
             )
             name = upload_filename or basename
             ctype = content_type or _guess_content_type(name)
@@ -5210,6 +5340,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             # OR the allowlist is empty (default-deny). Distinct from a
             # generic OSError so the tool layer / operator can tell why.
             return SendResult(success=False, error=f"Permission denied: {exc}")
+        except FileTooLarge as exc:
+            return SendResult(success=False, error=str(exc))
         except ValueError as exc:
             # resource was neither a URL, a Path, nor an existing string path.
             return SendResult(success=False, error=f"Invalid resource: {exc}")
@@ -5242,6 +5374,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # for documents (the recipient sees this name on the attachment).
         if filename and media_kind in {"document", "image_file"}:
             body["filename"] = filename
+        if "data" in file_field and _json_size(body) > _BODY_MAX_BYTES:
+            return SendResult(success=False, error=_BODY_TOO_LARGE)
 
         logger.debug(
             "send_media (%s -> type=%s) -> /api/v1/send chatId=%s",
@@ -6065,7 +6199,7 @@ def _make_tool_handler(ctx: Any, name: str, handler: Any) -> Any:
         # chatlytics#956: before the filter below drops it, the host's task id finds a summon whose
         # context variable didn't reach this thread.
         _turn_key = read_scope.turn_key_for_tool(kwargs.get("task_id"))
-        # HERMES-compat fix #2 (carried forward from hpg6's running tree):
+        # HERMES-compat fix #2 (carried forward from the production host's running tree):
         # Hermes' tools.registry.dispatch calls ``entry.handler(args, **kwargs)``
         # where ``args`` is the JSON args dict from the tool call. Merge it
         # into kwargs so bare async handlers see the named params they
@@ -6196,6 +6330,12 @@ def _create_adapter(cfg: Any) -> "ChatlyticsAdapter":
     return adapter_cls(cfg)
 
 
+def _interactive_setup() -> None:
+    from .setup import setup
+
+    setup()
+
+
 def _register_impl(ctx: Any) -> None:
     """Actual registration body — see :func:`register` (the public entry
     point, which wraps this in the v4.2.0 P3 loud-failure guard).
@@ -6245,9 +6385,15 @@ def _register_impl(ctx: Any) -> None:
         # cron`` running in a separate process from ``hermes gateway``
         # can fire deliveries without an active adapter.
         standalone_sender_fn=_standalone_send,
+        setup_fn=_interactive_setup,  # Chatlytics in `hermes gateway setup`
         # Issue #67: `hermes send -t chatlytics:<WhatsApp id>` was refused without it.
         **_target_syntax_hook(),
     )
+
+    # `hermes chatlytics doctor` (issue #108): the only start that works from a directory install.
+    register_cli = getattr(ctx, "register_cli_command", None)
+    if callable(register_cli):
+        register_cli("chatlytics", "Set up and check the Chatlytics WhatsApp plugin", doctor.setup_cli, doctor.run_cli)
 
     # --- HERMES-05: tool surface -------------------------------------
     # Iterate the locked-24 TOOLS registry (v4.7.0 added
@@ -6318,7 +6464,8 @@ def register(ctx: Any) -> None:
         logger.error(
             "%s register(ctx) raised %s: %s — the gateway will boot WITHOUT "
             "the chatlytics platform (\"2 platforms\" symptom; bot goes "
-            "silent). Run `python -m chatlytics_hermes.doctor` to diagnose.",
+            "silent). `hermes chatlytics doctor` needs a loaded plugin, so diagnose "
+            "with the command for this case in docs/troubleshooting.md.",
             _LOAD_FAIL_PREFIX,
             type(exc).__name__,
             exc,

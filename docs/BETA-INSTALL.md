@@ -12,7 +12,7 @@
 >   (survives hermes-agent updates), per-profile setup, updating
 > - **Configure:** [configuration.md](configuration.md) — bot-token auth
 >   (`CHATLYTICS_BOT_TOKEN`), inbound modes, all env vars
-> - **Verify:** `python -m chatlytics_hermes.doctor` +
+> - **Verify:** `hermes chatlytics doctor` +
 >   [troubleshooting.md](troubleshooting.md)
 >
 > TL;DR for the impatient:
@@ -20,9 +20,9 @@
 > ```bash
 > hermes plugins install omernesh/chatlytics-hermes
 > hermes plugins enable chatlytics
-> export CHATLYTICS_BOT_TOKEN="sk_bot_..."   # app.chatlytics.ai → Bots → Create Bot
-> hermes gateway start
-> python -m chatlytics_hermes.doctor
+> hermes chatlytics setup     # needs a token: app.chatlytics.ai → Bots → Create Bot
+> hermes gateway restart      # without a service: hermes gateway run
+> hermes chatlytics doctor
 > ```
 
-Beta feedback: **omernesher@gmail.com**.
+Beta feedback: [open an issue](https://github.com/omernesh/chatlytics-hermes/issues).

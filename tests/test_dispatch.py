@@ -16,7 +16,7 @@ from tests._fixtures import FakePlatformConfig
 BASE_URL = "https://gateway.test.chatlytics.ai"
 BOT_TOKEN = "sk_bot_" + "A" * 43
 CHAT_ID = "120363100000000000@g.us"
-SESSION_ID = "3cf11776_logan"
+SESSION_ID = "1a2b3c4d_mybot"
 
 
 def _make_adapter() -> ChatlyticsAdapter:
@@ -58,7 +58,7 @@ async def test_dispatch_envelope_translates_to_a_message_event() -> None:
             "session_id": SESSION_ID,
             "chat_type": "group",
             "entity_jid": CHAT_ID,
-            "sender_jid": "972544329000@c.us",
+            "sender_jid": "12025550100@c.us",
             "text": "hello over the stream",
             "dispatch": {"reason": "mention", "god_mode": False},
             "ts": 1700000000,
