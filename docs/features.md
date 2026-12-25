@@ -1,6 +1,6 @@
 # Features: inbound bot stream, control envelopes, channel prompts, progress bubbles
 
-> Applies to plugin **v5.11.0**. Everything below is verified behavior in
+> Applies to plugin **v5.12.0**. Everything below is verified behavior in
 > `src/chatlytics_hermes/adapter.py`; wire contracts are noted where the
 > chatlytics server is the counterpart.
 
@@ -24,6 +24,27 @@ over the bot stream") each bot holds one WebSocket to
   growing backoff and a warning.
 - A done-callback logs `"chatlytics inbound task EXITED"` at ERROR if the
   inbound task ever ends without being cancelled.
+
+## Group messages the bot only reads (v5.12.0)
+
+The server can send a bot every message of its groups, also those that don't call it. It marks these with
+`dispatch.reply_expected: false`. The plugin never runs the model for such a message and never answers it. It keeps the
+message, and the next message in that chat that does call the bot brings it along as background, under a line that says
+these are not requests.
+
+- **How much:** the newest 50 messages per chat (`CHATLYTICS_GROUP_CONTEXT_MESSAGES`), at most 1,000 characters each and
+  8,000 characters per answer. Older ones are left out, and the agent is told so. More of them make an answer cost more.
+- **Who gets it:** in a group, hermes-agent keeps one conversation per sender. Each of them gets what it hasn't seen yet.
+  `/new` starts without what came before.
+- **Commands** in such a message (`/stop`, `/new`, …) do nothing. A command to the bot leaves the kept messages for the
+  next question, and a summon doesn't get them.
+- **While the bot is still answering** the same person, hermes-agent can fold a message into the running answer. The kept
+  messages then come with the next question too, so the agent may see them twice.
+- **Files** are named by their kind only. The agent can't open them.
+- **Where it is kept:** in memory, and a restart empties it. What went along with a question is part of that conversation
+  in hermes-agent, like the question itself. It can include people who may not use the bot.
+
+A message without the field is answered as before.
 
 ## Control envelopes + `caps=control` (v4.3.0)
 

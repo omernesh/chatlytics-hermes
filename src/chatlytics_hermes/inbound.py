@@ -32,6 +32,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 from aiohttp import web
 
 from . import read_scope
+from .group_context import TAKES_CONTEXT_KEY, is_context
 from .owner import canonical_identity as _canonical_identity
 from .memory_strip import chat_refusal, log_chat_refused, summon_refusal
 from .trigger_context import FROM_ME, with_trigger_context
@@ -262,6 +263,7 @@ def normalize_payload(
         )
 
     body.pop(TURN_BOT_KEY, None)  # only adapter._dispatch_envelope may say which bot it was
+    body.pop(TAKES_CONTEXT_KEY, None)
     chat_id = str(body.get("chatId") or "")
     if not chat_id:
         raise ValueError("webhook payload missing required 'chatId'")
@@ -566,6 +568,14 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
             logger.warning("Rejecting webhook: %s", exc)
             return web.json_response({"error": str(exc)}, status=400)
 
+        # Same as adapter._dispatch_envelope (keep in sync). See group_context.py.
+        if is_context(payload):
+            adapter._group_context.add(
+                None, str(payload["chatId"]), sender=payload.get("senderId"), text=payload.get("text"),
+                message_id=payload.get("messageId"), ts=payload.get("ts"),
+            )
+            return web.json_response({"status": "accepted"}, status=200)
+
         # chatlytics-hermes#51: a message id already delivered (a forwarder retry after a
         # 5xx/timeout, or the same message from the stream) is acked, never a second turn.
         # After the signature and parse checks so an unsigned post cannot poison the cache;
@@ -748,13 +758,15 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
                 return web.json_response({"status": "accepted"}, status=200)
 
         # #5: never a silent refusal — WARN with the reason (advisory only).
-        report_gateway_refusal(
+        admitted = report_gateway_refusal(
             adapter,
             event,
             _owner_extra,
             sender_authenticated=bool(secret),
             pinned=_owner_pinned,
         )
+        if admitted is not False and summon_scope is None and not str(payload.get("text") or "").lstrip().startswith("/"):
+            payload[TAKES_CONTEXT_KEY] = payload.get("messageId") or True
         state["dispatched"] = True
         try:
             await adapter.handle_message(event)
