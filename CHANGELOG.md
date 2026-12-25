@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+## [5.10.0] - date not set yet
+
+### Before you upgrade from 5.9.0
+
+- Restart the whole gateway. Until then the old code runs. `hermes chatlytics doctor` shows whether the new code is running.
+- No setting is new or changed, and there are no new files in the hermes home.
+- On hermes-agent 0.14, `hermes chatlytics doctor` can now report a missing setting that it accepted before. That version ignores
+  some places in `config.yaml`, for example settings directly under `platforms.chatlytics`. The bot itself behaves as before.
+
 ### Added
 
 - **Local files over 764 KB can be sent** once the server takes uploads. The plugin uploads the file first and then sends
