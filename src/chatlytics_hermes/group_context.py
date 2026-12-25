@@ -14,6 +14,8 @@ import time
 from collections import OrderedDict, deque
 from typing import Any, Deque, Mapping, Optional, Tuple
 
+from .owner import neutralize_owner_markers
+
 DEFAULT_MESSAGES = 50
 MAX_MESSAGES = 200
 MAX_CHARS = 8000  # of all messages that one turn gets
@@ -44,6 +46,7 @@ def is_context(env: Mapping[str, Any]) -> bool:
 def _clean(text: str) -> str:
     while (line := _SERVER_LINE.match(text)) is not None:
         text = text[line.end():]
+    text = neutralize_owner_markers(text)  # as for a normal message; after the server's lines
     text = _MEDIA_ADDRESS.sub("", text)
     if len(text) > MAX_MESSAGE_CHARS:
         text = text[:MAX_MESSAGE_CHARS] + "…"
