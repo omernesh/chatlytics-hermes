@@ -184,14 +184,15 @@ def test_the_transport_warning_is_the_profiles_own(
     assert "transport 'longpoll' is ignored" in caplog.text  # the control
 
 
-def test_a_profile_never_uploads_from_the_default_profiles_folders(
+def test_a_profiles_upload_folders_are_its_own(
     scopes: Any, profile: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     theirs, own = tmp_path / "default", tmp_path / "own"
     monkeypatch.setenv("CHATLYTICS_UPLOAD_ALLOWED_ROOTS", str(theirs))
     assert _built({}, "upload_allowed_roots") == [theirs.resolve()]  # the default profile
     with profile({}):
-        assert _built({}, "upload_allowed_roots") == []  # none: every upload is refused
+        assert _built({}, "upload_allowed_roots") == []
+        assert _built({}, "uploads_limited") is False  # no limit of its own, and not the default profile's
         assert _built({"upload_allowed_roots": str(own)}, "upload_allowed_roots") == [own.resolve()]
     with profile({"CHATLYTICS_UPLOAD_ALLOWED_ROOTS": str(own)}):
         assert _built({}, "upload_allowed_roots") == [own.resolve()]

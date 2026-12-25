@@ -1,14 +1,22 @@
 # Troubleshooting
 
-> Applies to plugin **v5.7.0**.
+> Applies to plugin **v5.10.0**.
 
 ## First move: run the doctor
 
 ```bash
-python -m chatlytics_hermes.doctor
-# explicit overrides:
-python -m chatlytics_hermes.doctor --base-url https://node.chatlytics.ai --token sk_bot_... --plugins-dir ~/.hermes/plugins/chatlytics
+hermes chatlytics doctor
+hermes -p <profile> chatlytics doctor   # another profile
 ```
+
+It reads the token and settings of the profile, as the gateway does. If the plugin doesn't load, there is no
+`hermes chatlytics`. Then run it with the Python that hermes-agent uses:
+
+```bash
+PYTHONPATH=~/.hermes/plugins/chatlytics/src <hermes python> -m chatlytics_hermes.doctor
+```
+
+`<hermes python>` is usually in the first line of the `hermes` program: `head -1 "$(command -v hermes)"`.
 
 Six checks, `PASS`/`FAIL` per line, exits non-zero on any failure:
 
@@ -20,6 +28,32 @@ Six checks, `PASS`/`FAIL` per line, exits non-zero on any failure:
 | `health` | base_url reachable — `GET /health` |
 | `bot-me` | token valid — `GET /api/v1/bot/me` (prints the bot name) |
 | `stream` | the bot stream is enabled on the server: a probe of `/api/v1/bot/stream` answers 426. A 404 fails, because the bot cannot receive |
+
+A `WARN` line isn't a failure: `inbound` means the bot probably gets no messages (webhook mode without a
+webhook address), `owner` means `allow_admin_from` isn't set, and
+`code` means the gateway runs other code than the plugin folder has.
+
+### Did my update arrive?
+
+The version doesn't prove it. hermes-agent can run a built copy of the plugin, under
+`~/.hermes/installs/…/plugin-sources/`, which a `git pull` in the plugin folder doesn't change. And a running gateway keeps
+the code it loaded until its process restarts, also after a plugin reload. The doctor compares the two:
+
+```
+PASS — code: the running gateway has the code of the plugin folder: 1a2b3c4d5e6f (v5.10.0) from /…/chatlytics_hermes
+```
+
+On `WARN — code`, do what the line says. The gateway log names the loaded code too, when the bot connects:
+
+```
+chatlytics: this gateway runs the plugin v5.10.0, code 1a2b3c4d5e6f from /…/chatlytics_hermes
+```
+
+Go by this line, not by `chatlytics plugin registered`: each `hermes` command loads the plugin and writes that one, with
+its own code, into the same log.
+
+The checksum covers the plugin's `.py` files, so the same commit has the same one on every machine. A gateway that runs
+5.8.0 or older doesn't write it down. The doctor says so.
 
 Second move: grep the gateway log for the stable load-failure prefix —
 every partial load failure emits exactly one line:
@@ -139,17 +173,24 @@ Without `CHATLYTICS_WEBHOOK_SECRET`, `chatId` and `senderId` must be WhatsApp id
 is refused. Your own test posts need real-looking ids too. In the same way a `chatType` must be `dm`, `group`,
 `channel`, `thread`, `newsletter` or `broadcast`, and a `mediaUrl` an http(s) address.
 
-### Local file upload returns "Permission denied: Local file uploads are disabled"
+### A local file isn't sent: "Permission denied: Refusing upload outside CHATLYTICS_UPLOAD_ALLOWED_ROOTS"
 
-`CHATLYTICS_UPLOAD_ALLOWED_ROOTS` is unset (default-deny) or the path is
-outside every allowed root. See the allowlist section in
-[configuration.md](configuration.md).
+That setting limits the folders files are sent from, and the file is in none of them. Add its folder, or remove the
+setting to send from any folder. See [configuration.md](configuration.md). Up to 5.8.0, an unset
+`CHATLYTICS_UPLOAD_ALLOWED_ROOTS` refused every local file ("Local file uploads are disabled").
 
 ### The bot receives nothing: `server has no stream route (HTTP 404)`
 
 The bot stream is off on the chatlytics server (404), or the server is too old
 (426). Enable the stream on the server. The bot retries every 60 s and recovers
 by itself; no gateway restart is needed.
+
+### `the WhatsApp connection of bot fp=… is DOWN`
+
+The plugin reaches the chatlytics server, but the bot's own WhatsApp session is stopped, failed or waiting for a QR
+code. Start or link it again in chatlytics; the gateway needs no restart. In pull mode the plugin asks the server
+every 5 minutes, logs the error after two such answers in a row and then once an hour, and says when the connection
+is up again. A paused session raises no error.
 
 ### `transport 'longpoll' is ignored` at startup
 
@@ -160,6 +201,16 @@ The server retired long-poll. Remove `CHATLYTICS_TRANSPORT` /
 
 Expected and self-healing: the bot reconnects with jittered backoff.
 **Do not restart the gateway.**
+
+### `hermes plugins validate` fails on "no core override"
+
+Known, and on purpose (#64). It doesn't stop the plugin from loading.
+
+`memory_strip.py` replaces seven hermes-agent functions, so that the owner's memory stays out of chats with other
+people. Three kinds of model call never pass through the plugin's `llm_request` middleware: the summary when a turn
+runs out of steps, MoA's models, and compaction. hermes-agent 1.0.8 has no hook that can change those, and its
+validator has no way to declare an exception. DO NOT remove these replacements to make the check pass: the owner's
+memory would reach those calls again. They can go once hermes-agent's middleware covers all three.
 
 ### WhatsApp-side errors
 

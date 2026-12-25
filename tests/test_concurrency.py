@@ -2,7 +2,7 @@
 
 Covers:
 
-- ``_resolve_media_url`` runs file I/O off the event loop (regression
+- ``_resolve_media_file_field`` runs file I/O off the event loop (regression
   guard for the v2.0 commit ``5e00da9`` ``asyncio.to_thread`` fix --
   if someone later removes the wrap, concurrent media uploads will
   serialize and this test fails).
@@ -56,15 +56,15 @@ def _make_adapter(*, upload_root: str = "") -> ChatlyticsAdapter:
 
 
 # ---------------------------------------------------------------------
-# _resolve_media_url runs file I/O off the event loop
+# _resolve_media_file_field runs file I/O off the event loop
 # ---------------------------------------------------------------------
 
 
-async def test_resolve_media_url_off_event_loop(tmp_path: Path) -> None:
-    """``_resolve_media_url`` must wrap blocking file I/O in ``asyncio.to_thread``.
+async def test_resolve_media_file_field_off_event_loop(tmp_path: Path) -> None:
+    """``_resolve_media_file_field`` must wrap blocking file I/O in ``asyncio.to_thread``.
 
     Regression for the v2.0 fix (commit ``5e00da9``). If someone removes
-    the ``to_thread`` wrap, concurrent ``_resolve_media_url`` calls
+    the ``to_thread`` wrap, concurrent ``_resolve_media_file_field`` calls
     against multi-MB files will serialize on the event-loop thread, and
     this test fails by exceeding its time budget.
     """
@@ -77,8 +77,8 @@ async def test_resolve_media_url_off_event_loop(tmp_path: Path) -> None:
     adapter._client = ChatlyticsClient(base_url=BASE_URL, api_key=API_KEY)
 
     # Patch ``builtins.open`` to inject a 100ms blocking sleep -- this
-    # simulates a slow disk read. If ``_resolve_media_url`` runs
-    # ``open()`` on the event loop, two concurrent uploads would take
+    # simulates a slow disk read. If ``_resolve_media_file_field`` runs
+    # ``open()`` on the event loop, two concurrent reads would take
     # at least 200ms total. With ``asyncio.to_thread``, both ``open()``
     # calls run in worker threads and overlap to ~110ms.
     real_open = open
@@ -87,23 +87,18 @@ async def test_resolve_media_url_off_event_loop(tmp_path: Path) -> None:
         time.sleep(0.1)  # blocking -- only safe off the event loop
         return real_open(path, *args, **kwargs)
 
-    with respx.mock(assert_all_called=False) as router:
-        router.post(f"{BASE_URL}/api/v1/upload").mock(
-            return_value=httpx.Response(200, json={"url": "https://x/y"})
+    with patch("builtins.open", slow_open):
+        start = asyncio.get_event_loop().time()
+        r1, r2 = await asyncio.gather(
+            adapter._resolve_media_file_field(str(f1)),
+            adapter._resolve_media_file_field(str(f2)),
         )
+        elapsed = asyncio.get_event_loop().time() - start
 
-        with patch("builtins.open", slow_open):
-            start = asyncio.get_event_loop().time()
-            r1, r2 = await asyncio.gather(
-                adapter._resolve_media_url(str(f1)),
-                adapter._resolve_media_url(str(f2)),
-            )
-            elapsed = asyncio.get_event_loop().time() - start
-
-    assert r1 == "https://x/y" and r2 == "https://x/y"
+    assert (r1["filename"], r2["filename"]) == ("a.bin", "b.bin")
     # Generous margin for CI jitter: serial would be ~200ms, concurrent ~120ms.
     assert elapsed < 0.18, (
-        f"Concurrent _resolve_media_url calls serialized "
+        f"Concurrent _resolve_media_file_field calls serialized "
         f"(elapsed={elapsed:.3f}s); asyncio.to_thread wrap may have been removed"
     )
 

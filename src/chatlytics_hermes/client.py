@@ -11,19 +11,47 @@ instance.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from typing import Any, Dict, Optional
+from pathlib import Path
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, Union
 
 import httpx
+
+from .burst_cap import Pace
 
 from ._version import __version__
 
 logger = logging.getLogger("chatlytics_hermes.client")
 
 DEFAULT_TIMEOUT_SECONDS: float = 30.0
+# For each read of a file on its way to the server, so a large one isn't in memory whole.
+_UPLOAD_CHUNK_BYTES = 256 * 1024
+# The write limit is for one chunk, not for the whole file.
+_UPLOAD_TIMEOUT = httpx.Timeout(connect=10.0, read=90.0, write=60.0, pool=10.0)
 # User-Agent is derived from ``_version.__version__`` (the package's ``__version__``), so it cannot
 # go stale. History: stuck at 2.0.0, then at 5.0.3 through four releases, while it was hand-edited.
 USER_AGENT: str = f"chatlytics-hermes/{__version__}"
+
+
+class BodyTooLarge(Exception):
+    """An answer of :meth:`ChatlyticsClient.get_limited` was longer than allowed."""
+
+
+class FileChanged(OSError):
+    """A file no longer had the size the upload had announced."""
+
+
+async def _chunks(path: Path, size: int) -> AsyncIterator[bytes]:
+    left = size
+    with await asyncio.to_thread(open, path, "rb") as file:
+        while chunk := await asyncio.to_thread(file.read, _UPLOAD_CHUNK_BYTES):
+            left -= len(chunk)
+            if left < 0:
+                break
+            yield chunk
+    if left:
+        raise FileChanged("the file changed during the upload")
 
 
 class ChatlyticsClient:
@@ -50,41 +78,28 @@ class ChatlyticsClient:
         self.base_url: str = base_url.rstrip("/")
         self._api_key: str = api_key
         self.timeout: float = float(timeout)
+        self.media_paused_until: Dict[str, float] = {}  # by media type, time.monotonic(); see pictures.py
+        self.media_held: List[Tuple[float, float]] = []  # when each recent download ended, and how long it took
+        self.pace = Pace()
         self._headers: Dict[str, str] = {
             "Authorization": f"Bearer {api_key}",
             "User-Agent": user_agent,
             "Accept": "application/json",
         }
 
-        # Loop-aware lazy construction (event-loop binding fix).
-        # ``httpx.AsyncClient`` binds an internal connection pool whose locks
-        # (and httpcore's anyio primitives) are tied to the event loop that
-        # is running when a request is first awaited. The Hermes gateway
-        # constructs this client on its OWN loop (connect() / inbound), but
-        # the MCP server later awaits the SAME instance on a DIFFERENT loop —
-        # which raised ``RuntimeError: <asyncio.locks.Event ...> is bound to a
-        # different event loop`` for every tool call (poll, directory,
-        # getChats, getChatMessages, getAllLids, getContacts, ...).
+        # An ``httpx.AsyncClient`` belongs to the event loop that uses it. The gateway builds this object on its
+        # own loop, which gets one lasting client. hermes-agent runs tools on other loops: each request there
+        # opens and closes a client of its own.
         #
-        # Fix: keep ONE shared inner client (built eagerly here, exactly as
-        # before — so the single-loop fast path is byte-for-byte unchanged)
-        # but record which loop it is bound to and rebuild it transparently in
-        # ``_get_client`` ONLY when a later request runs on a DIFFERENT loop.
-        # Working tools (send/read/health/login) and the gateway keep reusing
-        # the same client on their own loop with zero extra cost; the rebuild
-        # fires solely on the cross-loop reuse that triggered the RuntimeError.
-        #
-        # ``_bound_loop`` captures the loop running at construction time, if
-        # any (the gateway builds this client inside connect()/inbound, i.e.
-        # on a loop). Constructed with no running loop (tests / sync caller),
-        # it stays None and binds to the first loop that issues a request.
-        self._client: httpx.AsyncClient = self._build_client()
+        # DO NOT share one client between loops: rebuilding it for a tool call closed the gateway's client while
+        # its requests were waiting. DO NOT keep a client per loop either: hermes-agent 1.0.8 leaves most tool
+        # loops unclosed, and each one kept here stayed in memory with its sockets. See tests/test_client_loops.py.
         try:
-            self._bound_loop: Optional[asyncio.AbstractEventLoop] = (
-                asyncio.get_running_loop()
-            )
+            self._home: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
         except RuntimeError:
-            self._bound_loop = None
+            self._home = None
+        self._client: Optional[httpx.AsyncClient] = None
+        self._closed = False
 
     # --- internal: loop-aware client accessor ------------------------
 
@@ -95,84 +110,30 @@ class ChatlyticsClient:
             headers=dict(self._headers),
         )
 
-    def _get_client(self) -> httpx.AsyncClient:
-        """Return the shared ``httpx.AsyncClient``, rebuilt only on loop change.
-
-        The common case (every request on the same loop) returns the
-        existing shared client immediately — identical to the pre-fix
-        single-client behavior, so concurrent requests still share one pool.
-
-        A rebuild fires only when:
-
-        - the client was closed (defensive; e.g. a prior aclose()), or
-        - the current running loop differs from the loop the client is bound
-          to AND the client has actually been bound to a real (different)
-          loop. This is the gateway-built-on-loop-A, MCP-awaits-on-loop-B
-          case that raised the cross-loop ``RuntimeError``.
-
-        When the client was constructed with no running loop (``_bound_loop``
-        is None — tests / sync construction), the FIRST request simply
-        ADOPTS its loop with no rebuild: the eager client has never touched a
-        loop, so it is safe to bind in place and keep the shared-pool fast
-        path for concurrent first requests.
-        """
-        try:
-            current = asyncio.get_running_loop()
-        except RuntimeError:
-            current = None
-
-        # Adopt-in-place: never used on a loop yet → bind to the first one.
-        if self._bound_loop is None and not self._client.is_closed:
-            self._bound_loop = current
-            return self._client
-
-        needs_rebuild = self._client.is_closed or (
-            current is not None and self._bound_loop is not current
-        )
-        if not needs_rebuild:
-            return self._client
-
-        stale = self._client
-        if (
-            not stale.is_closed
-            and self._bound_loop is not None
-            and self._bound_loop is not current
-            and not self._bound_loop.is_closed()
-        ):
-            # The stale client belongs to another (live) loop — closing it
-            # from here would itself cross loops. Schedule aclose() on its OWN
-            # loop; never let teardown of the old client raise into the fresh
-            # request path.
-            def _close_stale(c: httpx.AsyncClient = stale) -> None:
-                try:
-                    asyncio.ensure_future(c.aclose())
-                except Exception:  # noqa: BLE001 -- best-effort only
-                    logger.debug(
-                        "ChatlyticsClient: stale-client aclose schedule "
-                        "failed; relying on GC",
-                        exc_info=True,
-                    )
-
-            try:
-                self._bound_loop.call_soon_threadsafe(_close_stale)
-            except Exception:  # noqa: BLE001 -- best-effort cleanup only
-                logger.debug(
-                    "ChatlyticsClient: could not schedule stale-client close "
-                    "on its origin loop; relying on GC",
-                    exc_info=True,
-                )
-
-        self._client = self._build_client()
-        self._bound_loop = current
-        return self._client
+    @contextlib.asynccontextmanager
+    async def _http(self) -> AsyncIterator[httpx.AsyncClient]:
+        """The client for one request on the running loop. Read the whole answer before leaving the block."""
+        if asyncio.get_running_loop() is not self._home:
+            async with self._build_client() as client:
+                yield client
+            return
+        self._closed = False
+        if self._client is None or self._client.is_closed:
+            self._client = self._build_client()
+        yield self._client
 
     # --- lifecycle ---------------------------------------------------
 
     async def aclose(self) -> None:
-        """Close the underlying httpx client (idempotent)."""
-        if self._client.is_closed:
+        """Close the gateway's client, on its own loop (idempotent)."""
+        client, self._client, self._closed = self._client, None, True
+        if client is None or self._home is None:
             return
-        await self._client.aclose()
+        if asyncio.get_running_loop() is self._home:
+            await client.aclose()
+            return
+        with contextlib.suppress(RuntimeError):  # the loop has ended, and its connections with it
+            self._home.call_soon_threadsafe(lambda: self._home.create_task(client.aclose()))
 
     async def __aenter__(self) -> "ChatlyticsClient":
         return self
@@ -182,7 +143,7 @@ class ChatlyticsClient:
 
     @property
     def is_closed(self) -> bool:
-        return self._client.is_closed
+        return self._closed
 
     # --- verbs -------------------------------------------------------
 
@@ -198,7 +159,24 @@ class ChatlyticsClient:
         ``timeout`` defaults to ``httpx.USE_CLIENT_DEFAULT`` so existing
         callers keep the client-level :data:`DEFAULT_TIMEOUT_SECONDS`.
         """
-        return await self._get_client().get(path, params=params, timeout=timeout)
+        async with self._http() as client:
+            return await client.get(path, params=params, timeout=timeout)
+
+    async def get_limited(self, path: str, *, max_bytes: int) -> Tuple[int, str, bytes]:
+        """GET a file: ``(status, content type, body)``. The body is read only on a 200, and never beyond
+        ``max_bytes`` (:class:`BodyTooLarge`). Redirects are not followed: the token stays with this server."""
+        async with self._http() as client, client.stream(
+            "GET", path, headers={"Accept": "*/*"}, follow_redirects=False,
+        ) as resp:
+            content_type = resp.headers.get("content-type", "")
+            if resp.status_code != 200:
+                return resp.status_code, content_type, b""
+            data = bytearray()
+            async for chunk in resp.aiter_bytes():
+                data += chunk
+                if len(data) > max_bytes:
+                    raise BodyTooLarge
+            return 200, content_type, bytes(data)
 
     async def post(
         self,
@@ -209,7 +187,20 @@ class ChatlyticsClient:
         headers: Optional[Dict[str, str]] = None,
     ) -> httpx.Response:
         """POST ``{base_url}{path}`` with a JSON body."""
-        return await self._get_client().post(path, json=json, timeout=timeout, headers=headers)
+        async with self._http() as client:
+            return await client.post(path, json=json, timeout=timeout, headers=headers)
+
+    async def upload(
+        self, path: str, source: Union[Path, bytes, bytearray], *, size: int, params: Dict[str, str]
+    ) -> httpx.Response:
+        """POST a file as the request's body. A ``Path`` is read bit by bit.
+
+        DO NOT send the file's own type here: the server refuses types that mean something else than raw bytes.
+        """
+        content: Any = _chunks(source, size) if isinstance(source, Path) else bytes(source)
+        headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size)}
+        async with self._http() as client:
+            return await client.post(path, params=params, content=content, headers=headers, timeout=_UPLOAD_TIMEOUT)
 
     async def request(
         self,
@@ -220,50 +211,5 @@ class ChatlyticsClient:
         params: Optional[Dict[str, Any]] = None,
     ) -> httpx.Response:
         """Generic verb (PUT / PATCH / DELETE) against ``{base_url}{path}``."""
-        return await self._get_client().request(method, path, json=json, params=params)
-
-    async def post_multipart(
-        self,
-        path: str,
-        *,
-        files: Dict[str, Any],
-        data: Optional[Dict[str, Any]] = None,
-    ) -> httpx.Response:
-        """POST ``{base_url}{path}`` as ``multipart/form-data``.
-
-        ``files`` is forwarded to ``httpx.AsyncClient.post`` -- callers
-        pass ``{"file": (filename, content_bytes, content_type)}`` for the
-        Chatlytics upload endpoint contract.  ``data`` is optional
-        non-file form fields.
-        """
-        return await self._get_client().post(path, files=files, data=data or {})
-
-    # --- HERMES-04 helpers ------------------------------------------------
-
-    async def send_media(self, payload: Dict[str, Any]) -> httpx.Response:
-        """POST ``/api/v1/send-media`` with a JSON ``payload``.
-
-        Thin wrapper kept separate from :meth:`post` so future media
-        helpers (signed-upload buckets, retry shims) can subclass-override
-        without re-implementing the JSON post path.
-        """
-        return await self._get_client().post("/api/v1/send-media", json=payload)
-
-    async def upload_file(
-        self,
-        filename: str,
-        content: bytes,
-        content_type: str = "application/octet-stream",
-    ) -> httpx.Response:
-        """POST ``/api/v1/upload`` as multipart/form-data; returns the raw response.
-
-        The Chatlytics upload endpoint responds with JSON ``{"url": "..."}``;
-        callers reference that URL in subsequent ``send_media`` payloads as
-        the ``mediaUrl`` field.  This wrapper does not parse the response --
-        the adapter does, so the unit-test surface can stay close to the
-        wire-level shape.
-        """
-        return await self.post_multipart(
-            "/api/v1/upload",
-            files={"file": (filename, content, content_type)},
-        )
+        async with self._http() as client:
+            return await client.request(method, path, json=json, params=params)

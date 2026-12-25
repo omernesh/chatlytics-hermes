@@ -52,8 +52,8 @@ from tests.test_dispatch import (
     _make_adapter,
 )
 
-SENDER = "972544329000@c.us"
-OWNER_DM = "972544329000@c.us"
+SENDER = "12025550100@c.us"
+OWNER_DM = "12025550100@c.us"
 SESSION_KEY = "chatlytics:group:120363100000000000@g.us"
 CLARIFY_ID = "clf_test_1"
 
@@ -328,14 +328,14 @@ async def test_question_resolved_approval_maps_resolution_to_choice(
 ) -> None:
     adapter, _fake = _adapter_with_client()
     await adapter.send_exec_approval(
-        chat_id=CHAT_ID, command="echo", session_key=SESSION_KEY
+        chat_id=CHAT_ID, command="echo", session_key=SESSION_KEY, request_id="host-1"
     )
     rid = next(iter(adapter._pending_questions))
 
     resolved: List[Tuple[str, str]] = []
     monkeypatch.setattr(
         "tools.approval.resolve_gateway_approval",
-        lambda session_key, choice, resolve_all=False: resolved.append(
+        lambda session_key, choice, request_id=None: resolved.append(
             (session_key, choice)
         )
         or 1,

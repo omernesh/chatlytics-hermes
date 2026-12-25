@@ -39,7 +39,7 @@ from tests.test_dispatch import (
     _make_adapter,
 )
 
-SENDER = "972544329000@c.us"
+SENDER = "12025550100@c.us"
 
 
 def _msg_envelope(text: str = "hello", **overrides: Any) -> Dict[str, Any]:
@@ -308,7 +308,7 @@ async def test_control_retry_last_without_memo_is_ignored(
     )
 
 
-@pytest.mark.parametrize("asker", ["972500000099@c.us", "123456789012345@lid", "", None, "garbage"])
+@pytest.mark.parametrize("asker", ["12025550169@c.us", "123456789012345@lid", "", None, "garbage"])
 async def test_a_retry_in_a_group_does_not_repeat_someone_elses_message(
     asker: Any, caplog: pytest.LogCaptureFixture
 ) -> None:

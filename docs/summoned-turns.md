@@ -98,8 +98,37 @@ only when the owner's message asks for them. It is an instruction, not a block: 
 | `resolve_entity` | Refused: returns `recent_messages` for whoever matches, on any account. |
 | `list_sessions` | Refused: the session is in the context line, and this lists every other account. |
 | `list_groups`, `list_newsletters`, `get_newsletter`, `get_contact`, `get_avatar`, `get_presence`, `get_entity_profile`, `list_entity_digests`, `list_calls`, `list_unavailable_polls` | Refused: no argument limits them to this chat and account. |
-| `get_analytics`, `get_complex_analytics`, `get_composite_analytics`, `get_content_analytics`, `get_domain_analytics`, `get_sender_analytics`, `get_volume_analytics` | Refused: not every endpoint honours a chat filter, and none has been measured. |
+| `get_volume_analytics` | Refused on a summon: Lextrove gives a limited key no analytics (403). On [a limited chat turn](#the-chat-read-scope): `endpoint` = `counts`, `counts-daily`, `counts-weekly`, `counts-monthly`, `hourly`, `dow` or `heatmap`; `chat_id` = a form of this chat; `session`; `period` and `tz` if wanted. `dm-group-ratio` is refused: for a DM stored under its other id it can answer 0. |
+| `get_content_analytics` | The same, with `endpoint` = `distribution`, `over-time`, `trends` or `media-volume`. |
+| `get_analytics` | Refused: its totals cover the whole account and take no chat. |
+| `get_composite_analytics` | Refused: `dashboard` covers the whole account. `chat-report` names people (below), and its messages per day also depend on what another account saw in this chat. |
+| `get_sender_analytics` | As `get_volume_analytics`, with `endpoint` = `reaction-summary`: how many reactions, from how many people, and which emojis most. `rankings` stays refused because it names people (below). `sender-counts` adds little to `counts`, which already has the number of people writing. |
+| `get_domain_analytics` | As `get_volume_analytics`, with `endpoint` = `growth`: messages per period, and by how many percent they rose or fell. The others stay refused, for the reasons below or because they take no chat. |
+| `get_complex_analytics` | As `get_volume_analytics`, with `endpoint` = `inactivity-gaps` (when nobody wrote, and for how long), `media-overview` (how many files of each kind, and their size) or `search-counts` (how many messages hold the word in `q`, from how many people, and when first and last). Only `search-counts` takes `q`. The others stay refused: some take other chats or a person instead of this chat, or no chat at all. |
 | Any other tool of a server with `lextrove` in its name | Refused. A server without that word isn't known to be Lextrove: see [How the main server is recognised](#two-keys). |
+
+**How the analytics tools were measured (#35).** Lextrove's own queries ran on a test database, for a DM under both
+of its ids and for a group, with a time window and without. Then other chats got new messages, and so did the same
+person in another group and the same chats on another session. All 66 answers stayed the same. Without the chat, or
+without the session, the same messages changed every answer. The results are counts and name no chat, so here the
+arguments are the only check. The five endpoints of `get_sender_analytics`, `get_domain_analytics` and
+`get_complex_analytics` passed the same test (30 answers).
+
+**To switch one off,** use hermes-agent's own setting for the Lextrove server in `config.yaml`, then restart the
+gateway. The tool is then gone in every chat, also in your own:
+
+```yaml
+mcp_servers:
+  lextrove:
+    tools:
+      exclude: [get_complex_analytics]
+```
+
+hermes-agent ignores `exclude` when the server also has `tools.include`. Take the name out of `include` then.
+
+**Why reports that name people stay refused.** In the same kind of test, `rankings` and `chat-report` called a group
+member by the name saved in the account's address book, not the one the group shows. With none saved there, they used the
+name that another account had saved. That could show the group how the owner calls someone.
 
 An argument not listed for a tool is refused too: a filter this table doesn't know could widen the
 read. To allow more, measure what the tool returns for that call first.
@@ -498,7 +527,7 @@ A host without this key (0.22.5) behaves as before. Nothing here has run from a 
 
 Accounts, routes, session keys, history, the owner-DM fallback, the bubble, the home-channel notice and redelivery. A limited turn keeps its `source.thread_id`, starts no clean session, and keeps `chatlytics_send` and the hub's MCP send tools: `hub_tool_skips_summon_checks` and `summon_action_off_route` are summon-only. The scope has `kind` chat and its own tables, and its key isn't in the summon format, so nothing on the send path can take it for a summon.
 
-Memory is the one exception (chatlytics#952; Omer, 2026-11-03 and 2026-12-05): the memory strip also keys on this line, so every chat but the owner's own DM, groups included, loses the owner's memory as a summon does. The one way to keep it is the owner's per-bot opt-in, `dispatch.owner_memory_sharing` exactly `true` on an authenticated envelope, on a bot with `allow_admin_from` (with none, the flag is ignored everywhere); it is part of the scope's key, so the line itself says which. The same flag keeps a summon's memory when the summon came from a number on `allow_admin_from`: its scope records the opt-in, its context line tells the model the memory is shared, and a summon from any other number stays stripped. `/retry` takes the flag from the retry's envelope, not from the message it replays. A turn that must be stripped and has no line, or runs on a host that can't strip, is refused before dispatch (`memory_strip.chat_refusal`).
+Memory is the one exception (chatlytics#952; the owner's decision, 2026-11-03 and 2026-12-05): the memory strip also keys on this line, so every chat but the owner's own DM, groups included, loses the owner's memory as a summon does. The one way to keep it is the owner's per-bot opt-in, `dispatch.owner_memory_sharing` exactly `true` on an authenticated envelope, on a bot with `allow_admin_from` (with none, the flag is ignored everywhere); it is part of the scope's key, so the line itself says which. The same flag keeps a summon's memory when the summon came from a number on `allow_admin_from`: its scope records the opt-in, its context line tells the model the memory is shared, and a summon from any other number stays stripped. `/retry` takes the flag from the retry's envelope, not from the message it replays. A turn that must be stripped and has no line, or runs on a host that can't strip, is refused before dispatch (`memory_strip.chat_refusal`).
 
 The line and its key are the same on every turn of a chat in one process while the owner's opt-in stays the same, so the system prompt doesn't change from turn to turn and a session that keeps its history keeps its provider cache. Turning the opt-in on or off changes the key, and so the prompt, once.
 
@@ -570,8 +599,8 @@ Run on the test host, against a live hub. Only what is listed here has run.
 |---|---|---|
 | C1 (the wide read) | `5e3fca6` | In the group, a forced `session all` read was refused by the plugin: `chat read refused kind=chat reason=session_not_summon`. |
 | C1 (the send) | `5e3fca6` | `chatlytics_send` from that turn posted its PONG and DONE from the bot's number. |
-| C4 (the send) | `32f7bdc` | In the owner's DM with the bot, a `!sammie` send posted PONG and DONE from the owner's number. |
-| C4 (a read) | `32f7bdc` | `!sammie summarize this chat`: the scope opened for that chat, 3 reads were allowed, none outside it. |
+| C4 (the send) | `32f7bdc` | In the owner's DM with the bot, a `!robin` send posted PONG and DONE from the owner's number. |
+| C4 (a read) | `32f7bdc` | `!robin summarize this chat`: the scope opened for that chat, 3 reads were allowed, none outside it. |
 | Limited turn, reaction | | `chatlytics_react` returned success on the bot's own session. |
 | D1 | | **Not run.** No live detached conversation has been tried: only the host's own code driven by the tests. |
 | K1 (the summon's read) | `1542d3b` | A summon's read of its chat went through `lextrove_limited`. The direct call with `session: all` has not been run. |

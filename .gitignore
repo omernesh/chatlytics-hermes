@@ -16,5 +16,6 @@ venv/
 .pytest_cache/
 
 # internal tooling (never publish)
+.planning/
 .claude/
 .qmd-memory/

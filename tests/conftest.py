@@ -65,6 +65,26 @@ def _summon_delivery_ledger(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_turn_left_over():
+    """Many tests use the same made-up turn ids, so one test's limited turn must not limit the next test's."""
+    from chatlytics_hermes import read_scope
+
+    yield
+    for turns in (read_scope._scopes, read_scope._chat_scopes, read_scope._chat_turns, read_scope._bound):
+        turns.clear()
+
+
+@pytest.fixture(autouse=True)
+def _unacked_file(monkeypatch, tmp_path):
+    """The same for the files of messages that wait for their acknowledgement, and of the loaded code."""
+    from chatlytics_hermes import loaded, unacked
+
+    monkeypatch.setattr(loaded, "_home", lambda: tmp_path)
+
+    monkeypatch.setattr(unacked, "path_for", lambda bot: tmp_path / f"chatlytics-unacked-{bot}.json")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_chatlytics_env(monkeypatch):
     """Hermetic env: clear ambient ``CHATLYTICS_*`` before every test.
 

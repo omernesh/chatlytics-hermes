@@ -2,6 +2,140 @@
 
 ### Fixed
 
+- **A contact's `/retry` can't repeat the owner's message (#25).** With a bot on the owner's own number, a contact's
+  `/retry` looked the same as the owner's. The plugin now repeats a summon only if the server says the owner sent the
+  command. With an older server, `/retry` of a summon does nothing.
+
+## [5.10.0] - date not set yet
+
+### Before you upgrade from 5.9.0
+
+- Restart the whole gateway. Until then the old code runs. `hermes chatlytics doctor` shows whether the new code is running.
+- No setting is new or changed, and there are no new files in the hermes home.
+- On hermes-agent 0.14, `hermes chatlytics doctor` can now report a missing setting that it accepted before. That version ignores
+  some places in `config.yaml`, for example settings directly under `platforms.chatlytics`. The bot itself behaves as before.
+
+### Added
+
+- **Local files over 764 KB can be sent** once the server takes uploads. The plugin uploads the file first and then sends
+  it. This covers files in a reply and the media tools. The server sets the limits. Nothing needs to be set here, and
+  until the server takes uploads everything stays as it is.
+
+- **The agent can answer more questions about a limited chat (#35):** reactions and top emojis, growth, quiet times, files by
+  kind, and how often a word was written. Only for that chat and that WhatsApp account, and with counts instead of names.
+  Not on a summon. `docs/summoned-turns.md` says how to switch a tool off.
+
+### Changed
+
+- **A new bot is set up with two commands (#107, #109):** `hermes plugins install … --enable` and `hermes chatlytics setup`.
+  The setup no longer asks a new user how messages arrive, and it offers to restart the gateway when something changed.
+  Until the bot has had a conversation there is nothing to lose, so it chooses pull mode itself.
+- **If the bot sends you, its owner, a pairing code, enter it in `hermes chatlytics setup`.** WhatsApp can deliver you under
+  a second id (`@lid`), which the plugin didn't know as yours. `hermes pairing approve` let you in, but without full
+  reading and your memory.
+- **`hermes chatlytics setup` and `doctor` read the settings through hermes-agent**, so they find them in every place in
+  `config.yaml` that your version reads. A second id is added next to the owner's first one, as text or in a list.
+- **When it isn't clear whether a file in a reply arrived, the chat says exactly that.** Until now it said that the file
+  couldn't be delivered, also when it had arrived.
+- **Files that the burst cap refuses wait in a queue (#41)** and are sent when there is room, while the chat goes on. In
+  5.9.0 such a file was tried once more after a minute. Messages and voice replies go first. `/stop` and `/new` empty the
+  chat's queue, and so does a restart of the gateway.
+
+### Fixed
+
+- **A large file sent by link is waited for as long as an uploaded one (chatlytics#2021):** five minutes instead of one,
+  while the server says that it is still sending. Until now a slow one was reported as unclear although it still arrived.
+- **`chatlytics_dispatch` answers before hermes-agent gives the call up,** as the media tools already do. It says that the
+  message may have arrived and must not be sent again.
+
+## [5.9.0] - date not set yet
+
+### Before you upgrade from 5.8.0
+
+- Restart the whole gateway. Until then the old code runs. Afterwards `hermes chatlytics doctor` shows whether the new
+  code is running.
+- **Without `CHATLYTICS_UPLOAD_ALLOWED_ROOTS`, the bot now sends local files from any folder.** Until now it sent none
+  without the setting. This covers files in a reply and the media tools' `filePath`, in every chat. If you want a limit,
+  set it to the folders to send from, for each profile. If it is already set, nothing changes.
+- No other setting is new or changed. The plugin now keeps up to two kinds of small files in the hermes home:
+  `chatlytics-running-….json` and, while a message waits, `chatlytics-unacked-….json`. Don't delete them while the
+  gateway runs. They hold no message text and no token.
+
+### Fixed
+
+- **A file or picture in the agent's reply arrives.** hermes-agent takes the file out of the reply and hands it to the
+  plugin under its own argument names, which the plugin didn't accept. So pictures, videos, voice notes and documents were
+  lost, and so was a picture that the reply only linked to. Files sent with the plugin's own tools did arrive. A local
+  file can still be at most 764 KB. If the burst cap refuses a file, it is sent again after the cap's window, as replies
+  already are (#41). All files to a chat together wait at most a minute. Speech arrives as a voice message, music and
+  other audio as a file.
+- **When a file in a reply is too big, the chat says so,** with its size and how big it may be. Until now it only said that
+  the file couldn't be delivered. Several pictures that are too big share one message.
+- **A late `/approve` can no longer approve another command.** When hermes-agent passed no id with a request (versions
+  before 0.22.6), the answer to a timed-out one went to the oldest request still open in that session. It now reaches the
+  request you were shown, or none.
+- **You are told when an answer came too late.** The server says "approved" as soon as it passes your answer on, also when
+  the request had timed out or the gateway had restarted since. You now get a message that nothing was approved, or that
+  your `/answer` didn't arrive, and that you can ask again.
+- **Commands no longer wait while a file downloads.** A picture, video or document held up the bot's next messages for up
+  to 3 seconds, `/stop` in any chat included. `/stop`, `/new`, `/approve`, `/deny` and `/answer` in another chat now run at once.
+  `/stop` or `/new` from the person who sent the file ends the download.
+- **A message that comes just before a restart is no longer lost.** The plugin holds a text for 0.8 seconds, in case a
+  second one follows, and a message with a file until the file is there. It was acknowledged before hermes-agent had it,
+  so after a stop in that moment nobody answered it. It is now acknowledged once hermes-agent has it. Otherwise the
+  server sends it again after the start. If a message behind it was already answered, it isn't answered again.
+- **An approval or `/stop` that was cut off by a lost connection now runs again (#122)** when the server sends it again.
+
+### Added
+
+- **The doctor tells you when the gateway still runs old code.** hermes-agent can run a built copy of the plugin, which
+  a `git pull` doesn't change, and a gateway keeps the loaded code until its process restarts. The doctor now warns when
+  that code differs from the plugin folder, and says how to fix it. The log names the loaded code by a short checksum, and
+  its folder: "this gateway runs the plugin …".
+
+### Removed
+
+- **`ChatlyticsClient.upload_file`, `send_media` and `post_multipart`.** The first two called routes the server doesn't
+  have, so they always failed, and nothing in the plugin used them. If your own code calls them, use
+  `ChatlyticsAdapter.send_document` and its siblings instead.
+
+## [5.8.0] - 2026-12-26
+
+### Before you upgrade from 5.7.0
+
+- Restart the whole gateway. Until then the old code runs.
+- With `gateway.multiplex_profiles: true`, each profile needs its own settings, `CHATLYTICS_INBOUND_MODE=longpoll` first
+  of all. Without it, that profile's bot waits for webhooks and gets no messages.
+- Set `allow_admin_from` for each bot. Without it, the bot doesn't use the owner's memory in any chat.
+- With `CHATLYTICS_WEBHOOK_SECRET` set, a webhook needs `X-Chatlytics-Signature-V2`.
+
+### Fixed
+
+- **The agent can open a picture, video or document that someone sends.** The message only named an address
+  that needs the bot's token. hermes-agent's `vision_analyze` opened it without one and got a 401. The plugin now
+  downloads the file and passes it on. If that fails, the agent is told why. Pull mode only, and not for a summon or a voice note.
+- **A tool call no longer breaks the gateway's own requests.** Tools run on another event loop, and each tool call
+  closed the connections the gateway was using. A request waiting for an answer then failed, and a slow send could end
+  with "not known whether it arrived". The gateway now keeps its connections, and a tool call opens and closes its own.
+- **A "working…" bubble whose answer got lost is still removed.** It carried no id, so the plugin couldn't find out
+  that it had arrived, and it stayed in the chat. The plugin now asks the server what became of it.
+- **A local file that is too large gets a clear error.** The server takes at most 764 KB for a file from disk. The
+  plugin sent any size, and the agent only read "Request body too large". It now says the limit and what to do
+  instead, before sending. A file sent as a link can be larger, as before.
+- **`hermes chatlytics setup` (#107, #109).** It asks a new user for what is missing: the bot token, how messages arrive
+  and the owner's number. It sets pull mode for a bot without a webhook address, and never changes a setting that
+  is there. The default mode stays `webhook`. Also in `hermes gateway setup`.
+- **The setup docs match the plugin (#110).** They said v4.7.0, hermes-agent below 1.0, settings removed in v5.0 and an
+  upload route that doesn't exist. New: who may talk to the bot, and pairing codes. Tests compare the version,
+  the host versions and the number of tools with `plugin.yaml`.
+- **`hermes chatlytics doctor` (#108).** The documented start, `python -m chatlytics_hermes.doctor`, failed after the
+  recommended install. The check now runs as a hermes command and reads the profile's `.env` and `config.yaml`. The
+  bot token in `.env` was reported as missing.
+  `--token` now asks for the token. As an argument, it showed in the process list.
+- **A bot that can't receive is reported (#107).** In webhook mode, the default, a bot without a webhook address gets
+  no messages. The log and the check now say so. The check also says when `allow_admin_from` isn't set.
+- **The planning notes in `.planning/` are no longer part of the plugin (#111).** The installer's security scan flagged
+  them, and every user downloaded them. They stay in the git history.
 - **A captured webhook can't be sent again later (#6).** With `CHATLYTICS_WEBHOOK_SECRET` set, the plugin checks
   `X-Chatlytics-Signature-V2`, which includes the time, and refuses a post signed more than 5 minutes ago.
   A post with only the older `X-Chatlytics-Signature` gets a 401.
@@ -17,9 +151,6 @@
 - **An unsigned webhook can no longer put its own text into the system prompt (#60).** hermes-agent writes the
   raw chat and sender ids there. Without `CHATLYTICS_WEBHOOK_SECRET`, a webhook whose `chatId` or `senderId` isn't
   a WhatsApp id now gets a 400, and its `channel_prompt` is ignored. `channel_prompts` from `config.yaml` still apply.
-- **A contact's `/retry` can't repeat the owner's message (#25).** With a bot on the owner's own number, a contact's
-  `/retry` looked the same as the owner's. The plugin now repeats a summon only if the server says the owner sent the
-  command. With an older server, `/retry` of a summon does nothing.
 - **An edited message that is sent again is one turn (#57).** Edits skipped the duplicate check, because
   they carry the id of the message they edit. The server's routing time now tells a copy from a new edit.
 - **A message whose answer got lost is no longer sent twice (#2).** Every send now carries an id, and a repeat uses
@@ -78,10 +209,16 @@
   refusals fail at once, as before.
 - **Connection errors name the cloud address only (#9).** The log and the doctor told cloud gateways to try an
   address on a private network. The commands in the docs no longer use it either.
+- **The agent can count a chat's messages in a limited chat (#35).** `get_volume_analytics` and `get_content_analytics`
+  now work on limited chat turns, for that chat and session only: how many messages, when, and of what kind. Not on a
+  summon, whose limited key gets no analytics from Lextrove. `docs/summoned-turns.md` says why the others stay refused.
 - **A bot whose stream stays down now says so (#41).** After the first WARNING a lasting outage was
   logged only at DEBUG. After 5 minutes without a stream the log now has an ERROR with the last failure,
   repeated every hour, and a WARNING when the bot receives again. `chatlytics_health` reports `down_s`,
   the seconds without a stream, for each bot.
+- **A bot whose WhatsApp connection is down now says so (#41).** The stream can be open while the bot's own WhatsApp
+  session is stopped or needs a new QR code. In pull mode that is now an ERROR in the gateway log within about
+  10 minutes, repeated hourly.
 - **Ready for hermes-agent to drop its old module names (#48).** An owner's answer to an approval or a question,
   and one check of a cut MCP tool name, imported modules by names that hermes-agent moved and keeps for a
   limited time only. The plugin now uses the new names, and the old ones on an older host.
@@ -182,12 +319,6 @@
     config that has them still loads.
   - The doctor's `longpoll` check is now a `stream` check: it passes when the bot stream is
     enabled (426) and fails when it isn't (404).
-
-### Known gap
-
-- Compaction's summary call and MoA's reference calls don't go through `llm_request`
-  middleware, so they still see the owner's memory on a stripped turn, and a compaction
-  summary can carry it into later turns. No plugin hook can close it: omernesh/chatlytics-hermes#49.
 
 ## [5.7.0] - 2026-12-03
 
@@ -592,7 +723,7 @@ Reactions are proven: `chatlytics_react` returned success on the bot's own sessi
   the host the plugin loads into, not something the plugin installs; declaring
   it let a plain `pip install` / `uv pip install` resolve the host DOWN (the
   v4.1.1 pin did it to production, and on 2026-10-09 it broke `hermes update`
-  on hpg6). The `>=0.14` floor is unchanged and still enforced at load time by
+  on a production host). The `>=0.14` floor is unchanged and still enforced at load time by
   `register()` and the doctor, so a too-old host still gets a clear error.
 - Remaining runtime dependencies (httpx, aiohttp, PyYAML, jsonschema) are now
   lower-bound only; the old `<1` / `<4` / `<5` caps could force downgrades of
@@ -686,8 +817,8 @@ Reactions are proven: `chatlytics_react` returned success on the bot's own sessi
   has round-tripped through JSON (e.g. via the v4.7.1 envelope-unwrap
   path) -- so the exclusion never matched and the winning candidate was
   listed a second time as an "other," reading to an LLM as two different
-  people (confirmed live: query "Zeev", 1 match, rendered "Best match:
-  Zeev Nesher ... 1 other candidate(s): Zeev Nesher ..."). Now excludes
+  people (confirmed live: query "Dana", 1 match, rendered "Best match:
+  Dana Levi ... 1 other candidate(s): Dana Levi ..."). Now excludes
   by `jid` instead.
 
 ## [4.7.1] - 2026-09-07
@@ -701,7 +832,7 @@ Reactions are proven: `chatlytics_react` returned success on the bot's own sessi
   "<JSON>"}], details: {}}}`), not the flat `{matches, best, ...}` shape
   `chatlytics_resolve_entity` was written against -- the actual candidate
   list is JSON-encoded inside `result.content[0].text`. Confirmed live on
-  hpg6 (Sammie's real token, query "Nesher"): the tool always rendered "NO
+  a production host (Robin's real token, query "Example"): the tool always rendered "NO
   MATCH" even though the server had real candidates. Added
   `_unwrap_resolve_target_result` to parse the envelope (tolerating a
   future server that returns the flat shape directly, and degrading to a
@@ -741,9 +872,9 @@ Reactions are proven: `chatlytics_react` returned success on the bot's own sessi
 - **One `chatlytics` platform instance can now serve MULTIPLE bots
   (`extra_bot_tokens`).** A single Hermes agent — one process, one memory,
   one identity — consumes N chatlytics bots at once and answers on whichever
-  connection the message arrived on. The motivating case: Sammie answering
-  `!sammie` both on his own WhatsApp account and, via a proxy bot, from
-  inside Omer's account, with shared context by construction.
+  connection the message arrived on. The motivating case: Robin answering
+  `!robin` both on its own WhatsApp account and, via a proxy bot, from
+  inside the owner's account, with shared context by construction.
 
   ```yaml
   platforms:
@@ -1173,7 +1304,7 @@ longpoll reconnect resilience.
   connect(); legacy servers / operator-api_key deployments load unchanged).
 - **base_url symptom → fix mapping** (`diagnostics.map_connect_error`), used
   by connect(), the longpoll loop, and doctor: timeout → dead Tailscale-style
-  IP (use LAN `http://192.168.1.133:8050` on-prem or
+  IP (use LAN `http://chatlytics.lan:8050` on-prem or
   `https://node.chatlytics.ai`); connection refused → wrong host/port;
   401 → bad/rotated token (rotate via chatlytics admin); 502 → Cloudflare
   tunnel longpoll limit (switch to LAN base_url).
@@ -1334,7 +1465,7 @@ per-bot and the plugin drains them via long-poll).
 
 ### Changed
 
-- **Carried-forward Hermes-compat fixes** from hpg6's running tree so the
+- **Carried-forward Hermes-compat fixes** from the production host's running tree so the
   plugin loads under the installed Hermes and tool dispatch works:
   - Entry point is the **bare module** `chatlytics = "chatlytics_hermes"`
     (NOT `chatlytics_hermes:register`) — the colon form made Hermes'
@@ -1343,7 +1474,7 @@ per-bot and the plugin drains them via long-poll).
     positional `args` dict that `tools.registry.dispatch` passes as
     `handler(args, **kwargs)` (fixes `TypeError: takes 0 positional
     arguments but 1 was given`).
-- **Carried-forward P-19 session threading** (also from hpg6): `/api/v1/send`
+- **Carried-forward P-19 session threading** (also from the production host): `/api/v1/send`
   now includes the WAHA `session` (resolved per-chat from inbound, falling
   back to `CHATLYTICS_SESSION` / `extra.session`); without it chatlytics
   returns `400 "chatId and session are required"`. Added
@@ -1728,7 +1859,7 @@ no migration burden (no users to migrate).
 - All v1.x duck-typed surface (custom `connect`/`disconnect` signatures,
   `start_webhook_server`, `on_message` decorator).
 - `flask` runtime dependency.
-- Phase-169 "vendor into hpg6 Hermes monorepo" guidance from the README
+- Phase-169 "vendor into the production Hermes monorepo" guidance from the README
   -- v2.0 IS the in-Hermes-plugin pattern.
 
 ### Added

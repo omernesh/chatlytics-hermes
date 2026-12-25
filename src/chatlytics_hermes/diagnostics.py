@@ -1,7 +1,7 @@
 """Survivability diagnostics for the chatlytics Hermes plugin (v4.2.0, P3).
 
 Three small, dependency-light primitives shared by ``adapter.register`` /
-``ChatlyticsAdapter.connect`` and the ``python -m chatlytics_hermes.doctor``
+``ChatlyticsAdapter.connect`` and the ``hermes chatlytics doctor``
 self-check CLI:
 
 1. **No-downgrade guard** (:func:`check_hermes_agent_version`) — detects the
@@ -161,7 +161,21 @@ def map_connect_error(
             f"CHATLYTICS_BASE_URL (expected {DNS_BASE_URL}) "
             "and that the chatlytics service is up."
         )
-    return "unknown failure — run `python -m chatlytics_hermes.doctor`."
+    return "unknown failure — run `hermes chatlytics doctor`."
+
+
+def inbound_warning(mode: str, me: Any) -> Optional[str]:
+    """Why a bot may get no messages: webhook mode, and ``GET /api/v1/bot/me`` says it has no webhook address.
+
+    Not proof: a separate webhook subscription can still post here, and only the server knows about it.
+    """
+    if mode != "webhook" or not isinstance(me, dict) or "webhook_url" not in me or me["webhook_url"]:
+        return None
+    return (
+        "inbound_mode is 'webhook' (the default) and this bot has no webhook address, so it probably gets no messages. "
+        "Set CHATLYTICS_INBOUND_MODE=longpoll (`hermes chatlytics setup` does it) and restart the gateway. It is fine only if a webhook subscription on "
+        "the server posts to this gateway."
+    )
 
 
 def extract_bot_name(payload: Any) -> Optional[str]:

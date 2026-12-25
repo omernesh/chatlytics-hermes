@@ -16,8 +16,8 @@ from chatlytics_hermes.adapter import ChatlyticsAdapter, _BotConn
 from tests._fixtures import FakePlatformConfig
 from tests.test_dispatch import BASE_URL, BOT_TOKEN, SESSION_ID
 
-OWNER = "972500000451@c.us"
-OTHER = "972500000452@c.us"
+OWNER = "12025550151@c.us"
+OTHER = "12025550152@c.us"
 GROUP = "120363000000000451@g.us"
 WINDOW_MS = 80
 

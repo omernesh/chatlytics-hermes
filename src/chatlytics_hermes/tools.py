@@ -42,19 +42,21 @@ test guards against accidental growth or shrinkage.  Sources:
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
 import re
+import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import httpx
 
 from . import read_scope
-from .adapter import NO_TOKEN_PROMPT, _coerce_success_payload, _url_file_field
+from .adapter import NO_TOKEN_PROMPT, _coerce_success_payload, _tool_times, _until, _url_file_field
 from .client import ChatlyticsClient
-from .send_once import post_send
+from .send_once import DeliveryUnknown, post_send
 
 logger = logging.getLogger("chatlytics_hermes.tools")
 
@@ -241,9 +243,12 @@ async def _post(
         return {"success": False, "error": exc.error}
     try:
         if path == "/api/v1/send":
-            response = await post_send(client, body)
+            # chatlytics#2021: answer before the host gives the call up, or the agent sends the message again.
+            response = await _until(time.monotonic() + _tool_times()[1], post_send(client, body))
         else:
             response = await client.post(path, json=body, timeout=timeout)
+    except asyncio.TimeoutError:
+        return _err_from_exception(DeliveryUnknown("still being sent"))
     except httpx.RequestError as exc:
         return _err_from_exception(exc)
     if response.status_code == 409:
@@ -360,7 +365,7 @@ _DRAFT = "https://json-schema.org/draft/2020-12/schema"
 # ``_CHAT_ID_PATTERN`` (which only rejected empty + control chars) with
 # a strict JID-only validator. Matches the sibling JS bundle's canonical
 # ``looksLikeJid`` regex at
-# ``C:/Users/omern/.claude/plugins/marketplaces/chatlytics-claude-code/servers/chatlytics-mcp.js:58-61``:
+# ``chatlytics-claude-code/servers/chatlytics-mcp.js:58-61``:
 #
 #     function looksLikeJid(s) {
 #       if (typeof s !== "string" || s.length === 0) return false;
@@ -630,7 +635,7 @@ def _media_schema(title: str, description: str, extra_props: Optional[Dict[str, 
         "properties": {
             # HERMES-14 (v3.0 BREAKING): strict JID validation via _chat_id_field().
             "chatId": _chat_id_field(),
-            "file": {"type": "string", "description": "Media to send: an https:// URL or a local file path (preferred — URL vs path auto-detected)."},
+            "file": {"type": "string", "description": "Media to send: an https:// URL or a local file path (preferred — URL vs path auto-detected). If it is too large, the error says how large it may be."},
             "mediaUrl": {"type": "string", "format": "uri", "description": "https:// URL of the media (alias of file)."},
             "filePath": {"type": "string", "description": "Local file path (alias of file)."},
             "caption": {"type": "string"},
@@ -709,7 +714,7 @@ SEARCH_SCHEMA: Dict[str, Any] = {
 }
 
 
-# HERMES issue #35 (v4.7.0): Sammie (a Hermes bot) could not find a contact
+# HERMES issue #35 (v4.7.0): Robin (a Hermes bot) could not find a contact
 # by name because chatlytics_directory is described as "Browse..." and the
 # real fuzzy resolver (server-side `resolveTarget` action) was not exposed
 # as a tool -- he used a partner's MCP instead, and his first guess was the
@@ -1148,7 +1153,7 @@ def _resolve_resource(*, file: Optional[str] = None, mediaUrl: Optional[str] = N
 
     ``file`` is the canonical param — a URL or a local path; the adapter
     auto-detects URL vs local-path vs bytes in
-    :meth:`ChatlyticsAdapter._resolve_media_url`. ``mediaUrl``/``filePath``
+    :meth:`ChatlyticsAdapter._resolve_media_file_field`. ``mediaUrl``/``filePath``
     are back-compat aliases. Precedence: file > mediaUrl > filePath.
     Returning ``None`` is a programming error (the schema's ``anyOf``
     enforces presence of at least one); the adapter call then fails with a
@@ -1178,12 +1183,7 @@ async def chatlytics_send_image(
     ...)`` method. Either ``mediaUrl`` or ``filePath`` is required —
     ``_resolve_resource`` picks one of them and hands it to the
     adapter, which auto-detects URL vs local-path vs bytes in
-    :meth:`ChatlyticsAdapter._resolve_media_url`.
-
-    The v2.0/v2.1 split (``adapter.send_image`` vs
-    ``adapter.send_image_file``) is gone at the adapter layer. The
-    tool layer has always exposed one face; only the internal
-    dispatch simplified.
+    :meth:`ChatlyticsAdapter._resolve_media_file_field`.
 
     Tool surface stays at 21 tools — this is an internal simplification
     only. MCP / Hermes callers see no behavior change.
@@ -1196,7 +1196,7 @@ async def chatlytics_send_image(
     resource = _resolve_resource(file=file, mediaUrl=mediaUrl, filePath=filePath)
     if not resource:
         return {"success": False, "error": "A media `file` (an https:// URL or a local path) is required."}
-    result = await adapter.send_image(chatId, resource, caption=caption)
+    result = await adapter.send_image(chatId, resource=resource, caption=caption)
     return _media_result_dict(result)
 
 
@@ -1218,7 +1218,7 @@ async def chatlytics_send_voice(
     resource = _resolve_resource(file=file, mediaUrl=mediaUrl, filePath=filePath)
     if not resource:
         return {"success": False, "error": "A media `file` (an https:// URL or a local path) is required."}
-    result = await adapter.send_voice(chatId, resource, caption=caption)
+    result = await adapter.send_voice(chatId, resource=resource, caption=caption)
     return _media_result_dict(result)
 
 
@@ -1240,7 +1240,7 @@ async def chatlytics_send_video(
     resource = _resolve_resource(file=file, mediaUrl=mediaUrl, filePath=filePath)
     if not resource:
         return {"success": False, "error": "A media `file` (an https:// URL or a local path) is required."}
-    result = await adapter.send_video(chatId, resource, caption=caption)
+    result = await adapter.send_video(chatId, resource=resource, caption=caption)
     return _media_result_dict(result)
 
 
@@ -1264,7 +1264,7 @@ async def chatlytics_send_file(
     if not resource:
         return {"success": False, "error": "A media `file` (an https:// URL or a local path) is required."}
     result = await adapter.send_document(
-        chatId, resource, caption=caption, file_name=filename
+        chatId, resource=resource, caption=caption, file_name=filename
     )
     return _media_result_dict(result)
 
@@ -1287,7 +1287,7 @@ async def chatlytics_send_animation(
     resource = _resolve_resource(file=file, mediaUrl=mediaUrl, filePath=filePath)
     if not resource:
         return {"success": False, "error": "A media `file` (an https:// URL or a local path) is required."}
-    result = await adapter.send_animation(chatId, resource, caption=caption)
+    result = await adapter.send_animation(chatId, resource=resource, caption=caption)
     return _media_result_dict(result)
 
 
@@ -1337,7 +1337,7 @@ def _fmt_resolve_candidate(m: Dict[str, Any]) -> str:
 def _unwrap_resolve_target_result(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Unwrap the server's dispatch envelope for the ``resolveTarget`` action.
 
-    Bug (found live on hpg6, 2026-09-07): the real server's
+    Bug (found on the live server, 2026-09-07): the real server's
     ``POST /api/v1/actions`` response for ``resolveTarget`` is NOT the flat
     ``{matches, best, ambiguous, reason, ...}`` shape this module was
     written against. It is a dispatch envelope::

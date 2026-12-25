@@ -1,7 +1,7 @@
 # Installing chatlytics-hermes
 
-> Applies to plugin **v5.7.0**. Requires `hermes-agent>=0.14,<1.0`
-> (verified through 0.16.x) and Python 3.10+.
+> Applies to plugin **v5.10.0**. Requires `hermes-agent>=0.14`
+> (tested on 0.14.0, 0.23.1 and 1.0.8) and Python 3.10+.
 
 There are two install channels. **Use the directory plugin** unless you have
 a specific reason not to:
@@ -14,14 +14,14 @@ a specific reason not to:
 ## 1. Directory-plugin install (recommended)
 
 ```bash
-hermes plugins install omernesh/chatlytics-hermes   # clones the repo → $HERMES_HOME/plugins/chatlytics/
-hermes plugins enable chatlytics
+hermes plugins install omernesh/chatlytics-hermes --enable   # clones the repo → $HERMES_HOME/plugins/chatlytics/
 ```
 
-General plugins are **disabled by default**: install finds and fetches the
-plugin, but nothing loads until its name is in `plugins.enabled` (`hermes
-plugins enable` adds it; `hermes plugins install ... --enable` requests it in
-one step, `--no-enable` installs and leaves it off without asking).
+The installer asks for the bot token (see [section 2](#2-configure)).
+
+General plugins are **disabled by default**: nothing loads until the name is in
+`plugins.enabled`. `--enable` adds it in one step; without it the installer asks, and
+`hermes plugins enable chatlytics` does it later.
 
 What the installer does, per the Hermes plugin docs:
 
@@ -82,26 +82,68 @@ cp -r ~/.hermes/plugins/chatlytics ~/.hermes/plugin-backups/chatlytics.$(date +%
 
 ## 2. Configure
 
-The only required setting is a bot token:
-
 ```bash
-export CHATLYTICS_BOT_TOKEN="sk_bot_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+hermes chatlytics setup
 ```
 
-Get one in the Web UI (https://app.chatlytics.ai → Bots → Create Bot — the
-token is shown exactly **once**) or via `chatlytics bots create`. Put it in
-the gateway profile's `.env` / `config.yaml`, not in a systemd unit. The
+It asks for what is missing and changes nothing that is already set:
+
+1. **The bot token**, saved in the profile's `.env`. The installer may have asked for it already.
+2. **How messages arrive.** It sets `CHATLYTICS_INBOUND_MODE=longpoll`, unless a mode is set or the bot has a
+   webhook address. If the bot already had conversations in this profile, it asks first: answer no if it still
+   receives messages. The default, `webhook`, only works with an address that chatlytics can reach: without one the
+   bot gets no messages (see [section 6](#6-inbound-transport-choice)).
+3. **Your number** with country code, saved as `allow_admin_from` in `config.yaml` after you confirm it. WhatsApp can deliver you
+   under a second id (`@lid`). Then the bot sends you a pairing code. Run the setup again and enter it: that makes
+   the id yours.
+
+At the end it checks the connection and, if something changed, offers to restart the gateway.
+
+To do it by hand, put this in the profile's `.env`. An `export` in a shell doesn't reach a gateway that runs as a
+service:
+
+```bash
+CHATLYTICS_BOT_TOKEN=sk_bot_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+CHATLYTICS_INBOUND_MODE=longpoll
+```
+
+Get a token in the Web UI (https://app.chatlytics.ai → Bots → Create Bot — the
+token is shown exactly **once**) or via `chatlytics bots create`. Don't put it in a systemd unit. The
 gateway URL defaults to `https://node.chatlytics.ai`; set
 `CHATLYTICS_BASE_URL` only if you host the gateway yourself (see
 [configuration.md](configuration.md)).
 
-Then restart the gateway:
+### Who may talk to the bot
 
-```bash
-hermes gateway start
+hermes-agent answers only people it knows. Anyone else who writes to the bot in a direct message gets a pairing
+code from its number, and the agent doesn't see the message.
+
+- **You.** List yourself in `allow_admin_from`. You are then let in without a code, and only your own chat with
+  the bot has full reading and your memory. WhatsApp can deliver you as a phone number (`@c.us`) or as an `@lid`
+  id, so list both. If you get a code yourself, enter it in `hermes chatlytics setup`. `hermes pairing approve` would
+  let you in too, but not as the owner. The gateway log also names the missing id: `Unauthorized user: <id>`.
+- **Someone else.** `hermes pairing approve chatlytics <code>` lets one person in.
+- **Everyone.** `GATEWAY_ALLOW_ALL_USERS=true` in `.env` lets anyone who has the number use the agent and its
+  tools, on every platform of this profile.
+- **No codes to strangers.** `unauthorized_dm_behavior: ignore` leaves their messages unanswered.
+
+```yaml
+platforms:
+  chatlytics:
+    extra:
+      allow_admin_from: ["15550001111@c.us", "123456789012345@lid"]
+      # unauthorized_dm_behavior: ignore
 ```
 
-On success the log shows `chatlytics platform registered, authenticated as
+### Start the gateway
+
+```bash
+hermes gateway restart
+```
+
+Without a service, for example in a container, this runs the gateway in the terminal, as `hermes gateway run` does.
+
+On success `agent.log` shows `chatlytics platform registered, authenticated as
 <bot name>`. A gateway with no token still boots (degraded, since v4.1.5):
 the platform registers and data tools return a get-a-token prompt instead of
 failing the whole load.
@@ -109,15 +151,15 @@ failing the whole load.
 ## 3. Verify (doctor)
 
 ```bash
-python -m chatlytics_hermes.doctor
-# explicit overrides:
-python -m chatlytics_hermes.doctor --base-url https://node.chatlytics.ai --token sk_bot_... --plugins-dir ~/.hermes/plugins/chatlytics
+hermes chatlytics doctor
+hermes -p <profile> chatlytics doctor   # another profile
 ```
 
 Six checks, `PASS`/`FAIL` per line, non-zero exit on any failure:
 plugin-dir, config (token present), hermes-agent floor, `GET /health`,
 `GET /api/v1/bot/me` (prints the bot name), bot stream enabled (a probe of
-`/api/v1/bot/stream`). FAIL lines carry symptom → fix hints. See
+`/api/v1/bot/stream`). FAIL lines carry symptom → fix hints, and WARN lines name a
+setting to look at. If `hermes chatlytics` doesn't exist, the plugin didn't load: see
 [troubleshooting.md](troubleshooting.md).
 
 ## 4. Updating the plugin
@@ -158,7 +200,7 @@ a declared dependency** of the package at all (issue #4): no resolver can act
 on it. A plain `pip install` of older releases once **silently downgraded a
 production hermes-agent 0.15.1 -> 0.14.0** (v4.1.1 pinned
 `hermes-agent==0.14.0`) and on 2026-10-09 a non-isolated install broke
-`hermes update` on hpg6. The remaining dependencies are lower-bound only, but
+`hermes update` on a production host. The remaining dependencies are lower-bound only, but
 `--no-deps` is still the rule: the host already provides httpx, aiohttp, PyYAML
 and jsonschema, and the only thing that should ever change in that env is this
 package. Target the hermes tool's own interpreter explicitly:

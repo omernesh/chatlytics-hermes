@@ -20,7 +20,7 @@ pytestmark = pytest.mark.asyncio
 BASE_URL = "https://gateway.test.chatlytics.ai"
 CHAT = "120363100000000000@g.us"
 OTHER_CHAT = "120363199999999999@g.us"
-BOT_SESSION = "3cf11776_sammie"
+BOT_SESSION = "1a2b3c4d_helper"
 
 
 def _adapter(**extra: Any) -> ChatlyticsAdapter:

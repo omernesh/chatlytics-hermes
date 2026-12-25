@@ -139,7 +139,7 @@ class TestJidValidation:
     @pytest.mark.parametrize(
         "chat_id,family",
         [
-            ("972501234567@c.us", "c.us -- 1:1 contact"),
+            ("12025550101@c.us", "c.us -- 1:1 contact"),
             ("120363012345678901@g.us", "g.us -- group"),
             ("123456789012345@lid", "lid -- NOWEB linked-id"),
             ("123456789@newsletter", "newsletter -- channels"),
@@ -157,7 +157,7 @@ class TestJidValidation:
         "chat_id,reason",
         [
             ("12025551234", "bare phone -- was permissive in v2.1"),
-            ("Omer Nesher", "display name -- was permissive in v2.1"),
+            ("Alex Example", "display name -- was permissive in v2.1"),
             ("", "empty string"),
             ("12025551234@s.whatsapp.net", "JID-shaped but wrong suffix"),
             ("@c.us", "missing local part (id before @)"),

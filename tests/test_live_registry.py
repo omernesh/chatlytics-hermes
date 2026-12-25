@@ -63,7 +63,7 @@ def _make_adapter(inbound_mode: str = "longpoll") -> ChatlyticsAdapter:
 def _mock_gateway(router: respx.Router) -> None:
     router.get("/health").mock(
         return_value=httpx.Response(
-            200, json={"webhook_registered": True, "sessions": ["3cf11776_logan"]}
+            200, json={"webhook_registered": True, "sessions": ["1a2b3c4d_mybot"]}
         )
     )
     router.get("/api/v1/bot/me").mock(

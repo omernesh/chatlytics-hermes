@@ -50,7 +50,7 @@ def make_adapter(**extra_overrides: Any) -> ChatlyticsAdapter:
         "base_url": BASE_URL,
         "api_key": API_KEY,
         "account_id": "acct-1",
-        "session": "3cf11776_logan",
+        "session": "1a2b3c4d_mybot",
         "status_bubble_after_s": FAST_THRESHOLD,
     }
     extra.update(extra_overrides)
@@ -158,7 +158,7 @@ async def test_fast_turn_no_bubble_and_plain_send(
     assert "progress" not in body
     assert body["chatId"] == CHAT_ID
     assert body["text"] == "the reply"
-    assert body["session"] == "3cf11776_logan"
+    assert body["session"] == "1a2b3c4d_mybot"
     assert body["accountId"] == "acct-1"
     await adapter.disconnect()
 
@@ -199,7 +199,7 @@ async def test_slow_turn_sends_one_bubble_then_edits_reply(
     assert bubble["progress"] is True
     assert bubble["text"] == "⏳ working…"
     assert bubble["chatId"] == CHAT_ID
-    assert bubble["session"] == "3cf11776_logan"
+    assert bubble["session"] == "1a2b3c4d_mybot"
     assert "edit_message_id" not in bubble
 
     # Final reply consumes the pending bubble as edit_message_id.
