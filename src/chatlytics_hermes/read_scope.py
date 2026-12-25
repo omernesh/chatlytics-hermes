@@ -1267,7 +1267,7 @@ def _refused(reason: str) -> Callable:
 _ANALYTICS_LIMITED_KEY = "analytics_not_on_limited_key"
 
 
-def _analytics_read(endpoints: Iterable[str]) -> Callable:
+def _analytics_read(endpoints: Iterable[str], words: Iterable[str] = ()) -> Callable:
     """Counts of this chat, on a limited chat turn. Lextrove answers 403 on every analytics route to a key
     limited to a session, the only key a summon may use, so a summon is told so here.
 
@@ -1276,15 +1276,20 @@ def _analytics_read(endpoints: Iterable[str]) -> Callable:
     Their results name no chat, so the result check can't catch a wrong one: the chat and the session here are
     the whole limit. Each answer stayed the same, byte for byte, when other chats, the same person in another
     group and the same chat on another session got new messages.
+
+    ``words`` are the endpoints that also take a search word, ``q``.
     """
-    names = frozenset(endpoints)
+    names, searches = frozenset(endpoints), frozenset(words)
     chat_rule = _chat_read({"endpoint", "period", "tz"})
+    search_rule = _chat_read({"endpoint", "period", "tz", "q"})
 
     def rule(args: Mapping[str, Any], scope: SummonScope) -> Optional[str]:
         endpoint = args.get("endpoint")
         if not isinstance(endpoint, str) or endpoint not in names:
             return "analytics_not_scoped"
-        return _ANALYTICS_LIMITED_KEY if scope.kind == KIND_SUMMON else chat_rule(args, scope)
+        if scope.kind == KIND_SUMMON:
+            return _ANALYTICS_LIMITED_KEY
+        return (search_rule if endpoint in searches else chat_rule)(args, scope)
 
     return rule
 
@@ -1335,7 +1340,7 @@ LEXTROVE_RULES: Dict[str, Callable[[Mapping[str, Any], SummonScope], Optional[st
         "distribution", "content-distribution", "over-time", "content-over-time", "trends", "content-trends", "media-volume",
     }),
     "get_domain_analytics": _ANALYTICS,
-    "get_sender_analytics": _ANALYTICS,
+    "get_sender_analytics": _analytics_read({"reaction-summary"}),
     "get_volume_analytics": _analytics_read({
         "counts", "counts-daily", "counts-weekly", "counts-monthly", "hourly", "dow", "heatmap",
     }),

@@ -102,7 +102,7 @@ only when the owner's message asks for them. It is an instruction, not a block: 
 | `get_content_analytics` | The same, with `endpoint` = `distribution`, `over-time`, `trends` or `media-volume`. |
 | `get_analytics` | Refused: its totals cover the whole account and take no chat. |
 | `get_composite_analytics` | Refused: `dashboard` covers the whole account. `chat-report` names people (below), and its messages per day also depend on what another account saw in this chat. |
-| `get_sender_analytics` | Refused: `rankings` names people (below). `sender-counts` adds little to `counts`, which already has the number of people writing. The rest haven't been measured. |
+| `get_sender_analytics` | As `get_volume_analytics`, with `endpoint` = `reaction-summary`: how many reactions, from how many people, and which emojis most. `rankings` stays refused because it names people (below). `sender-counts` adds little to `counts`, which already has the number of people writing. |
 | `get_complex_analytics`, `get_domain_analytics` | Refused: some endpoints take other chats or a person instead of this chat, or no chat at all. The rest haven't been measured. |
 | Any other tool of a server with `lextrove` in its name | Refused. A server without that word isn't known to be Lextrove: see [How the main server is recognised](#two-keys). |
 

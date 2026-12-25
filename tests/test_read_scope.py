@@ -281,7 +281,9 @@ def test_the_chat_filter_tools_follow_the_same_rule(name: str) -> None:
 
 
 # Lextrove answers 403 to a limited key on every analytics route. The rules for other turns: test_chat_read_scope.py.
-@pytest.mark.parametrize("name, endpoint", [("get_volume_analytics", "counts"), ("get_content_analytics", "distribution")])
+@pytest.mark.parametrize("name, endpoint", [
+    ("get_volume_analytics", "counts"), ("get_content_analytics", "distribution"),
+])
 def test_a_summon_is_told_it_cannot_get_counts(name: str, endpoint: str) -> None:
     _open("from_me_group")
     verdict = _pre(f"mcp__lextrove_limited__{name}", {"endpoint": endpoint, **GROUP_LIST})

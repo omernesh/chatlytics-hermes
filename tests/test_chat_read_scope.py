@@ -1036,6 +1036,7 @@ CHAT_COUNTS = [
     *(("get_volume_analytics", e) for e in (
         "counts", "counts-daily", "counts-weekly", "counts-monthly", "hourly", "dow", "heatmap")),
     *(("get_content_analytics", e) for e in ("distribution", "over-time", "trends", "media-volume")),
+    ("get_sender_analytics", "reaction-summary"),
 ]
 
 
@@ -1066,7 +1067,9 @@ async def test_counts_are_for_this_chat_and_session_only(name: str, endpoint: st
 @pytest.mark.parametrize("endpoint", [
     None, "", "dashboard", "chat-report", "rankings", "dm-group-ratio", "COUNTS", "counts/../summary", "a-new-one", ["counts"], {"a": 1},
 ])
-@pytest.mark.parametrize("name", ["get_volume_analytics", "get_content_analytics"])
+@pytest.mark.parametrize("name", [
+    "get_volume_analytics", "get_content_analytics", "get_sender_analytics", "get_domain_analytics", "get_complex_analytics",
+])
 async def test_an_analytics_endpoint_nobody_measured_is_refused(name: str, endpoint: Any) -> None:
     await _limited(MEMBER_GROUP)
     args = {"endpoint": endpoint, "chat_id": GROUP, "session": BOT}
