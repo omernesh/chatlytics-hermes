@@ -20,7 +20,7 @@ owner's DM, and a cron-delivery hook for scheduled sends.
 
 ## Status
 
-**Stable v5.8.0.** Requires `hermes-agent>=0.14` (tested on 0.14.0, 0.23.1 and 1.0.8) and Python 3.10+.
+**Stable v5.9.0.** Requires `hermes-agent>=0.14` (tested on 0.14.0, 0.23.1 and 1.0.8) and Python 3.10+.
 
 Releases ship from this GitHub repo via the Hermes **directory-plugin**
 channel (see [Install](#install)). PyPI hosts the 3.x line only.
@@ -55,8 +55,8 @@ channel (see [Install](#install)). PyPI hosts the 3.x line only.
 - **Fail-closed approvals** -- dangerous-command approvals and clarify
   questions route to the bot owner's WhatsApp DM; an unanswered approval
   times out to DENY.
-- **Production-grade safety** -- default-deny `CHATLYTICS_UPLOAD_ALLOWED_ROOTS`
-  allowlist on every file-bearing tool, strict JID validation at the schema
+- **Production-grade safety** -- optional `CHATLYTICS_UPLOAD_ALLOWED_ROOTS`
+  limit on the folders files are sent from, strict JID validation at the schema
   layer, machine-readable `_error` sentinels on every failure mode, token
   fingerprints (never plaintext) in logs.
 - **Async-native** -- `httpx` for all outbound calls, inbound on the same
@@ -179,7 +179,7 @@ Quick reference (full table + per-profile YAML examples in
 | `CHATLYTICS_SESSION` | no | **Deprecated (v4.5.8).** Legacy webhook mode only; no-op when `CHATLYTICS_BOT_TOKEN` is set. |
 | `CHATLYTICS_EXTRA_BOT_TOKENS` | no | **v4.6.0.** Additional `sk_bot_...` bearers this one platform instance also serves, comma-separated (config: `extra.extra_bot_tokens`, a YAML list). Requires pull mode (`longpoll` inbound mode). |
 | `CHATLYTICS_STATUS_EDIT_IN_PLACE` | no | Progress-bubble edit-in-place (default `true`). |
-| `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` | no | Default-deny allowlist for local-file media uploads. |
+| `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` | no | Folders local files may be sent from. Unset: any folder. |
 | `CHATLYTICS_OWNER_TAGGING` | no | Owner tagging (default on when `allow_admin_from` / `group_allow_admin_from` is set); `false` disables. |
 
 \* One of `CHATLYTICS_BOT_TOKEN` / `CHATLYTICS_API_KEY`. Since v4.1.5 a
@@ -339,8 +339,8 @@ instead of guessing when it isn't sure.
 `chatlytics_send_image`, `chatlytics_send_voice`, `chatlytics_send_video`,
 `chatlytics_send_file`, `chatlytics_send_animation`. Each accepts either a
 remote `mediaUrl` or a local `filePath`; local files are sent inside the
-request itself and gated by the
-`CHATLYTICS_UPLOAD_ALLOWED_ROOTS` default-deny allowlist.
+request itself. `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` can limit the folders
+they may come from.
 
 ### Directory / search (4)
 
@@ -444,7 +444,7 @@ contributors:
   effect. For URL-path documents (where the plugin only forwards a
   `mediaUrl`), it is not yet confirmed that the gateway re-sets the
   filename downstream. If you rely on filename control, prefer the
-  local-path mode and the `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` allowlist.
+  local-path mode.
 - **A pending progress bubble before a media reply is left behind** as an
   acceptable residual — media sends do not participate in edit-in-place.
 

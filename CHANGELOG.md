@@ -1,5 +1,56 @@
 ## [Unreleased]
 
+## [5.9.0] - date not set yet
+
+### Before you upgrade from 5.8.0
+
+- Restart the whole gateway. Until then the old code runs. Afterwards `hermes chatlytics doctor` shows whether the new
+  code is running.
+- **Without `CHATLYTICS_UPLOAD_ALLOWED_ROOTS`, the bot now sends local files from any folder.** Until now it sent none
+  without the setting. This covers files in a reply and the media tools' `filePath`, in every chat. If you want a limit,
+  set it to the folders to send from, for each profile. If it is already set, nothing changes.
+- No other setting is new or changed. The plugin now keeps up to two kinds of small files in the hermes home:
+  `chatlytics-running-….json` and, while a message waits, `chatlytics-unacked-….json`. Don't delete them while the
+  gateway runs. They hold no message text and no token.
+
+### Fixed
+
+- **A file or picture in the agent's reply arrives.** hermes-agent takes the file out of the reply and hands it to the
+  plugin under its own argument names, which the plugin didn't accept. So pictures, videos, voice notes and documents were
+  lost, and so was a picture that the reply only linked to. Files sent with the plugin's own tools did arrive. A local
+  file can still be at most 764 KB. If the burst cap refuses a file, it is sent again after the cap's window, as replies
+  already are (#41). All files to a chat together wait at most a minute. Speech arrives as a voice message, music and
+  other audio as a file.
+- **When a file in a reply is too big, the chat says so,** with its size and how big it may be. Until now it only said that
+  the file couldn't be delivered. Several pictures that are too big share one message.
+- **A late `/approve` can no longer approve another command.** When hermes-agent passed no id with a request (versions
+  before 0.22.6), the answer to a timed-out one went to the oldest request still open in that session. It now reaches the
+  request you were shown, or none.
+- **You are told when an answer came too late.** The server says "approved" as soon as it passes your answer on, also when
+  the request had timed out or the gateway had restarted since. You now get a message that nothing was approved, or that
+  your `/answer` didn't arrive, and that you can ask again.
+- **Commands no longer wait while a file downloads.** A picture, video or document held up the bot's next messages for up
+  to 3 seconds, `/stop` in any chat included. `/stop`, `/new`, `/approve`, `/deny` and `/answer` in another chat now run at once.
+  `/stop` or `/new` from the person who sent the file ends the download.
+- **A message that comes just before a restart is no longer lost.** The plugin holds a text for 0.8 seconds, in case a
+  second one follows, and a message with a file until the file is there. It was acknowledged before hermes-agent had it,
+  so after a stop in that moment nobody answered it. It is now acknowledged once hermes-agent has it. Otherwise the
+  server sends it again after the start. If a message behind it was already answered, it isn't answered again.
+- **An approval or `/stop` that was cut off by a lost connection now runs again (#122)** when the server sends it again.
+
+### Added
+
+- **The doctor tells you when the gateway still runs old code.** hermes-agent can run a built copy of the plugin, which
+  a `git pull` doesn't change, and a gateway keeps the loaded code until its process restarts. The doctor now warns when
+  that code differs from the plugin folder, and says how to fix it. The log names the loaded code by a short checksum, and
+  its folder: "this gateway runs the plugin …".
+
+### Removed
+
+- **`ChatlyticsClient.upload_file`, `send_media` and `post_multipart`.** The first two called routes the server doesn't
+  have, so they always failed, and nothing in the plugin used them. If your own code calls them, use
+  `ChatlyticsAdapter.send_document` and its siblings instead.
+
 ## [5.8.0] - 2026-12-26
 
 ### Before you upgrade from 5.7.0

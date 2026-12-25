@@ -38,11 +38,14 @@ import logging
 import random
 import secrets
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional, Set, Tuple
 
 import aiohttp
+
+from .lane import Lane
+from .unacked import Unacked
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +114,11 @@ UNAVAILABLE_STATUSES = frozenset({404, 426})
 class DedupeCache:
     """Bounded LRU of delivered ``env.id`` values (count + age bound)."""
 
-    def __init__(self, max_items: int = DEDUPE_MAX, ttl_s: float = DEDUPE_TTL_S) -> None:
+    def __init__(
+        self, max_items: int = DEDUPE_MAX, ttl_s: float = DEDUPE_TTL_S, unacked: Optional[Unacked] = None
+    ) -> None:
+        self.unacked = Unacked() if unacked is None else unacked
+        self._held: Dict[str, "asyncio.Future[None]"] = {}
         self._items: "OrderedDict[str, float]" = OrderedDict()
         self._max = max_items
         self._ttl = ttl_s
@@ -134,8 +141,29 @@ class DedupeCache:
     def forget(self, env_id: str) -> None:
         self._items.pop(env_id, None)
 
+    def hold(self, env_id: str, held: "asyncio.Future[None]") -> None:
+        """The gateway gets this message when ``held`` is done. If that is cancelled, it never got it."""
+        self._held[env_id] = held
+
+        def _done(_held: Any) -> None:
+            if self._held.get(env_id) is held:
+                del self._held[env_id]
+                if held.cancelled():
+                    self.forget(env_id)
+                else:
+                    self.unacked.add(env_id)
+
+        held.add_done_callback(_done)
+
+    def held(self, env_id: str) -> Optional["asyncio.Future[None]"]:
+        return self._held.get(env_id)
+
     def __len__(self) -> int:
         return len(self._items)
+
+
+class NotTaken(Exception):
+    """``on_envelope`` raises this when the gateway takes no more messages. Never acked, so the server sends it again."""
 
 
 def mark_not_delivered(exc: BaseException) -> None:
@@ -268,7 +296,7 @@ def _parse_retry_after(headers: Any) -> Optional[float]:
         return None
 
 
-EnvelopeHandler = Callable[[Dict[str, Any]], Awaitable[None]]
+EnvelopeHandler = Callable[[Dict[str, Any]], Awaitable[Any]]
 
 
 async def run_stream_once(
@@ -286,6 +314,7 @@ async def run_stream_once(
     should_run: Callable[[], bool] = lambda: True,
     log_tag: str = "",
     instance_id: str = GATEWAY_INSTANCE_ID,
+    lane: Optional[Lane] = None,
 ) -> StreamOutcome:
     """Open ONE stream connection and serve it until it closes.
 
@@ -295,12 +324,14 @@ async def run_stream_once(
 
     ``on_envelope`` is awaited once per NEW ``env.id`` (duplicates are acked
     without dispatch); the cumulative ack for that envelope is sent after it
-    returns or raises — a dispatch exception is logged and still acked, the
+    returns or raises. If it returns a future, the gateway doesn't have the message yet, and the ack waits
+    for that future. After :class:`NotTaken` there is no ack. Any other exception is logged and still acked,
     so a nack is never sent (it would re-run a turn that
     may already have replied). ``on_cursor`` receives every acked cursor so
-    the caller can resume from it.
+    the caller can resume from it. ``lane`` lets a command run while a file loads.
     """
     outcome = StreamOutcome()
+    lane = Lane() if lane is None else lane
     headers = {
         "Authorization": f"Bearer {token}",
         "User-Agent": user_agent,
@@ -350,36 +381,94 @@ async def run_stream_once(
             assert ws is not None
             await ws.send_str(json.dumps(frame, separators=(",", ":")))
 
+        async def _run(frame: Dict[str, Any]) -> Optional["asyncio.Future[None]"]:
+            env_id = frame.get("id")
+            envelope = frame.get("envelope")
+            again = dedupe.held(env_id) if isinstance(env_id, str) else None
+            if again is not None and not again.done():
+                # DO NOT ack this copy: if the process ends before the gateway has the message, nobody would answer it.
+                return again
+            cancelled = again is not None and again.cancelled()  # it never ran, and dedupe forgets it in a moment
+            if isinstance(env_id, str) and not cancelled and (dedupe.seen(env_id) or env_id in dedupe.unacked):
+                logger.debug("%sstream: duplicate env id=%s (seq=%s) — acking without dispatch", log_tag, env_id, frame.get("seq"))
+                return None
+            if isinstance(env_id, str):
+                dedupe.add(env_id)
+            if not isinstance(envelope, dict):
+                return None
+            outcome.envelopes += 1
+            held: "Optional[asyncio.Future[None]]" = None
+            try:
+                held = await on_envelope(envelope)
+            except NotTaken:
+                if isinstance(env_id, str):
+                    dedupe.forget(env_id)
+                raise
+            except asyncio.CancelledError as exc:
+                # chatlytics-hermes#61: never acked, so the server sends it again. Without
+                # the mark it may have run: keep the id, or it would be a second turn.
+                if isinstance(env_id, str) and getattr(exc, "chatlytics_not_delivered", False):
+                    dedupe.forget(env_id)
+                raise
+            except Exception:  # noqa: BLE001 -- one bad envelope must not stall the stream
+                logger.exception("%sstream: failed to dispatch one envelope (seq=%s); acking and continuing", log_tag, frame.get("seq"))
+            if isinstance(env_id, str):
+                if held is not None:
+                    dedupe.hold(env_id, held)
+                else:
+                    dedupe.unacked.add(env_id)
+                    if lane.is_early(frame):  # its ack waits for the file that is loading
+                        dedupe.unacked.save()
+            return held
+
+        lane.open(_run)
+
+        # Handed on, not acked yet, oldest first. An ack covers everything before it, so none may pass
+        # a message that on_envelope still holds: its future is done once the gateway has it.
+        unacked: "Deque[Tuple[Any, str, Optional[asyncio.Future[None]]]]" = deque()
+        ack_lock = asyncio.Lock()
+        ack_tasks: "Set[asyncio.Task[None]]" = set()
+
+        async def _ack_ready() -> None:
+            async with ack_lock:
+                while unacked and not ws.closed:  # closed: redelivered on resume, dedupe skips it
+                    env_id, env_cursor, held = unacked[0]
+                    if held is not None and (not held.done() or held.cancelled()):
+                        return
+                    await _send({"t": "ack", "cursor": env_cursor})
+                    unacked.popleft()
+                    if isinstance(env_id, str):
+                        dedupe.unacked.acked(env_id)
+                    on_cursor(env_cursor)
+
+        async def _ack_later() -> None:
+            with contextlib.suppress(Exception):  # a closed socket: the reader ends the connection
+                await _ack_ready()
+            dedupe.unacked.save()
+
+        def _taken(_held: Any) -> None:
+            task = asyncio.ensure_future(_ack_later())
+            ack_tasks.add(task)
+            task.add_done_callback(ack_tasks.discard)
+
         async def _worker() -> None:
             while True:
                 frame = await queue.get()
                 if frame is None:
                     return
-                env_id = frame.get("id")
                 env_cursor = frame.get("cursor")
-                envelope = frame.get("envelope")
-                if isinstance(env_id, str) and dedupe.seen(env_id):
-                    logger.debug("%sstream: duplicate env id=%s (seq=%s) — acking without dispatch", log_tag, env_id, frame.get("seq"))
-                else:
-                    if isinstance(env_id, str):
-                        dedupe.add(env_id)
-                    if isinstance(envelope, dict):
-                        outcome.envelopes += 1
-                        try:
-                            await on_envelope(envelope)
-                        except asyncio.CancelledError as exc:
-                            # chatlytics-hermes#61: never acked, so the server sends it again. Without
-                            # the mark it may have run: keep the id, or it would be a second turn.
-                            if isinstance(env_id, str) and getattr(exc, "chatlytics_not_delivered", False):
-                                dedupe.forget(env_id)
-                            raise
-                        except Exception:  # noqa: BLE001 -- one bad envelope must not stall the stream
-                            logger.exception("%sstream: failed to dispatch one envelope (seq=%s); acking and continuing", log_tag, frame.get("seq"))
+                try:
+                    held = await lane.finish(frame)
+                except NotTaken:
+                    return
                 if isinstance(env_cursor, str) and env_cursor:
                     if ws.closed:
-                        return  # unacked → redelivered on resume, dedupe skips it
-                    await _send({"t": "ack", "cursor": env_cursor})
-                    on_cursor(env_cursor)
+                        return
+                    unacked.append((frame.get("id"), env_cursor, held))
+                    if held is not None:
+                        held.add_done_callback(_taken)
+                    await _ack_ready()
+                    dedupe.unacked.save()
 
         worker: Optional["asyncio.Task[None]"] = None
         try:
@@ -440,6 +529,7 @@ async def run_stream_once(
                     t = frame.get("t")
                     if t == "env":
                         queue.put_nowait(frame)
+                        lane.arrived(frame)
                     elif t == "reconnect":
                         outcome.reconnect_reason = str(frame.get("reason") or "") or None
                         try:
@@ -465,6 +555,7 @@ async def run_stream_once(
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError, RuntimeError) as exc:
             outcome.error = outcome.error or f"{type(exc).__name__}: {exc}"[:300]
         finally:
+            drain_until = time.monotonic() + DRAIN_TIMEOUT_S  # for the worker and the commands beside it
             if worker is not None and not worker.done():
                 # Let the in-flight dispatch finish (its ack may fail on a
                 # closed socket — that envelope is redelivered and deduped),
@@ -481,9 +572,12 @@ async def run_stream_once(
                         await worker
                 except asyncio.CancelledError:
                     worker.cancel()
+                    await lane.close(0)
                     raise
                 except Exception:  # noqa: BLE001
                     pass
+            await lane.close(max(0.0, drain_until - time.monotonic()))
+            await _ack_later()
         if outcome.close_code is None:
             if not ws.closed:
                 with contextlib.suppress(Exception):
@@ -491,6 +585,7 @@ async def run_stream_once(
             outcome.close_code = ws.close_code
         return outcome
     finally:
+        dedupe.unacked.save()
         if opened_at is not None:
             outcome.connected_s = time.monotonic() - opened_at
         if ws is not None and not ws.closed:

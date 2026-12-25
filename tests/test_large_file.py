@@ -44,7 +44,7 @@ async def test_a_larger_file_is_not_sent_and_the_agent_is_told_why(
     file = tmp_path / "clip.mp4"
     file.write_bytes(data)
     try:
-        result = await adapter.send_video(CHAT_ID, {"path": file, "string": str(file), "bytes": data}[form])
+        result = await adapter.send_video(CHAT_ID, resource={"path": file, "string": str(file), "bytes": data}[form])
     finally:
         await adapter.disconnect()
     assert result.success is False and not result.retryable
