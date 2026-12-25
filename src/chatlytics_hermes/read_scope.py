@@ -1339,7 +1339,7 @@ LEXTROVE_RULES: Dict[str, Callable[[Mapping[str, Any], SummonScope], Optional[st
     "get_content_analytics": _analytics_read({
         "distribution", "content-distribution", "over-time", "content-over-time", "trends", "content-trends", "media-volume",
     }),
-    "get_domain_analytics": _ANALYTICS,
+    "get_domain_analytics": _analytics_read({"growth"}),
     "get_sender_analytics": _analytics_read({"reaction-summary"}),
     "get_volume_analytics": _analytics_read({
         "counts", "counts-daily", "counts-weekly", "counts-monthly", "hourly", "dow", "heatmap",

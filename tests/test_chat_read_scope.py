@@ -1037,6 +1037,7 @@ CHAT_COUNTS = [
         "counts", "counts-daily", "counts-weekly", "counts-monthly", "hourly", "dow", "heatmap")),
     *(("get_content_analytics", e) for e in ("distribution", "over-time", "trends", "media-volume")),
     ("get_sender_analytics", "reaction-summary"),
+    ("get_domain_analytics", "growth"),
 ]
 
 
