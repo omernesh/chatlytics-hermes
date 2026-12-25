@@ -253,9 +253,10 @@ async def test_context_is_not_sticky_on_the_next_turn_in_the_same_chat() -> None
     assert _no_summon_line(second)
 
 
-def _retry(session_id: str) -> Dict[str, Any]:
+def _retry(session_id: str, **actor: Any) -> Dict[str, Any]:
     # What the hub enqueues for /retry: the typing session, with the peer as chat and sender.
     return {
+        "trigger_actor": "owner",
         "kind": "control",
         "action": "retry_last",
         "session_id": session_id,
@@ -263,6 +264,7 @@ def _retry(session_id: str) -> Dict[str, Any]:
         "entity_jid": PEER,
         "sender_jid": PEER,
         "ts": 1,
+        **actor,
     }
 
 
@@ -286,6 +288,72 @@ async def test_retry_from_the_summoned_session_still_replays() -> None:
 
     assert len(events) == 2
     assert "Chatlytics turn context" in _prompt(events[1])
+
+
+NOT_THE_OWNER = [
+    pytest.param("contact", id="a contact"),
+    pytest.param("api", id="the API"),
+    pytest.param(None, id="empty"),
+    pytest.param("OWNER", id="unknown"),
+    pytest.param(True, id="not text"),
+    pytest.param("missing", id="an older server"),
+]
+
+
+def _retry_by(actor: Any) -> Dict[str, Any]:
+    retry = _retry(OWNER_SESSION, trigger_actor=actor)
+    if actor == "missing":
+        del retry["trigger_actor"]
+    return retry
+
+
+@pytest.mark.parametrize("actor", NOT_THE_OWNER)
+async def test_a_retry_on_the_owners_session_by_someone_else_repeats_no_summon(actor: Any) -> None:
+    """Issue #25: a second bot of this gateway, on the owner's own session, gets a contact's /retry there."""
+    adapter = _adapter()
+    events, _ = _install_recorders(adapter)
+    await adapter._dispatch_envelope(dict(ENVELOPES["from_me_dm"]))
+
+    await adapter._dispatch_envelope(_retry_by(actor))
+
+    assert len(events) == 1
+
+
+@pytest.mark.parametrize("actor", NOT_THE_OWNER)
+async def test_nor_an_owners_message_that_lacks_the_summon_mark(actor: Any) -> None:
+    adapter = _adapter()
+    events, _ = _install_recorders(adapter)
+    unmarked = {k: v for k, v in ENVELOPES["from_me_dm"].items() if k != "trigger_source"}
+    assert unmarked["sender_jid"] == OWNER and unmarked["entity_jid"] == PEER
+    await adapter._dispatch_envelope(unmarked)
+    assert len(events) == 1
+
+    await adapter._dispatch_envelope(_retry_by(actor))
+    assert len(events) == 1
+    await adapter._dispatch_envelope(_retry_by("owner"))
+    assert len(events) == 2
+
+
+@pytest.mark.parametrize("actor", NOT_THE_OWNER)
+async def test_a_contact_can_still_repeat_their_own_message(actor: Any) -> None:
+    adapter = _adapter()
+    events, _ = _install_recorders(adapter)
+    await adapter._dispatch_envelope(dict(ENVELOPES["third_party_dm"]))
+
+    await adapter._dispatch_envelope(_retry_by(actor))
+
+    assert len(events) == 2
+
+
+async def test_the_owners_own_dm_needs_no_word_from_the_server() -> None:
+    adapter = _adapter()
+    events, _ = _install_recorders(adapter)
+    own = dict(ENVELOPES["third_party_dm"], entity_jid=OWNER, sender_jid=OWNER)
+    await adapter._dispatch_envelope(own)
+
+    await adapter._dispatch_envelope(dict(_retry_by("missing"), entity_jid=OWNER, sender_jid=OWNER))
+
+    assert len(events) == 2
 
 
 async def test_context_joins_a_configured_channel_prompt() -> None:

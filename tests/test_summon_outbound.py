@@ -480,7 +480,7 @@ def test_any_other_thread_id_is_an_ordinary_turn(thread_id: str) -> None:
 
 def _control(action: str, session: str, chat: str = PEER) -> Dict[str, Any]:
     return {"kind": "control", "action": action, "session_id": session, "chat_type": "dm",
-            "entity_jid": chat, "sender_jid": OWNER, "ts": 1}
+            "entity_jid": chat, "sender_jid": OWNER, "ts": 1, "trigger_actor": "owner"}
 
 
 class _Gateway:

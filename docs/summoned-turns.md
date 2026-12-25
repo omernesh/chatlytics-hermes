@@ -383,7 +383,10 @@ So:
 - A summon during an ordinary turn runs alongside it rather than interrupting it.
 - `/stop` and `/new` from the summoned session stop every running summon of that chat. A `/stop` from
   the other person, on the bot's own session, doesn't.
-- A `/retry` of a summon starts clean again.
+- A `/retry` of a summon starts clean again. In a contact's chat the owner writes it with the bot's trigger, as in
+  `/retry !botname`; without the trigger the server drops it. It must come from the summoned session, and the server
+  must say that the owner sent it (`trigger_actor: "owner"`, from server 6.382.0). A server that doesn't send that
+  can't repeat a summon. If the owner's connection has the role "bot", the server says `contact`, and it is refused too.
 - A summon delivered again, by a stream redelivery that wasn't acked or after a restart, runs once. The host's
   own ledger can't tell, because its identity includes the session key and each dispatch has a new
   one. So the plugin keeps hashes of delivered summons for 7 days, up to 2000, in

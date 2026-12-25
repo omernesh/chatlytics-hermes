@@ -1,6 +1,6 @@
 # Troubleshooting
 
-> Applies to plugin **v5.10.0**.
+> Applies to plugin **v5.11.0**.
 
 ## First move: run the doctor
 
@@ -40,13 +40,13 @@ The version doesn't prove it. hermes-agent can run a built copy of the plugin, u
 the code it loaded until its process restarts, also after a plugin reload. The doctor compares the two:
 
 ```
-PASS — code: the running gateway has the code of the plugin folder: 1a2b3c4d5e6f (v5.10.0) from /…/chatlytics_hermes
+PASS — code: the running gateway has the code of the plugin folder: 1a2b3c4d5e6f (v5.11.0) from /…/chatlytics_hermes
 ```
 
 On `WARN — code`, do what the line says. The gateway log names the loaded code too, when the bot connects:
 
 ```
-chatlytics: this gateway runs the plugin v5.10.0, code 1a2b3c4d5e6f from /…/chatlytics_hermes
+chatlytics: this gateway runs the plugin v5.11.0, code 1a2b3c4d5e6f from /…/chatlytics_hermes
 ```
 
 Go by this line, not by `chatlytics plugin registered`: each `hermes` command loads the plugin and writes that one, with
@@ -208,8 +208,9 @@ Known, and on purpose (#64). It doesn't stop the plugin from loading.
 
 `memory_strip.py` replaces seven hermes-agent functions, so that the owner's memory stays out of chats with other
 people. Three kinds of model call never pass through the plugin's `llm_request` middleware: the summary when a turn
-runs out of steps, MoA's models, and compaction. hermes-agent 1.0.8 has no hook that can change those, and its
-validator has no way to declare an exception. DO NOT remove these replacements to make the check pass: the owner's
+runs out of steps, MoA's models, and compaction. Six of the replacements cover those. The seventh,
+`MemoryManager.add_provider`, only notes which memory tools exist. hermes-agent 0.23.1 and 1.0.8 have no hook that can
+change those calls (`pre_auxiliary_call` only watches), and their validator has no way to declare an exception. DO NOT remove these replacements to make the check pass: the owner's
 memory would reach those calls again. They can go once hermes-agent's middleware covers all three.
 
 ### WhatsApp-side errors

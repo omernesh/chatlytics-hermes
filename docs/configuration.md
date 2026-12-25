@@ -1,6 +1,6 @@
 # Configuration
 
-> Applies to plugin **v5.10.0**.
+> Applies to plugin **v5.11.0**.
 
 Configure the plugin via environment variables (preferred — set them in the
 gateway profile's `.env` / service environment) or the platform `extra`
