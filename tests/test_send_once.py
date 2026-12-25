@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json as _json
 from typing import Any, Dict, List
 
@@ -228,6 +229,27 @@ async def test_media_is_not_sent_twice(adapter, router) -> None:
     files = [key for key, body in zip(keys(route), sends(route)) if "file" in body]
     assert len(files) == 3 and len(set(files)) == 1  # what follows is the notice in the chat
     assert route.calls[0].request.extensions["timeout"]["read"] == 90.0
+
+
+async def test_a_slow_file_by_link_gets_minutes_too(adapter, router, waits) -> None:
+    # chatlytics#2021: the server downloads the file, converts it and uploads it to WhatsApp under one request id.
+    route = router.post("/api/v1/send").mock(side_effect=[IN_PROGRESS] * 40 + [OK])
+    assert (await adapter.send_video(CHAT, "https://files.example/a.mp4")).success
+    assert sum(waits) == 200 and len(set(keys(route))) == 1
+
+
+async def test_a_dispatched_file_answers_before_hermes_agent_gives_it_up(router, monkeypatch) -> None:
+    # chatlytics#2021: after the host's own timeout the agent would send the file again, under a new id.
+    client = ChatlyticsClient(base_url=BASE, api_key="k")
+    monkeypatch.setattr(tools, "_tool_times", lambda: (0.0, 0.1), raising=False)
+    route = router.post("/api/v1/send").mock(side_effect=[IN_PROGRESS, OK])
+    call = tools.chatlytics_dispatch(
+        client, action="sendVideo", target=CHAT, parameters={"video": "https://files.example/a.mp4"}
+    )
+    out = await asyncio.wait_for(call, 3)
+    assert not out["success"] and "still being sent" in out["error"] and "do not send it again" in out["error"]
+    assert len(route.calls) == 1
+    await client.aclose()
 
 
 async def test_a_cron_message_keeps_its_id(router, waits, monkeypatch) -> None:

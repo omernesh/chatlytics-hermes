@@ -35,6 +35,13 @@
   5.9.0 such a file was tried once more after a minute. Messages and voice replies go first. `/stop` and `/new` empty the
   chat's queue, and so does a restart of the gateway.
 
+### Fixed
+
+- **A large file sent by link is waited for as long as an uploaded one (chatlytics#2021):** five minutes instead of one,
+  while the server says that it is still sending. Until now a slow one was reported as unclear although it still arrived.
+- **`chatlytics_dispatch` answers before hermes-agent gives the call up,** as the media tools already do. It says that the
+  message may have arrived and must not be sent again.
+
 ## [5.9.0] - date not set yet
 
 ### Before you upgrade from 5.8.0

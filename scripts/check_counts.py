@@ -4,9 +4,10 @@
 Read-only. It prints PASS, FAIL or EMPTY and field names: no counts, names, ids or message text.
 EMPTY means the chat has nothing of that kind, so the check proves nothing there: take another chat.
 
-Run it with the Python of the hermes-agent install (1.0.8), on the profile whose config.yaml holds the servers:
+Run it with the Python of the running gateway (hermes-agent 1.0.8), on the profile whose config.yaml holds the servers.
+An older environment left on the host can give a false "FAIL lextrove (no connection: TypeError)".
 
-    HERMES_HOME=<profile folder> <hermes venv>/bin/python check_counts.py \\
+    HERMES_HOME=<profile folder> <the gateway's python> check_counts.py \\
         --session <bot's session> --group <id> --other-group <id> --dm <phone id> --dm-lid <id@lid> --word <word>
 """
 

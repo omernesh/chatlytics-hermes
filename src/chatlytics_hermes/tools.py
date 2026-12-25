@@ -42,19 +42,21 @@ test guards against accidental growth or shrinkage.  Sources:
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
 import re
+import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import httpx
 
 from . import read_scope
-from .adapter import NO_TOKEN_PROMPT, _coerce_success_payload, _url_file_field
+from .adapter import NO_TOKEN_PROMPT, _coerce_success_payload, _tool_times, _until, _url_file_field
 from .client import ChatlyticsClient
-from .send_once import post_send
+from .send_once import DeliveryUnknown, post_send
 
 logger = logging.getLogger("chatlytics_hermes.tools")
 
@@ -241,9 +243,12 @@ async def _post(
         return {"success": False, "error": exc.error}
     try:
         if path == "/api/v1/send":
-            response = await post_send(client, body)
+            # chatlytics#2021: answer before the host gives the call up, or the agent sends the message again.
+            response = await _until(time.monotonic() + _tool_times()[1], post_send(client, body))
         else:
             response = await client.post(path, json=body, timeout=timeout)
+    except asyncio.TimeoutError:
+        return _err_from_exception(DeliveryUnknown("still being sent"))
     except httpx.RequestError as exc:
         return _err_from_exception(exc)
     if response.status_code == 409:
