@@ -1,6 +1,6 @@
 # Troubleshooting
 
-> Applies to plugin **v5.12.0**.
+> Applies to plugin **v5.13.0**.
 
 ## First move: run the doctor
 
@@ -31,7 +31,8 @@ Six checks, `PASS`/`FAIL` per line, exits non-zero on any failure:
 
 A `WARN` line isn't a failure: `inbound` means the bot probably gets no messages (webhook mode without a
 webhook address), `owner` means `allow_admin_from` isn't set, and
-`code` means the gateway runs other code than the plugin folder has.
+`code` means the gateway runs other code than the plugin folder has. An `INFO — groups` line says that you are the owner
+in direct chats only.
 
 ### Did my update arrive?
 
@@ -40,13 +41,13 @@ The version doesn't prove it. hermes-agent can run a built copy of the plugin, u
 the code it loaded until its process restarts, also after a plugin reload. The doctor compares the two:
 
 ```
-PASS — code: the running gateway has the code of the plugin folder: 1a2b3c4d5e6f (v5.12.0) from /…/chatlytics_hermes
+PASS — code: the running gateway has the code of the plugin folder: 1a2b3c4d5e6f (v5.13.0) from /…/chatlytics_hermes
 ```
 
 On `WARN — code`, do what the line says. The gateway log names the loaded code too, when the bot connects:
 
 ```
-chatlytics: this gateway runs the plugin v5.12.0, code 1a2b3c4d5e6f from /…/chatlytics_hermes
+chatlytics: this gateway runs the plugin v5.13.0, code 1a2b3c4d5e6f from /…/chatlytics_hermes
 ```
 
 Go by this line, not by `chatlytics plugin registered`: each `hermes` command loads the plugin and writes that one, with
@@ -105,6 +106,20 @@ gateway still boots since v4.1.5 — data tools return a get-a-token prompt),
 unreachable base_url, plugin dir missing after a botched update, or the
 plugin was pip-installed and a hermes-agent update wiped the venv
 (reinstall as a directory plugin — see [install.md](install.md)).
+
+### `hermes chatlytics` says "is not a `hermes` command"
+
+The plugin is installed but not switched on, for example because the installer's question about Python packages was
+answered with no. Run `hermes plugins enable chatlytics`, then `hermes chatlytics setup`.
+
+### The bot answers in direct chats but not in a group
+
+Look in the gateway log for the group's messages:
+
+- `will be REFUSED by the gateway's authorization`: hermes-agent doesn't know the sender in groups. For you, run
+  `hermes chatlytics setup`. For others, see [Who may talk to the bot](install.md#who-may-talk-to-the-bot).
+- `bot_unpaired`: chatlytics doesn't let the bot write in this chat. The line says how to change that.
+- Nothing at all: chatlytics didn't send the message to the bot. Check there when the bot is triggered in that group.
 
 ### Messages refused as `Unauthorized user` / pairing prompts after enabling multiplexing
 

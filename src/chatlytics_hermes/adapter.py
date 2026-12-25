@@ -753,8 +753,9 @@ def _coerce_success_payload(
         err = (
             payload.get("error") if isinstance(payload, dict) else None
         ) or f"HTTP {status_code}"
-        # The server's advice for a body over its limit (code payload_too_large): the error alone doesn't say what to do.
-        hint = payload.get("hint") if isinstance(payload, dict) and status_code == 413 else None
+        # The server's advice for a body over its limit (code payload_too_large) and for a chat the bot isn't paired
+        # with: the error alone doesn't say what to do.
+        hint = payload.get("hint") if isinstance(payload, dict) and (status_code == 413 or err == "bot_unpaired") else None
         return False, f"{err}. {hint}" if isinstance(hint, str) and hint else err
     if isinstance(payload, dict) and status_code == 207 and payload.get("partial"):
         return False, (
@@ -977,6 +978,10 @@ except ImportError as _import_exc:  # hermes-agent not installed (e.g. acceptanc
 
 
 logger = logging.getLogger("chatlytics_hermes.adapter")
+
+
+def _sethome_name(chat: Any) -> str:
+    return f"{chat} (/sethome)"
 
 
 def _note_own_session(conn: Optional["_BotConn"], me: Any) -> None:
@@ -1506,6 +1511,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         self.home_channel: Optional[str] = (
             _host_secret("CHATLYTICS_HOME_CHANNEL") or extra.get("home_channel")
         )
+        self._server_home: Optional[str] = None  # the server's, as last seen; "" for none
 
         # The folders local files may be sent from (HERMES-08). Unset means no limit: which files
         # a bot may send is up to hermes-agent and the operator.
@@ -2900,7 +2906,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 continue  # no stream: that has its own alert
             try:
                 resp = await asyncio.wait_for(conn.client.get("/api/v1/bot/me"), timeout=30.0)
-                state = resp.json().get("session_status") if resp.status_code == 200 else None
+                me = resp.json() if resp.status_code == 200 else {}
+                state = me.get("session_status")
+                if conn.is_primary:
+                    await self._note_home_channel(me)
             except Exception as exc:  # noqa: BLE001 -- a check must never hurt the bot
                 logger.debug("%sWhatsApp connection check failed: %s", tag, type(exc).__name__)
                 state = None
@@ -3247,7 +3256,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # turn that is refused fetches nothing, and before "dispatched", so a message whose connection drops
         # meanwhile is sent again. Not for a summon: that message is on the owner's session, which this
         # bot's token can't read.
-        if admitted is not False and not is_summon and pictures.is_file(env):
+        if pictures.is_unopened(env):
+            event = pictures.say_unopened(event, env)
+        elif admitted is not False and not is_summon and pictures.is_file(env):
             client = conn.client if conn is not None else self._client_for_chat(body["chatId"])
             # A /retry of a file isn't the stream's current envelope, so it has no say over the ones that wait.
             with conn.lane.downloading() if conn is not None and not replay else contextlib.nullcontext() as cut:
@@ -4845,6 +4856,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             except Exception:  # noqa: BLE001
                 payload = None
             _note_own_session(self._conns[0] if self._conns else None, payload)
+            await self._note_home_channel(payload)
             bot_name = extract_bot_name(payload) or "<unnamed bot>"
             logger.info(
                 "chatlytics platform registered, authenticated as %s (fp=%s)",
@@ -4866,6 +4878,46 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             logger.debug(
                 "boot identity probe returned HTTP %d; skipping", resp.status_code
             )
+
+    async def _note_home_channel(self, me: Any) -> None:
+        """Take over the home channel the owner set with ``/sethome``.
+
+        hermes-agent asks for that command, but the chatlytics server answers it, so hermes-agent never sees it. The
+        server then names the chat in ``GET /api/v1/bot/me``. DO NOT let it replace a home channel that somebody set
+        here when the gateway starts: only one that changes while the gateway runs is newer for certain. The saved name
+        tells one that was taken over before from one that was set here.
+        """
+        if not isinstance(me, dict) or "home_channel" not in me:
+            return
+        found = me["home_channel"]
+        chat = found.get("entity_jid") if isinstance(found, dict) else None
+        if not isinstance(chat, str) or not _SEND_TARGET_JID_RE.fullmatch(chat):
+            chat = ""
+        before = self._server_home
+        if chat or before is None:  # later, "none" can also mean that the server couldn't look it up
+            self._server_home = chat
+        if not chat or chat in (before, self.home_channel):
+            return
+        if before is None and self._home_was_set_here():
+            return
+        try:
+            from gateway.config import HomeChannel
+            from hermes_cli.config import save_env_value
+
+            # As the host's own /sethome does: scheduled jobs read the .env, the running gateway its config.
+            name = _sethome_name(chat)
+            for key, value in (("CHATLYTICS_HOME_CHANNEL", chat), ("CHATLYTICS_HOME_CHANNEL_NAME", name)):
+                await asyncio.to_thread(save_env_value, key, value)
+            self.config.home_channel = HomeChannel(platform=self.platform, chat_id=chat, name=name)
+        except Exception as exc:  # noqa: BLE001 -- a read-only .env must not cost the connection
+            logger.warning("chatlytics: could not save the home channel set with /sethome: %s", type(exc).__name__)
+            return
+        self.home_channel = chat
+        logger.info("chatlytics: took over the home channel that was set with /sethome")
+
+    def _home_was_set_here(self) -> bool:
+        home = self.home_channel or getattr(getattr(self.config, "home_channel", None), "chat_id", None)
+        return bool(home) and _host_secret("CHATLYTICS_HOME_CHANNEL_NAME") != _sethome_name(home)
 
     async def disconnect(self) -> None:
         """Stop the aiohttp webhook server and close the httpx client.  Idempotent.

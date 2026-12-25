@@ -20,7 +20,7 @@ owner's DM, and a cron-delivery hook for scheduled sends.
 
 ## Status
 
-**Stable v5.12.0.** Requires `hermes-agent>=0.14` (tested on 0.14.0, 0.23.1 and 1.0.8) and Python 3.10+.
+**Stable v5.13.0.** Requires `hermes-agent>=0.14` (tested on 0.14.0, 0.23.1 and 1.0.8) and Python 3.10+.
 
 Releases ship from this GitHub repo via the Hermes **directory-plugin**
 channel (see [Install](#install)). PyPI hosts the 3.x line only.
@@ -75,6 +75,11 @@ channel (see [Install](#install)). PyPI hosts the 3.x line only.
    hermes plugins install omernesh/chatlytics-hermes --enable
    ```
 
+   It may ask two more things. The security scan lists what it found in the plugin's files, says "BLOCKED", and then asks
+   `Install anyway? [y/N]`. And it asks whether it may prepare the Python packages. Enter means no to both: without the
+   first nothing is installed, and without the second the plugin stays switched off until you run
+   `hermes plugins enable chatlytics`.
+
 3. Set it up. This asks for your number, checks the connection and offers to restart the gateway:
 
    ```bash
@@ -82,7 +87,7 @@ channel (see [Install](#install)). PyPI hosts the 3.x line only.
    ```
 
 Now write to the bot in WhatsApp. If you get a pairing code instead of an answer, run the setup again and enter it.
-Other people who write to the bot get such a code too: see
+Other people who write to the bot get such a code too, and in a group it doesn't answer them until you let them in: see
 [Who may talk to the bot](docs/install.md#who-may-talk-to-the-bot).
 
 The setup also sets `CHATLYTICS_INBOUND_MODE=longpoll`: without it a new bot gets no messages.
@@ -99,6 +104,8 @@ hermes plugins check-updates          # read-only
 hermes plugins update chatlytics
 hermes plugins update --yes          # no terminal (scripts, cron): --yes applies to the nameless update
 ```
+
+Remove it: see [Removing the plugin](docs/install.md#7-removing-the-plugin).
 
 Full instructions — including per-profile installs, updating with
 `hermes plugins update` / `check-updates`, `--ref` pinning, the `--python ... --no-deps` rule for pip installs into an existing

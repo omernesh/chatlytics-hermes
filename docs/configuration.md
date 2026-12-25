@@ -1,6 +1,6 @@
 # Configuration
 
-> Applies to plugin **v5.12.0**.
+> Applies to plugin **v5.13.0**.
 
 Configure the plugin via environment variables (preferred — set them in the
 gateway profile's `.env` / service environment) or the platform `extra`
@@ -50,7 +50,7 @@ read from the gateway's environment.
 | `CHATLYTICS_TRANSPORT` | no | Pull-mode transport. `auto` (default) and `stream` both mean the WebSocket bot stream. Config: `extra.transport`. An old `longpoll` value is ignored with one WARNING: the server retired long-poll. Remove it. |
 | `CHATLYTICS_SESSION` | no | **Deprecated (v4.5.8).** Default WAHA session name (e.g. `1a2b3c4d_mybot`) used for outbound `/api/v1/send` in **legacy webhook mode only** (no `CHATLYTICS_BOT_TOKEN`). A no-op when bot-token auth is active — bot tokens pin the session server-side. |
 | `CHATLYTICS_ACCOUNT_ID` | no | Default session/account ID for outbound sends. |
-| `CHATLYTICS_HOME_CHANNEL` | no | Default chat_id for cron / notification delivery. |
+| `CHATLYTICS_HOME_CHANNEL` | no | Default chat_id for cron / notification delivery. `/sethome` in WhatsApp sets it too, together with `CHATLYTICS_HOME_CHANNEL_NAME`. One that you set yourself stays, until somebody uses `/sethome` while the gateway runs. hermes-agent also writes "Gateway online" there after a restart; `gateway_restart_notification: false` under `platforms.chatlytics` switches that off. |
 | `CHATLYTICS_WEBHOOK_HOST` | no | Webhook bind host (default `0.0.0.0`). Webhook mode only. |
 | `CHATLYTICS_WEBHOOK_PORT` | no | Webhook listener port (default `8765`). Webhook mode only. |
 | `CHATLYTICS_WEBHOOK_PATH` | no | Webhook route (default `/webhook`). Validated at boot — must start with `/`, no `?`/`#`/control chars, must not collide with `/health`. |
@@ -182,7 +182,7 @@ platforms:
   chatlytics:
     extra:
       allow_admin_from: ["15550001111@c.us", "123456789012345@lid"]
-      group_allow_admin_from: ["15550001111@c.us"]
+      group_allow_admin_from: ["15550001111@c.us", "123456789012345@lid"]
 ```
 
 **Identity forms**: `@c.us`, `@s.whatsapp.net`, `+`/bare digits and `:N`

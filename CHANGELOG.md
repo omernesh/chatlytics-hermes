@@ -1,5 +1,39 @@
 ## [Unreleased]
 
+## [5.13.0] - date not set yet
+
+What a new customer runs into between the installation and the first week (#137).
+
+### Before you upgrade from 5.12.0
+
+- Restart the whole gateway. Until then the old code runs.
+- **`/sethome` now takes effect in hermes-agent.** If you used it before and set no `CHATLYTICS_HOME_CHANNEL` yourself,
+  the plugin writes that chat into the profile's `.env` at the first start. Scheduled jobs for "chatlytics" without a chat go there, and hermes-agent writes "Gateway online" there after each
+  restart. `gateway_restart_notification: false` under `platforms.chatlytics` switches that message off.
+- **You still don't get an answer in a group?** Run `hermes chatlytics setup` once. It asks whether to make you the owner in groups too.
+- Nothing else changes until you run the setup. There are no new files in the hermes home.
+
+### Fixed
+
+- **The bot didn't answer its own owner in a group.** The setup saved the owner for direct chats only, and hermes-agent has
+  a list of its own for groups. It now saves both, and offers it to who is set up already. The log named the wrong setting.
+- **hermes-agent kept asking for a home channel after `/sethome`**, and scheduled jobs had none. The chatlytics server
+  answers that command, and the plugin now takes its result over.
+- **A wrong or replaced token couldn't be changed in the setup.** It saved any token and called it set ever after. It now
+  asks the server, and asks you again when the server refuses the token.
+- **A voice note or sticker came with an address that the agent can't open.** The agent is now told so.
+- **The installer showed the token while it was typed.** It is hidden now, and the question says where to get one.
+- **An owner who approved their own second id with `hermes pairing approve` couldn't become the owner under it.** The
+  setup now shows the ids that were let in.
+- **A reply that chatlytics refuses because the chat isn't paired** now says in the log what to do.
+- A number without its country code is asked again, instead of ending without an owner.
+- The plugin's check of its own hook wrote a warning at each start.
+
+### Docs
+
+- What the installer asks, and what to do when the plugin stays switched off. Who gets an answer in a group. How to remove
+  the plugin, and what stays.
+
 ## [5.12.0] - date not set yet
 
 ### Before you upgrade from 5.11.0

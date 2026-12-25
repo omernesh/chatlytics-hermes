@@ -154,8 +154,8 @@ def inbound_mode_is_set() -> bool:
     return bool(_setting("CHATLYTICS_INBOUND_MODE") or _extra().get("inbound_mode"))
 
 
-def owner_setting() -> Any:
-    return _extra().get("allow_admin_from")
+def owner_setting(key: str = "allow_admin_from") -> Any:
+    return _extra().get(key)
 
 
 def owner_is_set() -> bool:
@@ -366,6 +366,10 @@ def doctor(
             "no allow_admin_from in config.yaml, so the plugin doesn't know who the owner is: every chat, the owner's "
             "own too, has limited reading and no owner's memory. Fix: hermes chatlytics setup."
         )))
+    elif not owner_setting("group_allow_admin_from"):
+        # Not a warning: a bot that is only used in direct chats needs nothing.
+        print_fn("INFO — groups: no group_allow_admin_from in config.yaml, so in a group the bot answers you only if other "
+                 "settings let you in. To be the owner there too: hermes chatlytics setup.")
     for label, message in warnings:
         print_fn(f"WARN — {label}: {message}")
 
