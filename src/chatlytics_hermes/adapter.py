@@ -110,7 +110,7 @@ from .stream import (
     reconnect_delay,
     run_stream_once,
 )
-from . import doctor, loaded, memory_strip, pictures, read_scope, unacked
+from . import doctor, group_context, loaded, memory_strip, pictures, read_scope, unacked
 from .lane import Lane
 from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_bubble, post_send
 from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
@@ -834,17 +834,22 @@ _DEFAULT_TEXT_COALESCE_MS = 800
 _TEXT_BURST_MAX_S = 5.0
 
 
-def _coalesce_window_s(env_name: str, extra: Dict[str, Any], key: str, default_ms: int, max_ms: int) -> float:
-    """A hold window in seconds, from the environment, else ``extra``; a bad value gives the default."""
+def _int_setting(env_name: str, extra: Dict[str, Any], key: str, default: int, most: int) -> int:
+    """0 to ``most``, from the environment, else ``extra``; a bad value gives the default."""
     raw = _host_secret(env_name)
     if raw is None or not raw.strip():
         raw = extra.get(key)
     try:
-        ms = default_ms if raw is None or str(raw).strip() == "" else int(str(raw).strip())
+        value = default if raw is None or str(raw).strip() == "" else int(str(raw).strip())
     except (TypeError, ValueError):
-        logger.warning("%s=%r is not an integer; using %d", key, raw, default_ms)
-        ms = default_ms
-    return max(0, min(ms, max_ms)) / 1000.0
+        logger.warning("%s=%r is not an integer; using %d", key, raw, default)
+        value = default
+    return max(0, min(value, most))
+
+
+def _coalesce_window_s(env_name: str, extra: Dict[str, Any], key: str, default_ms: int, max_ms: int) -> float:
+    """A hold window in seconds. See :func:`_int_setting`."""
+    return _int_setting(env_name, extra, key, default_ms, max_ms) / 1000.0
 
 
 _SAY_TIMEOUT_S = 10.0
@@ -1561,6 +1566,11 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         self.text_coalesce_s: float = _coalesce_window_s(
             "CHATLYTICS_TEXT_COALESCE_MS", extra, "text_coalesce_ms", _DEFAULT_TEXT_COALESCE_MS, 5_000
         )
+        # Messages the bot gets only to read (group_context.py). 0: they are dropped.
+        self._group_context = group_context.GroupContext(_int_setting(
+            "CHATLYTICS_GROUP_CONTEXT_MESSAGES", extra, "group_context_messages",
+            group_context.DEFAULT_MESSAGES, group_context.MAX_MESSAGES,
+        ))
         # chatlytics-hermes#51: ONE message-id dedup for the webhook and stream
         # paths (a host MessageDeduplicator where available; any hand-over on reconnect is the host's).
         self._dedup: Any = make_deduplicator()
@@ -1716,8 +1726,43 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
     # before it started, and would reply from that one's bot.
 
     async def handle_message(self, event: Any) -> None:
+        self._add_group_context(event)
         with _turn_bot_bound(event, getattr(event, "raw_message", None)):
             await super().handle_message(event)
+
+    def _conversation(self, source: Any) -> str:
+        """The session key after the host's own first step (``_canonicalize``: the profile), on a copy."""
+        source = dataclasses.replace(source)
+        canonicalize = getattr(self, "_canonicalize", None)
+        if callable(canonicalize):
+            canonicalize(source)
+        return self._control_session_key(source)
+
+    def _add_group_context(self, event: Any) -> None:
+        """Give the turn what was written in the chat since this conversation's last one (group_context.py).
+
+        Here, not in the dispatch: a held text is merged with the next one first (_handle_or_coalesce), and only
+        one event is left of the two.
+        """
+        raw = getattr(event, "raw_message", None)
+        # pop: the host can hand the same event over again.
+        turn = raw.pop(group_context.TAKES_CONTEXT_KEY, None) if isinstance(raw, dict) else None
+        if not turn or not hasattr(event, "channel_context"):
+            return
+        try:
+            key = self._conversation(event.source)
+            text = self._group_context.take(
+                raw.get(TURN_BOT_KEY), str(raw.get("chatId")), key, message_id=turn,
+                # The host can fold this message into the running turn, and then it drops the field. DO NOT count
+                # it as seen: better twice than never.
+                keep=key in (getattr(self, "_active_sessions", None) or {}),
+            )
+        except Exception:  # noqa: BLE001 -- background must not cost the message
+            logger.warning("group context could not be added", exc_info=True)
+            return
+        if text:
+            event.channel_context = "\n\n".join(t for t in (event.channel_context, text) if t)
+            logger.info("%d characters of earlier group messages go with this turn", len(text))
 
     async def _process_message_background(self, event: Any, *args: Any, **kwargs: Any) -> None:
         with _turn_bot_bound(event, getattr(event, "raw_message", None)):
@@ -2953,6 +2998,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             raise NotTaken("the gateway is stopping")
         chat_key = env.get("entity_jid")
         kind = env.get("kind")
+        # Before anything that a message to answer does. See group_context.py. Keep in sync with inbound.py.
+        if kind in (None, "message") and group_context.is_context(env):
+            self._group_context.add(
+                conn.fp if conn is not None else None, chat_key, sender=env.get("sender_jid"),
+                text=env.get("agent_text") or env.get("text"), message_id=env.get("message_id"), ts=env.get("ts"),
+            )
+            return
         # chatlytics#956: a summon runs alongside the chat's other turns and sends with its own bearer
         # (_client_for_turn), so it must not move the chat's other sends to its bot. DO NOT REMOVE.
         is_summon = kind in (None, "message") and env.get("trigger_source") == FROM_ME
@@ -3202,6 +3254,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 event = await pictures.attach_file(event, env, client, cut=cut)
         if self._inbound_closed:  # meanwhile: a file can take seconds
             raise NotTaken("the gateway is stopping")
+        # A summon has its own reads, and a command isn't a turn. One the host will refuse must not use the messages up.
+        if admitted is not False and not is_summon and not _is_command_text(env.get("text")):
+            body[group_context.TAKES_CONTEXT_KEY] = env.get("message_id") or True
         progress["dispatched"] = True
         progress["taken"] = await self._handle_or_coalesce(event, env, conn, replay=replay)
 
@@ -3550,6 +3605,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # chatlytics#956: a summon has no history to reset, but it may still be running.
         await self._stop_summon_of(env, source)
         session_key = self._control_session_key(source)
+        self._group_context.forget(env["entity_jid"], self._conversation(source))
         gw = self._gateway_runner()
 
         # Step 1a: cancel any in-flight turn + clear queued work first, so

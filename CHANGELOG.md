@@ -1,5 +1,21 @@
 ## [Unreleased]
 
+## [5.12.0] - date not set yet
+
+### Before you upgrade from 5.11.0
+
+- Restart the whole gateway. Until then the old code runs.
+- **Do this before you switch on "Receive every message of its groups" for the bot on the server.** An older plugin runs
+  the model for each of those messages.
+- There are no new files in the hermes home.
+
+### Added
+
+- **Group messages that don't call the bot no longer cost a model run (omernesh/chatlytics.ai#2251).** The server can send
+  a bot every message of its groups and marks the ones it should only read. The plugin keeps the newest 50 per chat in
+  memory and gives them to the bot as background when somebody calls it. `CHATLYTICS_GROUP_CONTEXT_MESSAGES` changes the
+  number, and `0` keeps none. Without that server setting nothing changes. See `docs/features.md`.
+
 ## [5.11.0] - date not set yet
 
 ### Before you upgrade from 5.10.0
