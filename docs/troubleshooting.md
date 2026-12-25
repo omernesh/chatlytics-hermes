@@ -1,6 +1,6 @@
 # Troubleshooting
 
-> Applies to plugin **v5.10.0**.
+> Applies to plugin **v5.11.0**.
 
 ## First move: run the doctor
 
@@ -40,13 +40,13 @@ The version doesn't prove it. hermes-agent can run a built copy of the plugin, u
 the code it loaded until its process restarts, also after a plugin reload. The doctor compares the two:
 
 ```
-PASS — code: the running gateway has the code of the plugin folder: 1a2b3c4d5e6f (v5.10.0) from /…/chatlytics_hermes
+PASS — code: the running gateway has the code of the plugin folder: 1a2b3c4d5e6f (v5.11.0) from /…/chatlytics_hermes
 ```
 
 On `WARN — code`, do what the line says. The gateway log names the loaded code too, when the bot connects:
 
 ```
-chatlytics: this gateway runs the plugin v5.10.0, code 1a2b3c4d5e6f from /…/chatlytics_hermes
+chatlytics: this gateway runs the plugin v5.11.0, code 1a2b3c4d5e6f from /…/chatlytics_hermes
 ```
 
 Go by this line, not by `chatlytics plugin registered`: each `hermes` command loads the plugin and writes that one, with

@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+## [5.11.0] - date not set yet
+
+### Before you upgrade from 5.10.0
+
+- Restart the whole gateway. Until then the old code runs.
+- **Your Chatlytics server must be 6.382.0 or newer.** With an older one, `/retry` of a summon, or of your own message in
+  a chat with someone else, does nothing. Everything else works as before.
+- No setting is new or changed, and there are no new files in the hermes home.
+
 ### Fixed
 
 - **A contact's `/retry` can't repeat the owner's message (#25).** With a bot on the owner's own number, a contact's
