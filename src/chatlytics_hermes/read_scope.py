@@ -1355,7 +1355,7 @@ _READ_ACTION = re.compile(r"^(get|read|list|search|fetch|export|find|load)|messa
 # change something, whole, also where another of its actions only reads. They skip the account and route
 # checks of the plugin's tools, so a summon's send could leave from the wrong number (chatlytics#956).
 _HUB_WRITES = frozenset({
-    "send_message", "send_media", "send_poll", "send_reaction", "manage_group",
+    "send_message", "send_media", "send_poll", "send_reaction", "forward_message", "manage_group",
     "chatlytics_dispatch_action", "chatlytics_dispatch",
     "chatlytics_access", "chatlytics_gates", "chatlytics_short_links_create",
     "update_settings", "session_update_filters", "chatlytics_update_config", "chatlytics_module_config",

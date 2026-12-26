@@ -30,6 +30,7 @@ from chatlytics_hermes.tools import (
     chatlytics_delete,
     chatlytics_dispatch,
     chatlytics_edit,
+    chatlytics_forward_message,
     chatlytics_gates,
     chatlytics_pin,
     chatlytics_poll,
@@ -179,10 +180,10 @@ async def test_tool_returns_success_false_on_400(
 
 
 def test_tool_count_matches_claude_code_plugin_baseline() -> None:
-    """``len(TOOLS) >= 13`` and exactly ``24`` (v5.1.0)."""
+    """``len(TOOLS) >= 13`` and exactly ``25`` (v5.9.1)."""
     n = len(TOOLS)
     assert n >= 13, f"Expected at least 13 tools; got {n}"
-    assert n == 24, f"Tool count is locked at 24 (v5.1.0); got {n}"
+    assert n == 25, f"Tool count is locked at 25 (v5.9.1); got {n}"
 
 
 # --- issue #35: chatlytics_resolve_entity renders a decisive verdict --
@@ -584,6 +585,46 @@ def _send_ok(**extra):
     return httpx.Response(200, json={"ok": True, "message_id": "m1", **extra})
 
 
+FORWARD_TO = "15550001111@c.us"
+FORWARDED = {"chatId": FORWARD_TO, "type": "forward", "messageId": FULL_MID}
+
+
+async def test_a_forward_is_a_send_with_the_message_id(client: ChatlyticsClient, mock_router: respx.MockRouter) -> None:
+    send = mock_router.post("/api/v1/send").mock(return_value=_send_ok(forwarded_as="copy"))
+    result = await chatlytics_forward_message(client, chatId=FORWARD_TO, messageId=FULL_MID)
+    assert result["success"] is True and result["forwarded_as"] == "copy"
+    assert _json.loads(send.calls.last.request.content) == FORWARDED
+
+
+@pytest.mark.parametrize("params", [
+    {"target": FORWARD_TO, "parameters": {"messageId": FULL_MID, "session": "theirs", "text": "x"}},
+    {"parameters": {"to": FORWARD_TO, "messageId": FULL_MID}},
+])
+async def test_a_dispatched_forward_is_the_same_send(client: ChatlyticsClient, mock_router: respx.MockRouter, params: dict) -> None:
+    send = mock_router.post("/api/v1/send").mock(return_value=_send_ok())
+    assert (await chatlytics_dispatch(client, action="forwardMessage", session="s", **params))["success"]
+    assert _json.loads(send.calls.last.request.content) == FORWARDED
+
+
+async def test_a_forward_without_a_full_id_or_a_chat_sends_nothing(
+    client: ChatlyticsClient, mock_router: respx.MockRouter
+) -> None:
+    send = mock_router.post("/api/v1/send").mock(return_value=_send_ok())
+    short = await chatlytics_forward_message(client, chatId=FORWARD_TO, messageId="ABC123")
+    nowhere = await chatlytics_dispatch(client, action="forwardMessage", parameters={"messageId": FULL_MID})
+    nothing = await chatlytics_dispatch(client, action="forwardMessage", target=FORWARD_TO)
+    assert "full message id" in short["error"] and "chatId" in nowhere["error"] and "full message id" in nothing["error"]
+    assert not send.called
+
+
+async def test_a_refused_forward_says_why(client: ChatlyticsClient, mock_router: respx.MockRouter) -> None:
+    mock_router.post("/api/v1/send").mock(return_value=httpx.Response(422, json={
+        "success": False, "code": "forward_not_supported", "kind": "view_once", "error": "This message can't be forwarded."}))
+    result = await chatlytics_forward_message(client, chatId=FORWARD_TO, messageId=FULL_MID)
+    assert result["success"] is False and "can't be forwarded" in result["error"]
+    assert result["raw_response"]["kind"] == "view_once"
+
+
 async def test_edit_posts_send_with_edit_message_id(
     client: ChatlyticsClient, mock_router: respx.MockRouter
 ) -> None:
@@ -821,7 +862,7 @@ def test_dispatch_schema_says_the_session_is_ignored_for_sends() -> None:
     assert "Ignored for send verbs and edit" in text
 
 
-@pytest.mark.parametrize("action", ["forwardMessage", "sendList", "sendTextStatus", "someNewVerb"])
+@pytest.mark.parametrize("action", ["sendList", "sendTextStatus", "someNewVerb"])
 async def test_dispatch_verbs_send_cant_carry_still_go_to_actions(
     client: ChatlyticsClient, mock_router: respx.MockRouter, action
 ) -> None:
