@@ -10,8 +10,7 @@ Restart the whole gateway after the update. No setting is new or changed.
   and later look for a method the plugin didn't have, so they asked as plain text in the chat the command came from.
 - **The question shows more of a long command.** It was cut after 1,500 characters. Now it is only cut when the question
   would be longer than the 2,000 characters the server takes.
-- **The question says how to answer it:** as a new message with the id. An answer that quotes the question with
-  WhatsApp's reply function isn't recognised.
+- **The question says how to answer it:** with the id. From server 6.381.5 on, a reply that quotes the question works too.
 - **With `CHATLYTICS_INJECT_SENDER_IDS` on, commands such as `/approve` work.** The sender's id stood in front of them, so
   hermes-agent took them for ordinary text. A message that starts with `/` no longer gets the id.
 - **When you ask the bot to send or forward something to a chat it has no access to, it can now give itself that access

@@ -13,8 +13,8 @@ owner replies there:
 /answer <id> <text> → clarify answered
 ```
 
-The answer must be a new message with the id. The server doesn't recognise one that quotes the
-question with WhatsApp's reply function, so the plugin adds a line to the question that says this.
+The answer needs the id, and the plugin adds a line to the question that says so. It can be a new
+message or, from server 6.381.5 on, a reply that quotes the question.
 
 The resolution rides back to the gateway as a `question_resolved` control
 envelope on the bot stream. **This flow requires pull mode**

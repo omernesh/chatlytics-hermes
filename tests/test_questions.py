@@ -221,7 +221,7 @@ async def test_a_question_says_how_to_answer_unless_that_makes_it_too_long() -> 
         await adapter.send_clarify(CHAT_ID, text, [], CLARIFY_ID, SESSION_KEY)
 
     short, full = [call["json"]["text"] for call in fake.post_calls]
-    assert short == "Which one?" + _ANSWER_HINT and "new message" in short
+    assert short == "Which one?" + _ANSWER_HINT and "with the id" in short
     assert full == "x" * 2000
 
 

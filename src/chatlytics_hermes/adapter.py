@@ -247,9 +247,9 @@ _PENDING_QUESTION_TTL_S: float = 7200.0
 # counted as JavaScript does: an emoji is 2 (``ANSWER_MAX_LEN`` there).
 _QUESTION_TEXT_MAX: int = 2000
 
-# The server puts "Reply /approve <id> ..." below the question, which reads like WhatsApp's own reply
-# function. An answer that quotes the question isn't recognised, so say it here (#139).
-_ANSWER_HINT: str = "\n\nSend the answer below as a new message, with the id. Don't use WhatsApp's reply on this message."
+# The server puts "Reply /approve <id> ..." below the question. A new message or one that quotes the
+# question both do, from server 6.381.5 on (#139).
+_ANSWER_HINT: str = "\n\nSend the answer below, with the id."
 
 # What a long description keeps when it and the command don't fit together.
 _QUESTION_DESCRIPTION_MAX: int = 500
