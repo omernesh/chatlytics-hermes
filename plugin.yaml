@@ -23,6 +23,7 @@ provides_tools:
   - chatlytics_reply
   - chatlytics_react
   - chatlytics_edit
+  - chatlytics_forward_message
   - chatlytics_unsend
   - chatlytics_pin
   - chatlytics_unpin

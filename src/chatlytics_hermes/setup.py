@@ -249,6 +249,8 @@ def setup(ask: Callable[[str], str] = input, ask_secret: Callable[[str], str] = 
     say("")
     code = doctor.doctor(print_fn=say)
     say("\nOther people who write to the bot get a pairing code first. See docs/install.md, \"Who may talk to the bot\".")
+    say("When a command needs your OK, the bot asks you on WhatsApp. Allow yourself some minutes for the answer: 60 seconds")
+    say("are too short. To change it (seconds): hermes config set approvals.timeout 300")
     if changed and code == 0:
         try:
             say("\nThe settings work after a restart of the gateway. Without a service it then runs in this terminal.")
