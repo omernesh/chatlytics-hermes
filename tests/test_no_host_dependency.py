@@ -8,12 +8,15 @@ a package the host already provides.
 """
 from __future__ import annotations
 
+import ast
 import re
 try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PYPROJECT = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -38,11 +41,33 @@ def test_hermes_agent_not_in_runtime_dependencies() -> None:
     )
 
 
-def test_hermes_agent_not_in_any_extra_or_build_requires() -> None:
+def test_hermes_agent_not_in_any_extra() -> None:
     assert not [r for r in _all_requirements() if _name(r).startswith("hermes")]
-    assert not [
-        r for r in PYPROJECT["build-system"]["requires"] if _name(r).startswith("hermes")
-    ]
+
+
+def test_the_installer_has_no_packages_to_ask_about() -> None:
+    """#137: hermes-agent 1.x asks, with no as the default, about a build-system block and about packages it doesn't bring."""
+    assert "build-system" not in PYPROJECT
+    assert {_name(d) for d in PYPROJECT["project"]["dependencies"]} == {"httpx", "aiohttp"}
+
+
+def test_the_host_agrees_that_there_is_nothing_to_install() -> None:
+    declarations = pytest.importorskip("pm.plugin_declarations")
+    if not hasattr(declarations, "assess_workspace_membership"):
+        pytest.skip("this host always asks")
+    declaration = declarations.read_python_declaration(REPO_ROOT)
+    assert declarations.assess_workspace_membership(declaration).reasons == ()
+
+
+def test_the_code_imports_no_other_package() -> None:
+    """``yaml`` only as the fallback for a host without ``hermes_yaml``, which brings it."""
+    found = set()
+    for path in (REPO_ROOT / "src/chatlytics_hermes").glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else (
+                [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level else [])
+            found |= {(name.split(".")[0], path.name) for name in names}
+    assert {f for f in found if f[0] in {"yaml", "ruamel", "jsonschema"}} == {("yaml", "host_yaml.py")}
 
 
 def test_runtime_dependencies_are_lower_bound_only() -> None:

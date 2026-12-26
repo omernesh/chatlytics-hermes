@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import httpx
 
 from . import doctor
+from .host_yaml import safe_load
 from .owner import _coerce_ids
 
 _ID = re.compile(r"[1-9]\d{7,14}(@(c\.us|s\.whatsapp\.net))?|\d{5,20}@lid")  # a phone number has 8 to 15 digits
@@ -151,13 +152,12 @@ def add_owner(new: List[str], key: str = _KEY) -> bool:
 
 
 def _add_owner(new: List[str], key: str) -> bool:
-    import yaml
     from hermes_cli.config import get_config_path, set_config_value
 
     path = get_config_path()
     before = path.read_bytes() if path.exists() else None
     # DO NOT leave a broken file to the host: 0.14 would replace it with the one setting.
-    places = _owner_places(yaml.safe_load(before or b""), key)
+    places = _owner_places(safe_load(before or b""), key)
     now = doctor.owner_setting(key)
     ids = _listed(now)
     ids += [i for i in new if i not in ids]

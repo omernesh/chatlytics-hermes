@@ -1,7 +1,7 @@
 # Installing chatlytics-hermes
 
 > Applies to plugin **v5.13.0**. Requires `hermes-agent>=0.14`
-> (tested on 0.14.0, 0.23.1 and 1.0.8) and Python 3.10+.
+> (tested on 0.14.0, 0.23.1, 1.0.8 and 1.1.1) and Python 3.10+.
 
 There are two install channels. **Use the directory plugin** unless you have
 a specific reason not to:
@@ -32,12 +32,13 @@ What the installer does, per the Hermes plugin docs:
   (`--force` skips the question), `dangerous` is blocked.
 - Consent: this plugin declares tools, hooks and Python dependencies in
   `plugin.yaml` (manifest v2: `provides_tools`, `provides_hooks`,
-  `provides_middleware`, `python_dependencies`). Dependency consent still applies with `--enable`;
+  `provides_middleware`, `python_dependencies`). hermes-agent 1.0.8 and later bring both packages, so they
+  don't ask about them. On an older one dependency consent still applies with `--enable`;
   a declined or non-interactive dependency install can leave the plugin
   installed but disabled, and then `hermes chatlytics` doesn't exist: run
   `hermes plugins enable chatlytics`. Capability grants are never made non-interactively.
   `hermes plugins capabilities chatlytics` shows declared vs. granted.
-- Non-interactive installs (provisioning scripts): pass `--yes-deps` to consent to the Python
+- Non-interactive installs (provisioning scripts) on an older hermes-agent: pass `--yes-deps` to consent to the Python
   dependencies up front, otherwise they are declined and the plugin stays disabled. (The Hermes
   plugin user-guide pages do not describe `--yes-deps`; check `hermes plugins install --help` on
   your host.)
@@ -59,7 +60,7 @@ as `hermes_plugins.chatlytics`. The shim prepends the bundled `src/` to
 `sys.path` (at position 0, so the bundled copy wins over any stale pip
 install) and re-exports `register` + `__version__` from the
 `chatlytics_hermes` package. No pip install is required — the runtime
-dependencies (`httpx`, `aiohttp`, `PyYAML`, `jsonschema`) are already
+dependencies (`httpx`, `aiohttp`) are already
 satisfied by a standard hermes-agent install; verify with the doctor (step 3).
 
 ### Per-profile gateways
@@ -212,8 +213,7 @@ on it. A plain `pip install` of older releases once **silently downgraded a
 production hermes-agent 0.15.1 -> 0.14.0** (v4.1.1 pinned
 `hermes-agent==0.14.0`) and on 2026-10-09 a non-isolated install broke
 `hermes update` on a production host. The remaining dependencies are lower-bound only, but
-`--no-deps` is still the rule: the host already provides httpx, aiohttp, PyYAML
-and jsonschema, and the only thing that should ever change in that env is this
+`--no-deps` is still the rule: the host already provides httpx and aiohttp, and the only thing that should ever change in that env is this
 package. Target the hermes tool's own interpreter explicitly:
 
 ```bash
