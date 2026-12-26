@@ -243,11 +243,12 @@ _STATUS_BUBBLE_AFTER_DEFAULT_S: float = 8.0
 _PENDING_QUESTIONS_MAX: int = 64
 _PENDING_QUESTION_TTL_S: float = 7200.0
 
-# v4.5.0 (P8): cap on the ``command`` excerpt embedded in an approval
-# question's text. The chatlytics server caps the question ``text`` field
-# at 2000 chars; 1500 for the command leaves headroom for the description
-# prefix without ever tripping the server-side validation.
-_QUESTION_COMMAND_MAX_CHARS: int = 1500
+# The chatlytics server refuses a question whose ``text`` is longer than this,
+# counted as JavaScript does: an emoji is 2 (``ANSWER_MAX_LEN`` there).
+_QUESTION_TEXT_MAX: int = 2000
+
+# What a long description keeps when it and the command don't fit together.
+_QUESTION_DESCRIPTION_MAX: int = 500
 
 # v4.5.1 (review-d3 X15): question-POST outcome discriminants returned by
 # _post_question. CREATED also covers 409 ``duplicate_request_id`` (the
@@ -370,6 +371,23 @@ def _rtl_align(text: str) -> str:
     if text and _HEBREW_RE.search(text) and not text.startswith("\u200f"):
         return "\u200f" + text
     return text
+
+
+def _cut_units(text: str, limit: int) -> str:
+    """``text``, or as much of it as fits in ``limit`` UTF-16 units, ending in "…"."""
+    raw = text.encode("utf-16-le", "surrogatepass")
+    if len(raw) <= limit * 2:
+        return text
+    return raw[: (limit - 1) * 2].decode("utf-16-le", "ignore") + "…"
+
+
+def _approval_text(description: str, command: str) -> str:
+    """An approval question's text: the whole command wherever the server's limit allows it."""
+    limit = _QUESTION_TEXT_MAX - 1  # _rtl_align may put one mark in front
+    text = f"{description}:\n{command}"
+    if _cut_units(text, limit) == text:
+        return text
+    return _cut_units(f"{_cut_units(description, _QUESTION_DESCRIPTION_MAX)}:\n{command}", limit)
 
 
 _MEDIA_KIND_TO_SEND_TYPE: Dict[str, str] = {
@@ -3883,11 +3901,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         own questions is open (chatlytics.ai#2394); an earlier one keeps it,
         and the approval times out to deny (fail-closed).
         """
-        cmd = cmd_shown = command or ""
-        if len(cmd) > _QUESTION_COMMAND_MAX_CHARS:
-            cmd = cmd[:_QUESTION_COMMAND_MAX_CHARS] + "…"
-        text = f"{description}:\n{cmd}"
-        shown = None if request_id else self._shown_approval(session_key, cmd_shown, description)
+        cmd = command or ""
+        text = _approval_text(description, cmd)
+        shown = None if request_id else self._shown_approval(session_key, cmd, description)
         if shown is not None:  # hermes-agent 0.21 to 0.22.5 has an id, but doesn't pass it on
             request_id = shown.data.get("request_id")
         # v4.5.1 (review-d3 X15): register BEFORE the POST so a

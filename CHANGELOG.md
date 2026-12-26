@@ -8,6 +8,8 @@ Restart the whole gateway after the update. No setting is new or changed.
 
 - **When a command needs your OK, the question comes to your own chat with the bot again (#139).** hermes-agent 0.22
   and later look for a method the plugin didn't have, so they asked as plain text in the chat the command came from.
+- **The question shows more of a long command.** It was cut after 1,500 characters. Now it is only cut when the question
+  would be longer than the 2,000 characters the server takes.
 - **When you ask the bot to send or forward something to a chat it has no access to, it can now give itself that access
   and tells you so.** The description of `chatlytics_access` allowed this and forbade it in the same breath, so the bot
   got stuck.

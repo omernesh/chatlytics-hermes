@@ -49,8 +49,8 @@ look for `_send_exec_approval_prompt`, earlier ones for `send_exec_approval` its
 plugin has both. Before 5.9.1 it lacked the first, so on those versions every approval was
 plain text in the chat it came from (#139). The adapter:
 
-1. Builds `"{description}:\n{command}"` (command capped at 1500 chars —
-   headroom under the server's 2000-char text cap).
+1. Builds `"{description}:\n{command}"`. The server takes 2000 characters, so a longer
+   command is cut at the end and ends in `…`.
 2. Registers the pending question **before** POSTing (so a
    `question_resolved` envelope racing the POST response can never orphan
    the owner's reply), then POSTs `type:"approval"`.
