@@ -60,7 +60,7 @@
 - **When one part of a very long reply (over 65,536 characters) isn't confirmed, the parts after it still arrive, and that
   part doesn't arrive twice.** It is reported as unclear. This needs server 6.388.0 (chatlytics#2415).
 
-## [5.9.1] - date not set yet
+## [5.9.1] - 2026-12-27
 
 Restart the whole gateway after the update. No setting is new or changed.
 
@@ -85,7 +85,7 @@ Restart the whole gateway after the update. No setting is new or changed.
 - `hermes chatlytics setup` and [docs/approvals.md](docs/approvals.md) say that an answer on WhatsApp takes minutes, not
   60 seconds, and how to change `approvals.timeout`. Nobody's setting is changed.
 
-## [5.9.0] - date not set yet
+## [5.9.0] - 2026-12-27
 
 ### Before you upgrade from 5.8.0
 
