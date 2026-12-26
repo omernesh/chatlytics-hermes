@@ -786,6 +786,13 @@ def _coerce_success_payload(
         hint = payload.get("hint") if isinstance(payload, dict) and status_code == 413 else None
         return False, f"{err}. {hint}" if isinstance(hint, str) and hint else err
     if isinstance(payload, dict) and status_code == 207 and payload.get("partial"):
+        if payload.get("unconfirmed_chunk"):  # From server 6.388.0: this part timed out (chatlytics#2415).
+            return False, (
+                f"only {payload.get('chunks_sent', 'some')} of {payload.get('chunks', 'several')} parts of this message "
+                f"were confirmed, and part {payload['unconfirmed_chunk']} may have arrived too. Do not send the whole "
+                "message again. That part is the first text in remaining_chunks, if it is there: check the chat, and "
+                "leave it out if it arrived. The parts after it were not sent"
+            )
         return False, (
             f"only {payload.get('chunks_sent', 'some')} of {payload.get('chunks', 'several')} parts of this message "
             "were delivered. Do not send the whole message again: send only the text in remaining_chunks, if it is there"
@@ -5203,17 +5210,28 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
     async def _finish_partial_send(
         self, client: ChatlyticsClient, body: Dict[str, Any], payload: Dict[str, Any]
     ) -> SendResult:  # type: ignore[name-defined]
-        """Send the rest of a long reply that was cut off, never the part that arrived (issue #1)."""
+        """Send the rest of a long reply that was cut off, never the part that arrived (issue #1).
+
+        A part that timed out may have arrived too (``unconfirmed_chunk``, server 6.388.0). DO NOT send it again, also
+        not joined with the later ones: the server's duplicate guard can then stop all of them (chatlytics#2415).
+        """
         text = str(body.get("text") or "")
         first = self._extract_message_id(payload)
         ids = [str(i) for i in payload.get("message_ids") or [] if i] or ([first] if first else [])
         rest_body = {k: v for k, v in body.items() if k not in ("replyTo", "edit_message_id")}
         uncertain = False
-        for left in reversed(range(_PARTIAL_ROUNDS)):
+        unconfirmed: List[str] = []
+        for left in reversed(range(_PARTIAL_ROUNDS + 1)):
             chunks = payload.get("remaining_chunks")
-            rest = "".join(str(c) for c in chunks) if isinstance(chunks, list) else ""
-            if not rest:
+            parts = [str(c) for c in chunks] if isinstance(chunks, list) else []
+            if not parts:
                 uncertain = True  # A repeated answer leaves the text out, so there is nothing to finish from.
+                break
+            if payload.get("unconfirmed_chunk"):
+                unconfirmed.append(parts.pop(0))
+                payload = {**payload, "remaining_chunks": parts, "unconfirmed_chunk": None}  # counted once
+            rest = "".join(parts)
+            if not rest or not left:
                 break
             logger.warning(
                 "only %s of %s parts of a reply were delivered; sending the rest",
@@ -5231,6 +5249,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             more = answer.get("message_ids") if isinstance(answer, dict) else None
             last = self._extract_message_id(answer)
             ids += [str(i) for i in more or [] if i] or ([last] if last else [])
+            if sent and unconfirmed:
+                rest = ""
+                break
             if sent:
                 result = SendResult(success=True, message_id=first or last, raw_response=answer)
                 if len(ids) > 1 and "continuation_message_ids" in getattr(SendResult, "__dataclass_fields__", {}):
@@ -5241,18 +5262,28 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 payload = answer
                 continue
             wait = _burst_cap_wait(response.status_code, error)
-            if wait is None or not left:
+            if wait is None or left == 1:
                 logger.warning("the rest of a reply was refused: %s", error)
                 break
             await asyncio.sleep(wait)
         error = _coerce_success_payload(207, payload)[1]
-        if not hasattr(BasePlatformAdapter, "_is_partial_delivery"):
+        if unconfirmed and not uncertain:
+            error = (
+                f"{len(unconfirmed)} part(s) of this message were not confirmed and may have arrived. "
+                + ("The text after that was not sent" if rest else "Everything else was delivered")
+                + ". Do not send the whole message again"
+            )
+            logger.warning("%s", error)
+        if unconfirmed or not hasattr(BasePlatformAdapter, "_is_partial_delivery"):
             error = f"{error} (timed out)"  # What keeps an older host from sending the whole reply again.
         raw: Dict[str, Any] = {**payload, "partial_overflow": True}
-        if uncertain:
+        if uncertain or unconfirmed:
             raw["delivery_uncertain"] = True
-        elif text.endswith(rest) and text != rest:
-            raw["delivered_prefix"] = text[: -len(rest)]
+        if unconfirmed:
+            raw["unconfirmed_text"] = unconfirmed
+        if not uncertain and text.endswith(rest) and text != rest:
+            # With nothing left to send this is the whole text, so hermes-agent doesn't add a part that may be there.
+            raw["delivered_prefix"] = text[: len(text) - len(rest)]
         if ids:
             raw["last_message_id"] = ids[-1]
         return SendResult(
