@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -156,6 +157,28 @@ async def test_send_exec_approval_posts_and_registers() -> None:
     assert entry["kind"] == "approval"
     assert entry["session_key"] == SESSION_KEY
     assert entry["chat_id"] == CHAT_ID
+
+
+def test_the_host_asks_through_the_plugin() -> None:
+    """hermes-agent 0.22 and later call send_exec_approval only for a class with the prompt hook (#139)."""
+    try:
+        from gateway.run_turn_runner import _renders_exec_approval_buttons as asks
+    except ImportError:  # 0.14: gateway/run.py looks for the method itself
+        asks = lambda cls: getattr(cls, "send_exec_approval", None) is not None  # noqa: E731
+    assert asks(ChatlyticsAdapter)
+
+
+async def test_a_prompt_the_host_put_together_becomes_the_same_question() -> None:
+    adapter, fake = _adapter_with_client()
+    prompt = SimpleNamespace(
+        chat_id=CHAT_ID, session_key=SESSION_KEY, metadata=None, command="rm -r /tmp/a", description="dangerous",
+        request_id="host-1", text="the host's card", actions=[], smart_denied=False, kind="command",
+    )
+    result = await adapter._send_exec_approval_prompt(prompt)
+    (call,) = fake.post_calls
+    assert result.success and call["json"]["text"] == "dangerous:\nrm -r /tmp/a" and call["json"]["chat_id"] == CHAT_ID
+    entry = adapter._pending_questions[result.message_id]
+    assert (entry["session_key"], entry["approval_request_id"]) == (SESSION_KEY, "host-1")
 
 
 async def test_send_exec_approval_truncates_long_command() -> None:

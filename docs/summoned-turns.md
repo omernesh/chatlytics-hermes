@@ -223,7 +223,7 @@ runs the others (`pin`, `unsend`, `delete`, ...) from the bot's number; with the
 all on the default account. So on a summon, any other verb aimed at the summoned chat is refused in the
 plugin, by `chatId`, `to`, `target` or the chat in a full message id. That covers `chatlytics_unsend`,
 `chatlytics_delete`, `chatlytics_pin`, `chatlytics_unpin`, and `chatlytics_dispatch` with any verb that
-isn't a send below, including the send verbs `/api/v1/send` can't carry (`forwardMessage`, `sendList`,
+isn't a send below, including the send verbs `/api/v1/send` can't carry (`sendList`,
 `sendMulti`, `sendButtonsReply` and the status verbs), which still go to `/api/v1/actions`. The same verbs
 on another chat stay on the bot's number.
 
@@ -244,6 +244,12 @@ and it is what the account is chosen by; only a reply or a vote with
 neither takes it from its full message id, and a quoted id in another chat doesn't move the send to the
 owner's number (the hub then refuses the quote). A poll vote whose poll id names another chat than
 `chatId` is refused.
+
+**A forward is a send to the chat it goes to.** `chatlytics_forward_message` (and `chatlytics_dispatch` with
+`forwardMessage`) posts `/api/v1/send` with `type: "forward"`. The chat in the message id is where the message comes
+from and doesn't choose the account. On a summon a forward into the summoned chat is refused with
+`summon_action_off_route`, because the hub forwards nothing from the owner's number. A forward to another chat goes out
+from the bot's number, and the hub answers 404 when that number doesn't have the message.
 
 **A poll is a send.** `chatlytics_poll` posts `/api/v1/send` with `type: "poll"`, so on a summon it goes out
 on the owner's number like `chatlytics_send`, and on an ordinary turn on the bot's.

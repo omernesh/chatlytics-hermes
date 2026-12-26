@@ -30,6 +30,7 @@ from chatlytics_hermes.tools import (
     chatlytics_react,
     chatlytics_send,
     chatlytics_unpin,
+    chatlytics_forward_message,
     chatlytics_unsend,
 )
 from tests._host_modules import host_module
@@ -1733,7 +1734,8 @@ _OFF_ROUTE_TOOLS = [
     (chatlytics_pin, "chatlytics_pin", {"messageId": f"false_{PEER}_ABC"}),
     # A send verb /api/v1/send can't carry stays on the actions dispatcher, so it is refused here. The ones
     # it carries are sends now (chatlytics-hermes#45): see test_a_dispatched_send_in_the_summoned_chat_...
-    (chatlytics_dispatch, "chatlytics_dispatch", {"action": "forwardMessage", "target": f"whatsapp:{PEER}"}),
+    (chatlytics_dispatch, "chatlytics_dispatch", {"action": "forwardMessage", "target": f"whatsapp:{PEER}", "parameters": {"messageId": "false_999@c.us_ABC"}}),
+    (chatlytics_forward_message, "chatlytics_forward_message", {"chatId": PEER, "messageId": "false_999@c.us_ABC"}),
     (chatlytics_dispatch, "chatlytics_dispatch", {"action": "sendList", "parameters": {"chatId": PEER}}),
     (chatlytics_dispatch, "chatlytics_dispatch", {"action": "pin", "target": PEER, "session": OWNER_SESSION}),
     (chatlytics_dispatch, "chatlytics_dispatch", {"action": "someNewVerb", "parameters": {"target": PEER}}),
@@ -1766,7 +1768,8 @@ async def test_an_action_elsewhere_or_on_no_chat_stays_as_designed(handler: Any,
 
 
 @pytest.mark.parametrize("handler,name,args", [
-    entry for entry in _OFF_ROUTE_TOOLS if entry[1] != "chatlytics_dispatch"
+    # A forward is a send, so it names the bot's session: see test_a_forward_out_of_the_summoned_chat_...
+    entry for entry in _OFF_ROUTE_TOOLS if entry[1] not in ("chatlytics_dispatch", "chatlytics_forward_message")
 ])
 async def test_on_an_ordinary_turn_those_actions_reach_the_hub_as_before(handler: Any, name: str, args: Dict[str, Any]) -> None:
     adapter, hub, conn = _adapter(_ActionHub())
@@ -1774,6 +1777,18 @@ async def test_on_an_ordinary_turn_those_actions_reach_the_hub_as_before(handler
     tool = _bound_tool(adapter, handler, name)
     await _in_turn("", lambda: tool(args))
     assert len(hub.bodies) == 1 and "session" not in hub.bodies[0][1]
+
+
+async def test_a_forward_out_of_the_summoned_chat_goes_where_it_was_sent() -> None:
+    """The id names the chat the message is in. Taken as the target, the forward would land back in that chat."""
+    adapter, hub, conn = _adapter(_ActionHub())
+    summon = await _summon_on_route(adapter, hub, ENVELOPES["from_me_dm"], conn)
+    tool = _bound_tool(adapter, chatlytics_forward_message, "chatlytics_forward_message")
+    args = {"chatId": OTHER_GROUP, "messageId": f"false_{PEER}_ABC"}
+    for thread in (summon.source.thread_id, ""):
+        hub.bodies.clear()
+        assert json.loads(await _in_turn(thread, lambda: tool(args)))["success"]
+        assert hub.bodies == [("/api/v1/send", {**args, "type": "forward", "session": BOT_SESSION})]
 
 
 async def test_a_poll_goes_out_through_send_naming_the_turns_session() -> None:
@@ -2054,6 +2069,7 @@ _HUB_TOOLS = {
     "send_message": "Send a WhatsApp text message. Routes through the mimicry gate (time gate + hourly cap).",
     "send_media": "Send a WhatsApp media message (image, video, file, or voice). Routes through the mimicry gate.",
     "send_poll": "Send a WhatsApp poll message. Routes through the mimicry gate.",
+    "forward_message": "Forward an existing WhatsApp message to another chat.",
     "send_reaction": "Send an emoji reaction to a WhatsApp message.",
     "manage_group": "Manage a WhatsApp group: info/get_invite_code are reads.",
     "update_settings": "Update a Chatlytics config value. Path must be under 'channels.waha'.",

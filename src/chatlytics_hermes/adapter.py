@@ -3839,6 +3839,18 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             return _QPOST_FAILED
         return _QPOST_FAILED
 
+    async def _send_exec_approval_prompt(self, prompt: Any) -> SendResult:  # type: ignore[name-defined]
+        """The question for a prompt hermes-agent has already put together (0.22 and later).
+
+        DO NOT REMOVE, although nothing in the plugin calls it. Those versions call :meth:`send_exec_approval` only
+        when the class has this method (``BasePlatformAdapter.supports_exec_approval_buttons``). Without it every
+        approval is plain text in the chat it came from, and the owner DM gets none (#139).
+        """
+        return await self.send_exec_approval(
+            chat_id=prompt.chat_id, command=prompt.command, session_key=prompt.session_key,
+            description=prompt.description, metadata=prompt.metadata, request_id=prompt.request_id,
+        )
+
     async def send_exec_approval(
         self,
         chat_id: str,
@@ -3866,11 +3878,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         owner's /approve or /deny reply arrives.
 
         On POST failure we return ``SendResult(success=False)`` so the
-        runner attempts its plain-text fallback — but note that under
-        chatlytics v5.4 P8 the typed ``/approve`` reply to that fallback is
-        intercepted SERVER-SIDE by the slash floor and never reaches the
-        runner, so an unresolved approval times out to deny (fail-closed).
-        The WARNING below documents this for operators.
+        runner asks in the chat as plain text instead. The typed answer only
+        reaches it from a server that passes ``/approve`` on when none of its
+        own questions is open (chatlytics.ai#2394); an earlier one keeps it,
+        and the approval times out to deny (fail-closed).
         """
         cmd = cmd_shown = command or ""
         if len(cmd) > _QUESTION_COMMAND_MAX_CHARS:
@@ -3917,10 +3928,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             # path is an ERROR — the operator's command silently dies.
             logger.error(
                 "send_exec_approval: question POST %s for chat %s — the "
-                "runner will fall back to a typed-/approve text prompt, but "
-                "under chatlytics the slash floor intercepts /approve "
-                "server-side, so the fallback is effectively dead and an "
-                "unresolved approval times out to DENY (fail-closed)",
+                "runner asks in that chat as text instead. Without an answer "
+                "that reaches it, the approval times out to DENY (fail-closed)",
                 "failed" if outcome == _QPOST_FAILED else "outcome unknown",
                 chat_id,
             )

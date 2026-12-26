@@ -1,5 +1,25 @@
 ## [Unreleased]
 
+## [5.9.1] - date not set yet
+
+Restart the whole gateway after the update. No setting is new or changed.
+
+### Fixed
+
+- **When a command needs your OK, the question comes to your own chat with the bot again (#139).** hermes-agent 0.22
+  and later look for a method the plugin didn't have, so they asked as plain text in the chat the command came from.
+- **When you ask the bot to send or forward something to a chat it has no access to, it can now give itself that access
+  and tells you so.** The description of `chatlytics_access` allowed this and forbade it in the same breath, so the bot
+  got stuck.
+
+### Added
+
+- **`chatlytics_forward_message` forwards a message to another chat.** Until now the bot had to download a video and
+  upload it again, which failed above 764 KB. `chatlytics_dispatch` with `forwardMessage`, which the server refused, does
+  the same now.
+- `hermes chatlytics setup` and [docs/approvals.md](docs/approvals.md) say that an answer on WhatsApp takes minutes, not
+  60 seconds, and how to change `approvals.timeout`. Nobody's setting is changed.
+
 ## [5.9.0] - date not set yet
 
 ### Before you upgrade from 5.8.0

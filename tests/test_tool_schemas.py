@@ -6,7 +6,7 @@ Covers ROADMAP Phase 5 acceptance criteria:
 - AC-2: messaging tools require ``chatId`` (or ``messageId`` for
         message-target actions); non-messaging tools require their own
         primary parameter (``action``, ``query``, none)
-- AC-7: tool count >= 13 (8 baseline + 5 media) -- locked at 24 (v5.1.0, issue #17)
+- AC-7: tool count >= 13 (8 baseline + 5 media) -- locked at 25 (v5.9.1, issue #139)
 - AC-8: every tool name starts with ``chatlytics_``
 """
 
@@ -26,6 +26,7 @@ _REQUIRES_CHAT_OR_MESSAGE_ID = {
     "chatlytics_reply",
     "chatlytics_react",
     "chatlytics_edit",
+    "chatlytics_forward_message",
     "chatlytics_unsend",
     "chatlytics_pin",
     "chatlytics_unpin",
@@ -105,11 +106,11 @@ def test_all_tools_namespace_chatlytics_() -> None:
 
 
 def test_tool_count_matches_claude_code_plugin_baseline() -> None:
-    """AC-7: tool count >= 13 (8 baseline + 5 media); locked at 24 (v5.1.0)."""
+    """AC-7: tool count >= 13 (8 baseline + 5 media); locked at 25 (v5.9.1)."""
     n = len(TOOLS)
     assert n >= 13, f"Expected at least 13 tools (8 baseline + 5 media); got {n}"
-    assert n == 24, (
-        f"Tool count is locked at 24 (v5.1.0 added access/gates, #17; v4.7.0 added chatlytics_resolve_entity "
+    assert n == 25, (
+        f"Tool count is locked at 25 (v5.9.1 added chatlytics_forward_message, #139; v5.1.0 added access/gates, #17; v4.7.0 added chatlytics_resolve_entity "
         f"for issue #35); got {n}. If you intentionally added a tool, update "
         "CONTEXT + this assertion."
     )
@@ -232,6 +233,15 @@ def test_access_schema_mirrors_server() -> None:
     desc = sch["description"]
     assert "ONLY when the bot's owner explicitly asks" in desc
     assert "NEVER call it on your own initiative" in desc
+    # #139: it must not forbid what it names as a reason, or the bot asks for what it was already told.
+    assert "forward to this chat, that is the permission: grant it, also after bot_unpaired, and say so" in desc
+    assert "not to get past" not in desc
+
+
+def test_the_forward_tool_is_what_forward_means() -> None:
+    sch = _schema("chatlytics_forward_message")
+    assert "When you are asked to forward something, use this. Don't download it and upload it again." in sch["description"]
+    assert sch["required"] == ["chatId", "messageId"] and "TO" in sch["properties"]["chatId"]["description"]
 
 
 def test_gates_schema_mirrors_server() -> None:
