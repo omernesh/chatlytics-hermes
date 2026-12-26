@@ -434,7 +434,7 @@ async def test_a_summon_with_no_owning_adapter_is_refused_and_nothing_is_sent(ca
 
 async def test_every_tool_refuses_a_summon_with_no_owning_adapter() -> None:
     _, hub, _ = _profile_bot("alpha", ALPHA_SESSION)
-    assert len(TOOLS) == 24
+    assert len(TOOLS) == 25
     for name, _schema, handler in TOOLS:
         tool = _make_tool_handler(_BareCtx(), name, handler)
         out = await _in_session(lambda: tool({}), platform="chatlytics", thread_id=read_scope.LOST_KEY)
