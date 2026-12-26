@@ -1,6 +1,6 @@
 # Owner-DM approvals & clarify questions (v4.5.0)
 
-> Applies to plugin **v5.8.0**. Server counterpart: chatlytics v5.4 P8
+> Applies to plugin **v5.9.0**. Server counterpart: chatlytics v5.4 P8
 > (`POST /api/v1/bot/questions` + `question_resolved` control envelopes).
 
 Dangerous-command approvals and agent clarify questions are routed to the
@@ -54,7 +54,15 @@ class** and calls it when a dangerous command is pending. The adapter:
 3. On 201, returns `SendResult(success=True, message_id=request_id)` — the
    runner waits. When the owner's `/approve` or `/deny` arrives, the
    resolution maps approved→`"once"` / anything-else→`"deny"` into
-   `tools.approval.resolve_gateway_approval(session_key, choice)`.
+   `tools.approval.resolve_gateway_approval(session_key, choice, request_id=…)`.
+
+**An answer reaches the request the owner was shown, or none.** The plugin passes on the id that hermes-agent gives each
+request. Versions before 0.22.6 pass none, so there the plugin finds the waiting request itself. When it has timed out,
+was asked before a restart, or can't be told from another one, nothing is approved, and the owner gets a message that
+says so. The server's own "approved" only means that it passed the answer on. A late `/answer` gets a message too.
+
+hermes-agent 0.18 and later hides secrets in the command it shows. If two waiting commands differ only in the secret,
+versions before 0.22.6 can't tell which one was shown, so neither is approved.
 
 **Fail-closed:** an unresolved approval times out to **DENY**. Note that on
 POST failure the runner's typed-`/approve` text fallback is *effectively

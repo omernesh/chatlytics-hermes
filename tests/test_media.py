@@ -8,8 +8,8 @@ passthrough field (``{url, mimetype?, filename?}`` for a remote URL, or
 ``{data(base64), mimetype, filename}`` for an inlined local file). These tests
 assert that real contract; the pre-fix tests asserted the phantom endpoints.
 
-HERMES-15 (v3.0 BREAKING): the v2.0 ``send_image_file`` companion was
-removed. The ``TestResourceAutoDetection`` class at the bottom covers
+How hermes-agent itself calls these methods is in ``test_attached_files.py``.
+The ``TestResourceAutoDetection`` class at the bottom covers
 the unified ``send_image(resource: str | Path | bytes)`` auto-detection
 contract.
 
@@ -42,10 +42,8 @@ EXPECTED_AUTH = f"Bearer {API_KEY}"
 
 @pytest.fixture
 def adapter() -> ChatlyticsAdapter:
-    # HERMES-08 HI-01 fix: ``upload_allowed_roots`` MUST be configured
-    # for local-file media tests to pass under the new default-deny
-    # allowlist.  ``tempfile.gettempdir()`` covers ``tmp_path`` (pytest's
-    # per-test temp dir lives under it).
+    # HERMES-08: with a limit on the upload folders. ``tempfile.gettempdir()``
+    # covers ``tmp_path`` (pytest's per-test temp dir lives under it).
     # Media-send fix: ``/api/v1/send`` REQUIRES a WAHA session (the P-19
     # contract shared with text send()), so the fixture pins one.
     return ChatlyticsAdapter(
@@ -403,27 +401,6 @@ class TestResourceAutoDetection:
         assert result.success is False
         assert "Invalid resource" in (result.error or "")
         await adapter.disconnect()
-
-    def test_send_image_file_symbol_is_gone(
-        self, adapter: ChatlyticsAdapter
-    ) -> None:
-        """HERMES-15 acceptance criterion 4: send_image_file must NOT be usable.
-
-        The base class ``BasePlatformAdapter`` defines a text-fallback
-        default for ``send_image_file``, which would silently degrade
-        a v2.x photo-send caller into a text bubble. ``ChatlyticsAdapter``
-        shadows the inherited method with a ``_RemovedMethod`` descriptor
-        that raises ``AttributeError`` on access — v2.x callers see a
-        clear migration error pointing at ``send_image``.
-        """
-        # AC #4 literal: getattr with default returns None on AttributeError.
-        assert getattr(adapter, "send_image_file", None) is None, (
-            "send_image_file access must raise AttributeError (caught "
-            "by getattr-with-default) — no usable shim or alias"
-        )
-        # Load-bearing contract: direct access raises with migration text.
-        with pytest.raises(AttributeError, match="send_image_file was removed"):
-            adapter.send_image_file  # noqa: B018 — access triggers AttributeError
 
 
 # --- AC-7: _keep_typing heartbeats every interval --------------------

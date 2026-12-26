@@ -1,6 +1,6 @@
 # Installing chatlytics-hermes
 
-> Applies to plugin **v5.8.0**. Requires `hermes-agent>=0.14`
+> Applies to plugin **v5.9.0**. Requires `hermes-agent>=0.14`
 > (tested on 0.14.0, 0.23.1 and 1.0.8) and Python 3.10+.
 
 There are two install channels. **Use the directory plugin** unless you have

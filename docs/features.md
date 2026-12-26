@@ -1,6 +1,6 @@
 # Features: inbound bot stream, control envelopes, channel prompts, progress bubbles
 
-> Applies to plugin **v5.8.0**. Everything below is verified behavior in
+> Applies to plugin **v5.9.0**. Everything below is verified behavior in
 > `src/chatlytics_hermes/adapter.py`; wire contracts are noted where the
 > chatlytics server is the counterpart.
 
@@ -125,8 +125,12 @@ the agent where a video or document is saved.
 
 - The token and the file's address never go to the model.
 - A download goes only to the bot's own server and follows no redirect. It gets 3 seconds, with one more try after a
-  server error, and 25 MB. The bot's next messages wait meanwhile, `/stop` too, but for all files together no more
+  server error, and 25 MB. The bot's next messages wait meanwhile, but for all files together no more
   than 6 seconds in any 30. After one that took too long, that bot's files of the same kind are skipped for 30 seconds.
+- Commands don't wait: `/stop`, `/new`, `/approve`, `/deny` and `/answer` in another chat run at once. The server sends
+  these as control messages. `/stop` or `/new` from the person who sent the file ends the download, and that message says
+  the file could not be loaded. `/reset`, `/status` and `/help` wait like any text: the server puts a line of its own
+  before each text, so none starts with `/`.
 - hermes-agent doesn't count a message with a file as plain text. So it can't steer a turn that is already running,
   as a text message can.
 - hermes-agent removes the files from its cache after a day.
@@ -136,6 +140,22 @@ the agent where a video or document is saved.
 - **Voice notes and other audio are not opened.** hermes-agent would transcribe them and, unless `stt.echo_transcripts`
   is off in its config, post the transcript in the chat for everyone to read. So the agent only sees that a voice note
   came, with an address it can't open. Stickers arrive that way too.
+
+## A message just before a restart
+
+In pull mode a message is acknowledged once hermes-agent has it. One that the plugin still holds when the gateway stops
+(a text that waits for a second one, or a message whose file is loading) stays on the server, and comes again after the
+start. A crash in that moment loses nothing either.
+
+The server also sends again what came after it. The plugin keeps the ids of those messages that hermes-agent already
+has in `chatlytics-unacked-<bot>.json` in the hermes home, so they aren't answered twice. The file is there only while
+a message waits.
+
+A command first hands over everything the bot holds, so that a `/restart` is acknowledged before the restart and doesn't
+come again.
+
+A turn that already runs is not covered: `systemctl restart` ends it, and its answer is lost. `hermes gateway restart`
+refuses while a turn runs.
 
 ## Each message is sent once
 

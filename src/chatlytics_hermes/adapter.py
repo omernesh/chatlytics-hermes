@@ -19,7 +19,7 @@ Future phases:
   ``_keep_typing`` heartbeat. HERMES-15 (v3.0 BREAKING) collapsed
   the v2.0 ``send_image`` / ``send_image_file`` split into one
   unified ``send_image(chat_id, resource: str | Path | bytes, ...)``;
-  ``send_image_file`` is gone.
+  ``send_image_file`` takes the same, for hermes-agent.
 - HERMES-05 -- full Chatlytics tool surface via ``ctx.register_tool``
 
 The upstream import block is wrapped in ``try/except ImportError`` so
@@ -104,11 +104,13 @@ from .stream import (
     HEALTHY_RESET_S,
     DedupeCache,
     StreamOutcome,
+    NotTaken,
     mark_not_delivered,
     reconnect_delay,
     run_stream_once,
 )
-from . import doctor, memory_strip, pictures, read_scope
+from . import doctor, loaded, memory_strip, pictures, read_scope, unacked
+from .lane import Lane
 from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_bubble, post_send
 from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
 from .owner import (
@@ -424,20 +426,6 @@ def _url_file_field(
     return field
 
 
-def _read_file_sync(path: str) -> Tuple[bytes, str]:
-    """Synchronous file read for ``asyncio.to_thread`` offload.
-
-    Returns ``(content_bytes, basename)``. Used by both the
-    explicit-``Path`` and string-path-that-exists branches in
-    :meth:`ChatlyticsAdapter._resolve_media_url` (HERMES-15).
-    Module-level so the two branches share one implementation site
-    instead of defining identical inner functions (LOW-01 fix from
-    Phase 15 code review).
-    """
-    with open(path, "rb") as fh:
-        return fh.read(), os.path.basename(path) or "upload.bin"
-
-
 # A local file goes inside the JSON body of /api/v1/send as base64, and the server takes 1 MiB for the whole body.
 # The server's own number (chatlytics.ai src/media-limits.ts, inline_file_max_bytes). It has no upload route.
 INLINE_FILE_MAX_BYTES = 1024 * 1024 * 3 // 4 - 4096
@@ -454,49 +442,105 @@ def _json_size(body: Dict[str, Any]) -> int:
     return len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
 
 
+def _is_speech(audio: Any, is_voice: Optional[bool]) -> bool:
+    """Whether audio from hermes-agent is speech. ``is_voice`` is its own mark, which 0.14 doesn't pass on."""
+    if is_voice or isinstance(audio, (bytes, bytearray)):
+        return True
+    path = str(audio or "").split("?", 1)[0]
+    # Its speech tool names a file tts_<time>, and marks it only on platforms that need Opus. This one doesn't:
+    # the server converts.
+    if os.path.basename(path).startswith("tts_"):
+        return True
+    return is_voice is None and path.lower().endswith((".ogg", ".opus"))
+
+
+def _shown_size(size: int) -> str:
+    return f"{size / 1024 / 1024:.1f} MB" if size >= 1024 * 1024 else f"{-(-size // 1024)} KB"
+
+
+class _Shown(NamedTuple):
+    """How the chat hears about a file: hermes-agent's word for its kind, and its name in the chat."""
+
+    host_kind: str
+    name: str
+
+
+def _shown_file(kind: str, resource: Any) -> _Shown:
+    english, host_kind = {
+        "voice": ("a voice message", "audio"), "image": ("a picture", "image"), "document": ("a file", "file"),
+    }.get(kind, ("a video", "video"))
+    # A link's own name can be long or hold a key, so only a local file is named.
+    if kind != "voice" and not isinstance(resource, (bytes, bytearray)) and not _is_link(resource):
+        return _Shown(host_kind, "`" + re.sub(r"[`\s]+", " ", os.path.basename(str(resource))) + "`")
+    if _host_speaks_english():
+        return _Shown(host_kind, english)
+    return _Shown(host_kind, _host_text("media_kind." + host_kind) or "\U0001f4ce")
+
+
+def _too_big_line(file: _Shown, answer: Any) -> Optional[str]:
+    """What to tell the chat about a file over a size limit, ``None`` if ``answer`` is another failure.
+
+    ``answer`` is the server's refusal, or ``FileTooLarge.answer``, which has the same shape.
+    """
+    if not isinstance(answer, dict) or answer.get("error") != "media_too_large":
+        return None
+    size, limit = (_shown_size(n) if isinstance(n, int) else "" for n in (answer.get("file_bytes"), answer.get("limit_bytes")))
+    if not _host_speaks_english():
+        # Only what needs no words: hermes-agent's own sentence goes before it.
+        return f"{file.name}: " + (f"{size} > {limit}".strip() if limit else "> ?")
+    if not limit:
+        return f"I couldn't send {file.name}: it's too big."
+    if not size:
+        return f"I couldn't send {file.name}: it's bigger than {limit}, the most I can send."
+    return f"I couldn't send {file.name}: it's {size}, and the most I can send is {limit}."
+
+
+def _host_speaks_english() -> bool:
+    try:
+        from agent.i18n import get_language
+
+        return str(get_language()).lower().startswith("en")
+    except Exception:  # noqa: BLE001 -- a host without a language setting
+        return True
+
+
+def _host_text(key: str, **values: str) -> str:
+    """hermes-agent's own words in its language, empty if it has none for ``key`` (0.14 doesn't)."""
+    try:
+        from agent.i18n import t
+
+        text = str(t("gateway.notify." + key, **values))
+    except Exception:  # noqa: BLE001 -- the notice goes out without them
+        return ""
+    return "" if text.startswith("gateway.notify.") else text
+
+
+def _is_link(resource: Any) -> bool:
+    return isinstance(resource, str) and resource.startswith(("http://", "https://"))
+
+
+# While a batch of pictures is sent: the lines about those too big, for one notice instead of one each.
+_too_big_lines: "contextvars.ContextVar[Optional[List[Tuple[str, str]]]]" = contextvars.ContextVar("chatlytics_too_big", default=None)
+
+
 class FileTooLarge(ValueError):
     """A local file the server would refuse. The message is for the agent: DO NOT tell it to put the file online."""
 
     def __init__(self, size: int) -> None:
-        shown = f"{size / 1024 / 1024:.1f} MB" if size >= 1024 * 1024 else f"{-(-size // 1024)} KB"
+        self.answer = {"error": "media_too_large", "file_bytes": size, "limit_bytes": INLINE_FILE_MAX_BYTES}
         super().__init__(
-            f"File too large: it is {shown}, and a local file can be at most {INLINE_FILE_MAX_BYTES // 1024} KB. "
+            f"File too large: it is {_shown_size(size)}, and a local file can be at most {INLINE_FILE_MAX_BYTES // 1024} KB. "
             "Nothing was sent. Make it smaller or, only if it is already online, send its link instead."
         )
 
 
 def _read_inline_file(path: str) -> Tuple[bytes, str]:
-    """Like :func:`_read_file_sync`, but never reads more than the server takes."""
+    """The file's bytes and name. Never reads more than the server takes; for ``asyncio.to_thread``."""
     with open(path, "rb") as fh:
         content = fh.read(INLINE_FILE_MAX_BYTES + 1)
         if len(content) > INLINE_FILE_MAX_BYTES:
             raise FileTooLarge(max(os.fstat(fh.fileno()).st_size, len(content)))
     return content, os.path.basename(path) or "upload.bin"
-
-
-class _RemovedMethod:
-    """Descriptor that raises ``AttributeError`` on access.
-
-    Shadows an inherited base-class method so v3.0 BREAKING removals
-    surface as a clear migration error instead of silently inheriting
-    the base implementation. Used by :class:`ChatlyticsAdapter` to
-    block access to the removed ``send_image_file`` method (HERMES-15).
-
-    Compared to overriding ``__getattribute__``, the descriptor pays
-    its cost only at the removed-method's access site — all other
-    attribute lookups go through the normal C-level slot without
-    paying a per-access Python comparison.
-    """
-
-    def __init__(self, message: str) -> None:
-        self._message = message
-
-    def __get__(self, obj: Any, objtype: Any = None) -> Any:
-        raise AttributeError(self._message)
-
-    def __set_name__(self, owner: type, name: str) -> None:
-        # Stash the attribute name for nicer repr / introspection.
-        self._name = name
 
 
 # HERMES-10 (03-LOW-01 + PR-MED-01): webhook_path validation at __init__.
@@ -661,6 +705,10 @@ _BURST_CAP = re.compile(r"Send blocked: Burst cap reached \(\d+/\d+ in (\d+)s\)"
 _PARTIAL_ROUNDS = 3
 # The host sleeps at most this long itself; a longer wait makes it give the send up.
 _BURST_CAP_MAX_WAIT_S = 60.0
+_CAP_WAITS_PER_S = 300.0
+
+
+_Resource = Union[str, Path, bytes, bytearray]
 
 
 def _burst_cap_wait(status_code: int, error: Optional[str]) -> Optional[float]:
@@ -704,6 +752,14 @@ def _coalesce_window_s(env_name: str, extra: Dict[str, Any], key: str, default_m
     return max(0, min(ms, max_ms)) / 1000.0
 
 
+_SAY_TIMEOUT_S = 10.0
+_APPROVAL_TOO_LATE = (
+    "⚠️ Nothing was approved. The request you answered is no longer open, or I can't tell it from another one. "
+    "If it is still needed, ask me again."
+)
+_ANSWER_TOO_LATE = "⚠️ Your answer didn't reach me: that question is no longer open. If it still matters, ask me again."
+
+
 class _Held(NamedTuple):
     """An event waiting for a follow-up."""
 
@@ -711,6 +767,13 @@ class _Held(NamedTuple):
     timer: "asyncio.Task[None]"
     env: Dict[str, Any]
     since: float
+    taken: List["asyncio.Future[None]"]  # done once the host has it: only then is it acknowledged
+
+
+def _mark_taken(taken: List["asyncio.Future[None]"]) -> None:
+    for future in taken:
+        if not future.done():
+            future.set_result(None)
 
 
 def _merge_texts(first: Any, second: Any) -> Any:
@@ -1013,6 +1076,7 @@ class _BotConn:
         "own_session",
         "own_session_confirmed",
         "own_session_probe",
+        "lane",
     )
 
     def __init__(self, token: str, index: int) -> None:
@@ -1021,6 +1085,7 @@ class _BotConn:
         # reported (chatlytics INV-02). Plaintext never leaves this object.
         self.fp: str = _token_fingerprint(token, 8)
         self.client: Optional[ChatlyticsClient] = None
+        self.lane = Lane()
         # Display name from GET /api/v1/bot/me; falls back to the fingerprint
         # until the identity probe resolves it.
         self.label: str = f"bot fp={self.fp}"
@@ -1301,6 +1366,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # _control_question_resolved when the owner's /approve /deny /answer
         # reply arrives as a question_resolved control envelope.
         self._pending_questions: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+        self._answered_questions: "OrderedDict[str, None]" = OrderedDict()  # the last ones, for a second delivery
 
         # Webhook server settings (HERMES-03).
         self.webhook_host: str = (
@@ -1328,14 +1394,17 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             _host_secret("CHATLYTICS_HOME_CHANNEL") or extra.get("home_channel")
         )
 
-        # HI-01 fix (HERMES-08): path allowlist for ``filePath`` uploads.
-        # Default-deny — when unset, ALL local-file uploads are rejected.
+        # The folders local files may be sent from (HERMES-08). Unset means no limit: which files
+        # a bot may send is up to hermes-agent and the operator.
         # Use OS pathsep separator (``:`` on POSIX, ``;`` on Windows).
         _roots_raw: str = (
             _host_secret("CHATLYTICS_UPLOAD_ALLOWED_ROOTS")
             or str(extra.get("upload_allowed_roots") or "")
         )
+        self._cap_waits: Dict[str, Tuple[float, float]] = {}  # chat: since when, seconds waited
         self.upload_allowed_roots: List[Path] = []
+        # Set, but with no folder that can be used, still limits: then nothing is sent.
+        self.uploads_limited: bool = bool(_roots_raw.strip())
         if _roots_raw:
             for entry in _roots_raw.split(os.pathsep):
                 entry = entry.strip()
@@ -1391,6 +1460,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         self._webhook_order: ChatOrder = ChatOrder()
         # (bot conn id, chat, sender, session) -> the media or text waiting for a follow-up
         self._held_media: Dict[tuple, _Held] = {}
+        # The host takes no more messages. What it hasn't got yet stays unacknowledged, so the server sends it again.
+        self._inbound_closed: bool = False
 
         # HTTP client is constructed lazily on ``connect()`` so that
         # misconfigured adapters (empty base_url/api_key) raise only at
@@ -2486,10 +2557,11 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     hello.get("max_inflight"),
                 )
 
-        async def _on_envelope(env: Dict[str, Any]) -> None:
+        async def _on_envelope(env: Dict[str, Any]) -> Optional["asyncio.Future[None]"]:
             progress: Dict[str, Any] = {}
             try:
                 await self._dispatch_envelope(env, conn, progress=progress)
+                return progress.get("taken")
             except BaseException as exc:
                 # chatlytics-hermes#61: as inbound._handle does for a webhook. Once handle_message has the
                 # event the host may hold it, so forgetting it from there on would run it twice.
@@ -2500,6 +2572,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                         mark_not_delivered(exc)
                 raise
 
+        # Read here, not in _BotConn: a reload builds the new adapter while the old one still runs.
+        conn.dedupe.unacked = unacked.Unacked(unacked.path_for(conn.fp))
         conn.down_from, conn.down_alerted = time.monotonic(), None
         while self._running:
             client = conn.client
@@ -2519,6 +2593,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     max_inflight=max_inflight,
                     should_run=lambda: self._running,
                     log_tag=tag,
+                    lane=conn.lane,
                 )
             except asyncio.CancelledError:
                 raise
@@ -2766,6 +2841,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # the same chat_id-keyed send path as a normal reply, so binding only
         # on the message branch would leave them egressing from the primary
         # bot's WhatsApp account.
+        if self._inbound_closed:
+            raise NotTaken("the gateway is stopping")
         chat_key = env.get("entity_jid")
         kind = env.get("kind")
         # chatlytics#956: a summon runs alongside the chat's other turns and sends with its own bearer
@@ -2777,12 +2854,18 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         if conn is not None and kind in (None, "message") and not is_summon and isinstance(session_of_env, str) and session_of_env:
             self._note_envelope_session(conn, session_of_env)
 
+        # How far this envelope got, for a caller that is cancelled (chatlytics-hermes#61).
+        progress = {} if progress is None else progress
+        progress["message"] = True
         if kind is not None and kind != "message":
             if kind == "control":
                 # chatlytics#451: a held media turn was received BEFORE this
                 # control (/stop, /new ...), so it must reach core first.
-                if isinstance(chat_key, str):
-                    await self._flush_held_media(chat=chat_key)
+                # Those of the bot's other chats too, see _handle_or_coalesce.
+                await self._flush_held_media(conn=conn)
+                # chatlytics-hermes#122: one that is cut off runs again when the server re-sends it. DO NOT add
+                # new_conversation or retry_last: they could end a new conversation, or run a turn twice.
+                progress["dispatched"] = env.get("action") not in ("stop", "question_resolved")
                 await self._handle_control_envelope(env)
             else:
                 self._warn_unknown_control(
@@ -2793,9 +2876,6 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 )
             return
 
-        # How far this message got, for a caller that is cancelled (chatlytics-hermes#61).
-        progress = {} if progress is None else progress
-        progress["message"] = True
         # v4.3.0: record the last normal message per chat so a subsequent
         # ``retry_last`` control envelope can re-dispatch it. Recorded
         # BEFORE dispatch on purpose: a turn that crashes mid-dispatch is
@@ -3004,15 +3084,19 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # bot's token can't read.
         if admitted is not False and not is_summon and pictures.is_file(env):
             client = conn.client if conn is not None else self._client_for_chat(body["chatId"])
-            event = await pictures.attach_file(event, env, client)
+            # A /retry of a file isn't the stream's current envelope, so it has no say over the ones that wait.
+            with conn.lane.downloading() if conn is not None and not replay else contextlib.nullcontext() as cut:
+                event = await pictures.attach_file(event, env, client, cut=cut)
+        if self._inbound_closed:  # meanwhile: a file can take seconds
+            raise NotTaken("the gateway is stopping")
         progress["dispatched"] = True
-        await self._handle_or_coalesce(event, env, conn, replay=replay)
+        progress["taken"] = await self._handle_or_coalesce(event, env, conn, replay=replay)
 
     # --- Media + follow-up text coalescing (chatlytics#451) ----------------
 
     async def _handle_or_coalesce(
         self, event: Any, env: Dict[str, Any], conn: Optional["_BotConn"], *, replay: bool = False
-    ) -> None:
+    ) -> Optional["asyncio.Future[None]"]:
         """Hand ``event`` to core, folding a media message and the text that
         follows it, or a few quick texts, into ONE turn.
 
@@ -3042,28 +3126,36 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         first, so the order in the chat stays.
 
         The envelope timestamp is the server's routing time, not WhatsApp's,
-        so the window is measured here, on arrival. The held turn is already
-        acked upstream, so a process crash inside the window loses it.
-        disconnect() releases anything still held, and a control
-        envelope (/stop, /new) releases its chat's held turns first. Text that
-        is a slash command or a plaintext gateway command is never merged.
+        so the window is measured here, on arrival. disconnect() releases anything
+        still held. Text that is a slash command or a plaintext gateway command is
+        never merged.
+
+        ACK: a held message is acknowledged when core has it. Until then this returns
+        a future for that. So a stop or a crash inside the window loses nothing: the
+        server sends it again. DO NOT let a command or a control run while anything of
+        the same bot is held: acknowledgements are cumulative, so its own would wait
+        too, and a ``/restart`` that comes again after the restart restarts forever.
         """
         key = self._coalesce_key(env, conn)
         if key is None:
             await self.handle_message(event)
-            return
+            return None
         has_media = bool(env.get("has_media"))
         command = not has_media and _is_command_text(env.get("text"))
         alone = replay or command or bool(env.get("edited")) or env.get("trigger_source") == FROM_ME
         for other in [k for k, h in self._held_media.items()
                       if k != key and k[:2] == key[:2] and not h.env.get("has_media")]:
             await self._release_now(other)
+        if alone:
+            await self._flush_held_media(conn=conn, but=key)
         since = time.monotonic()
+        taken: List["asyncio.Future[None]"] = []
         held = self._held_media.get(key)
         if held is None:
             pass
         elif not (has_media or command) and held.env.get("has_media"):
             self._drop_held(key)
+            taken = held.taken
             event = _merge_media_and_text(held.event, event)
         elif (
             has_media
@@ -3075,6 +3167,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             await self._release_now(key)
         else:
             self._drop_held(key)
+            taken = held.taken
             event, since = _merge_texts(held.event, event), held.since
             env = _merge_text_envs(held.env, env)
             self._remember_last_message(env)  # /retry repeats all of it
@@ -3083,10 +3176,15 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         else:
             wait = 0.0 if alone else min(self.text_coalesce_s, since + _TEXT_BURST_MAX_S - time.monotonic())
         if wait <= 0:
-            await self.handle_message(event)
-            return
+            try:
+                await self.handle_message(event)
+            finally:
+                _mark_taken(taken)
+            return None
+        mine: "asyncio.Future[None]" = asyncio.get_running_loop().create_future()
         timer = asyncio.ensure_future(self._release_held_media(key, event, wait))
-        self._held_media[key] = _Held(event, timer, env, since)
+        self._held_media[key] = _Held(event, timer, env, since, [*taken, mine])
+        return mine
 
     async def reauthorize_native_roles(self, source: Any) -> bool:
         """hermes >= 0.22.5 native-admission hook for a pinned owner (#5).
@@ -3123,16 +3221,46 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             await self.handle_message(event)
         except Exception:  # noqa: BLE001 -- a background release must not die silently
             logger.exception("held turn failed to dispatch")
+        finally:
+            _mark_taken(held.taken)
 
-    async def _flush_held_media(self, chat: Optional[str] = None) -> None:
-        """Dispatch held turns now, in arrival order. Never raises.
-
-        ``chat=None`` flushes everything (teardown); otherwise only that
-        chat's (a control envelope must not overtake them).
-        """
-        keys = [k for k in self._held_media if chat is None or k[1] == chat]
-        for k in keys:
+    async def _flush_held_media(self, conn: Optional["_BotConn"] = None, but: Optional[tuple] = None) -> None:
+        """Dispatch held turns now, in arrival order: all, or one bot's. ``but`` stays. Never raises."""
+        for k in [k for k in self._held_media if k != but and (conn is None or k[0] == id(conn))]:
             await self._release_now(k)
+
+    def _close_inbound(self) -> None:
+        """The host takes no more messages: leave what is held to the server, which sends it again."""
+        self._inbound_closed = True
+        if self._held_media:
+            logger.info("%d message(s) not handed over before the stop: the server sends them again", len(self._held_media))
+        for key in list(self._held_media):
+            held = self._drop_held(key)
+            for future in held.taken if held is not None else ():
+                future.cancel()
+
+    async def stop_inbound(self) -> None:
+        """hermes-agent 1.0.8 calls this before it stops taking messages. Sending still works after it.
+
+        DO NOT hand over what is held here: the host already refuses new turns and says so in the chat.
+        The host cancels this after 10 s, and disconnect() then finishes it.
+        """
+        if self.inbound_mode != "longpoll":
+            return
+        self._close_inbound()
+        tasks = [t for t in (self._poll_task, *(c.task for c in self._conns[1:])) if t is not None and not t.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def set_message_handler(self, handler: Any) -> None:
+        """None: the host is stopping. A host without :meth:`stop_inbound` only says it this way."""
+        super().set_message_handler(handler)
+        if handler is None:
+            self._close_inbound()
+        else:
+            self._inbound_closed = False
 
     def _drop_held(self, key: tuple) -> Optional[_Held]:
         held = self._held_media.pop(key, None)
@@ -3148,6 +3276,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             await self.handle_message(held.event)
         except Exception:  # noqa: BLE001 -- must not stop the message that released it
             logger.exception("held turn failed to dispatch at flush")
+        finally:
+            _mark_taken(held.taken)
 
     # --- Control envelopes (v4.3.0 — chatlytics v5.4 P6) -------------------
 
@@ -3742,10 +3872,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         runner, so an unresolved approval times out to deny (fail-closed).
         The WARNING below documents this for operators.
         """
-        cmd = command or ""
+        cmd = cmd_shown = command or ""
         if len(cmd) > _QUESTION_COMMAND_MAX_CHARS:
             cmd = cmd[:_QUESTION_COMMAND_MAX_CHARS] + "…"
         text = f"{description}:\n{cmd}"
+        shown = None if request_id else self._shown_approval(session_key, cmd_shown, description)
+        if shown is not None:  # hermes-agent 0.21 to 0.22.5 has an id, but doesn't pass it on
+            request_id = shown.data.get("request_id")
         # v4.5.1 (review-d3 X15): register BEFORE the POST so a
         # question_resolved envelope racing the POST response can never
         # orphan the owner's reply.
@@ -3756,6 +3889,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 "kind": "approval",
                 "session_key": session_key,
                 "approval_request_id": request_id,
+                "approval_entry": shown,
                 "clarify_id": None,
                 "future": None,
                 "chat_id": chat_id,
@@ -3972,6 +4106,69 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             return answer
         return None
 
+    def _shown_approval(self, session_key: str, command: str, description: str) -> Any:
+        """The host's own request behind a prompt without an id (hermes-agent before 0.22.6), or None.
+
+        The host queues the request just before it asks, so this is the newest one with this text that no other
+        question stands for. hermes-agent 0.18 and later shows the command with its secrets hidden, but queues it as it
+        is. Two commands that differ only in the secret look the same in the prompt, so then it is None.
+        """
+        try:
+            queue = list(host_attr(APPROVAL, "_gateway_queues").get(session_key) or [])
+        except Exception:  # noqa: BLE001 -- another host: the answer is refused then
+            return None
+        taken = [e.get("approval_entry") for e in self._pending_questions.values()]
+        found = []
+        for item in reversed(queue):
+            data = getattr(item, "data", None) or {}
+            if (
+                command in (data.get("command"), self._secrets_hidden(data.get("command")))
+                and data.get("description") in (description, None, "")  # the host shows a text of its own for none
+                and not any(item is other for other in taken)
+            ):
+                found.append(item)
+        return found[0] if len({item.data["command"] for item in found}) == 1 else None
+
+    @staticmethod
+    def _secrets_hidden(command: Any) -> Any:
+        """As ``_redact_approval_command`` of hermes-agent 0.18 to 0.22.5 does. Later ones pass an id."""
+        try:
+            from agent.redact import redact_sensitive_text
+
+            return redact_sensitive_text(str(command or ""), force=True)
+        except Exception:  # noqa: BLE001 -- 0.14 hides nothing
+            return command
+
+    @staticmethod
+    def _answer_shown_approval(session_key: str, item: Any, choice: str) -> int:
+        """Answer exactly this request, if it still waits. Returns how many were answered, as the host's resolver does."""
+        if item is None:
+            return 0
+        with host_attr(APPROVAL, "_lock"):
+            queues = host_attr(APPROVAL, "_gateway_queues")
+            queue = queues.get(session_key) or []
+            if not any(item is other for other in queue):
+                return 0
+            queue[:] = [other for other in queue if other is not item]
+            if not queue:
+                queues.pop(session_key, None)
+            item.result = choice
+            item.event.set()
+        return 1
+
+    async def _say(self, chat_id: Any, text: str) -> None:
+        """A notice of the plugin's own. Unlike :meth:`send`, it leaves the chat's progress bubble alone. Never raises."""
+        try:
+            body, problem = self._build_send_body(chat_id, text, None)
+            if body is None:
+                logger.warning("could not send a notice: %s", problem)
+                return
+            response = await asyncio.wait_for(post_send(self._client_for_turn(chat_id, None), body), _SAY_TIMEOUT_S)
+            if response.status_code >= 300:
+                logger.warning("could not send a notice (HTTP %s)", response.status_code)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("could not send a notice (%s)", type(exc).__name__)
+
     async def _control_question_resolved(self, env: Dict[str, Any]) -> None:
         """Handle a ``question_resolved`` control envelope from the owner DM.
 
@@ -4003,10 +4200,18 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 self._warn_unknown_control(
                     f"question_resolved:unknown:{request_id}",
                     "question_resolved for unknown/expired request_id %s — "
-                    "ignoring (already resolved, timed out, or evicted)",
+                    "ignoring (already resolved, timed out, evicted, or asked before a restart)",
                     request_id,
                 )
+                # The server has told the owner that it passed the answer on. After a denial nothing runs either way.
+                notice = {"approved": _APPROVAL_TOO_LATE, "answered": _ANSWER_TOO_LATE}.get(env.get("resolution"))
+                if notice and request_id not in self._answered_questions:  # not when its answer came twice
+                    self._answered_questions[request_id] = None
+                    await self._say(env.get("entity_jid"), notice)
                 return
+            self._answered_questions[request_id] = None
+            while len(self._answered_questions) > _PENDING_QUESTIONS_MAX:
+                self._answered_questions.popitem(last=False)
             resolution = env.get("resolution")
             answer = env.get("answer")
             kind = entry.get("kind")
@@ -4034,24 +4239,25 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                         request_id,
                     )
                     return
-                # Without the host's id the resolver takes the session's
-                # oldest approval, which may be a different command. A host
-                # that never sends an id keeps that behaviour.
+                # DO NOT call the resolver without the host's id: it then answers the session's oldest
+                # request, which may be another command, one the person was never shown.
+                session_key = entry.get("session_key") or ""
                 host_request_id = entry.get("approval_request_id")
-                resolved_count = resolve_gateway_approval(
-                    entry.get("session_key") or "",
-                    choice,
-                    **({"request_id": host_request_id} if host_request_id else {}),
-                )
+                if host_request_id:
+                    resolved_count = resolve_gateway_approval(session_key, choice, request_id=host_request_id)
+                else:
+                    resolved_count = self._answer_shown_approval(session_key, entry.get("approval_entry"), choice)
                 if resolved_count == 0:
                     logger.warning(
                         "question_resolved %s: resolution %r mapped to %r but "
                         "resolved_count=0 — the gateway-side approval already "
-                        "timed out",
+                        "timed out, or can't be told from another one; nothing was approved",
                         request_id,
                         resolution,
                         choice,
                     )
+                    if choice == "once":  # the server has already told the owner "approved"
+                        await self._say(env.get("entity_jid"), _APPROVAL_TOO_LATE)
                 else:
                     logger.info(
                         "question_resolved %s: approval %s by owner "
@@ -4170,6 +4376,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # tools.py per-tool guard + the send() guard below). When a token IS
         # present this branch is skipped and the existing connect() path runs
         # byte-for-byte unchanged.
+        # Only a gateway connects. "plugin registered" comes from every hermes command too, into the same log.
+        logger.info("chatlytics: this gateway runs the plugin %s", loaded.describe())
+        loaded.write_down()  # for the doctor
         # chatlytics#952 (#47 fix pass 3): an operator prompt line that imitates the prompt's tail locks every
         # non-owner turn down. Say so once per adapter, at boot, naming the line. Never raises.
         if not getattr(self, "_operator_prompts_checked", False):
@@ -5031,10 +5240,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         """Resolve + allowlist-check a local upload path. HI-01 fix preserved.
 
         Returns the resolved ``Path`` on success. Raises
-        :class:`PermissionError` when the allowlist is empty
-        (default-deny) or the path is outside every configured root.
+        :class:`PermissionError` when ``CHATLYTICS_UPLOAD_ALLOWED_ROOTS`` is set
+        and the path is outside every configured root.
 
-        Used by :meth:`_resolve_media_url` from BOTH the explicit
+        Used by :meth:`_resolve_media_file_field` from BOTH the explicit
         ``Path`` object branch and the implicit ``str`` + ``exists()``
         branch (HERMES-15). Pulled out so the security check has exactly
         one canonical implementation site — drift here would silently
@@ -5046,12 +5255,12 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             raise PermissionError(
                 f"Cannot resolve upload path {str(candidate)!r}: {exc}"
             ) from exc
+        if not self.uploads_limited:
+            return resolved
         if not self.upload_allowed_roots:
             raise PermissionError(
-                "Local file uploads are disabled: set "
-                "CHATLYTICS_UPLOAD_ALLOWED_ROOTS to an allowlist of "
-                "absolute paths (OS-pathsep separated) to enable "
-                "local-file uploads."
+                "CHATLYTICS_UPLOAD_ALLOWED_ROOTS is set, but names no folder that can be used. "
+                "Give absolute paths, or remove the setting to send files from any folder."
             )
         for root in self.upload_allowed_roots:
             # Path.is_relative_to landed in 3.9; we pin >=3.10 in
@@ -5071,119 +5280,6 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             f"Refusing upload outside CHATLYTICS_UPLOAD_ALLOWED_ROOTS: "
             f"{resolved}"
         )
-
-    async def _resolve_media_url(
-        self,
-        resource: Union[str, Path, bytes, bytearray],
-        *,
-        upload_filename: Optional[str] = None,
-        content_type: Optional[str] = None,
-    ) -> str:
-        """Resolve a media resource to a remotely-hosted URL.
-
-        HERMES-15 (v3.0 BREAKING — library API): unified resolver with
-        explicit ``Path`` support and an unambiguous failure mode.
-
-        Branches (evaluated IN ORDER — order matters for correctness):
-
-        1. ``bytes`` / ``bytearray`` — uploaded to ``/api/v1/upload``;
-           returned ``{url}`` becomes the media URL. Preserved from
-           HERMES-04 — caller-supplied raw bytes is a legitimate path.
-        2. ``Path`` object — resolved + allowlist-checked + read +
-           uploaded. New in HERMES-15 for explicit ergonomics.
-        3. ``str`` starting with ``http://`` or ``https://`` — returned
-           as-is (URL passthrough, no upload).
-        4. ``str`` whose ``Path(s).expanduser().exists()`` is true —
-           treated as a local path; resolved + allowlist-checked + read
-           + uploaded.
-        5. Anything else (typically a malformed ``str`` that is neither
-           a URL nor an existing path) — raises :class:`ValueError`.
-
-        The blocking ``open()+read()`` for local files runs in a worker
-        thread via :func:`asyncio.to_thread` so concurrent media tool
-        invocations do not stall the event loop while a multi-MB file
-        is read off disk (fix for 04-MED-02 / surfaced by HERMES-05
-        tool layer in 05-MED-02). Both file branches share this wrap.
-
-        Raises:
-
-        - :class:`PermissionError` — path is outside
-          ``CHATLYTICS_UPLOAD_ALLOWED_ROOTS`` (HI-01 default-deny
-          preserved).
-        - :class:`ValueError` — input is not bytes / Path / URL /
-          existing string path. Caught by :meth:`_send_media_payload`
-          and surfaced as ``SendResult(success=False, error=...)``.
-        - :class:`RuntimeError` — upload endpoint did not return a
-          ``url`` field in its JSON body.
-
-        Callers wrap exceptions into
-        ``SendResult(success=False, error=...)`` via
-        :meth:`_send_media_payload`.
-        """
-        assert self._client is not None  # caller guards
-
-        # Branch 1: raw bytes — upload as-is.
-        if isinstance(resource, (bytes, bytearray)):
-            name = upload_filename or "upload.bin"
-            ctype = content_type or _guess_content_type(name)
-            upload_response = await self._client.upload_file(
-                filename=name, content=bytes(resource), content_type=ctype
-            )
-
-        # Branch 2: explicit Path object — local file, allowlist-enforced.
-        elif isinstance(resource, Path):
-            resolved = self._enforce_upload_allowlist(resource)
-            content, basename = await asyncio.to_thread(
-                _read_file_sync, str(resolved)
-            )
-            name = upload_filename or basename
-            ctype = content_type or _guess_content_type(name)
-            upload_response = await self._client.upload_file(
-                filename=name, content=content, content_type=ctype
-            )
-
-        # Branch 3: URL string — passthrough.
-        elif isinstance(resource, str) and resource.startswith(("http://", "https://")):
-            return resource
-
-        # Branch 4: string path that exists on disk — local file.
-        elif isinstance(resource, str) and Path(resource).expanduser().exists():
-            resolved = self._enforce_upload_allowlist(Path(resource))
-            content, basename = await asyncio.to_thread(
-                _read_file_sync, str(resolved)
-            )
-            name = upload_filename or basename
-            ctype = content_type or _guess_content_type(name)
-            upload_response = await self._client.upload_file(
-                filename=name, content=content, content_type=ctype
-            )
-
-        # Branch 5: unresolvable input — clean ValueError.
-        else:
-            raise ValueError(
-                "resource must be a URL (http://, https://) or a local "
-                f"file path that exists; got {type(resource).__name__}="
-                f"{resource!r}"
-            )
-
-        if upload_response.status_code != 200:
-            raise RuntimeError(
-                f"Upload to /api/v1/upload returned HTTP {upload_response.status_code}"
-            )
-
-        try:
-            payload = upload_response.json()
-        except Exception as exc:  # noqa: BLE001
-            raise RuntimeError(
-                f"Upload response was not valid JSON: {exc}"
-            ) from exc
-
-        if not isinstance(payload, dict) or "url" not in payload:
-            raise RuntimeError(
-                "Upload response missing 'url' field; "
-                f"got keys: {list(payload.keys()) if isinstance(payload, dict) else type(payload).__name__}"
-            )
-        return payload["url"]
 
     def _make_send_result(self, response: httpx.Response) -> "SendResult":
         """Convert a Chatlytics send-media response into a SendResult.
@@ -5239,8 +5335,6 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         - ``{"data": <base64>, "mimetype": ..., "filename": ...}`` for a
           local ``Path`` / existing string path / raw bytes (inlined).
 
-        Mirrors the URL-vs-local-vs-bytes auto-detection that
-        ``_resolve_media_url`` used, MINUS the (non-existent) upload step.
         Blocking file reads run off the event loop via ``asyncio.to_thread``
         (preserves the 04-MED-02 fix).
 
@@ -5309,6 +5403,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         filename: Optional[str] = None,
         content_type: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        wait_for_cap: bool = False,
     ) -> "SendResult":
         """Resolve resource -> file field, build body, POST /api/v1/send.
 
@@ -5337,11 +5432,11 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             return SendResult(success=False, error=f"File not found: {exc}")
         except PermissionError as exc:
             # HI-01 surface: path is outside CHATLYTICS_UPLOAD_ALLOWED_ROOTS
-            # OR the allowlist is empty (default-deny). Distinct from a
+            # (only when that is set). Distinct from a
             # generic OSError so the tool layer / operator can tell why.
             return SendResult(success=False, error=f"Permission denied: {exc}")
         except FileTooLarge as exc:
-            return SendResult(success=False, error=str(exc))
+            return SendResult(success=False, error=str(exc), raw_response=exc.answer)
         except ValueError as exc:
             # resource was neither a URL, a Path, nor an existing string path.
             return SendResult(success=False, error=f"Invalid resource: {exc}")
@@ -5394,6 +5489,17 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             # v4.6.0 (MULTIBOT): same bearer-is-routing rule as send() — media
             # must egress on the account bound to this chat.
             response = await post_send(self._client_for_turn(chat_id, summon_key), body, timeout=media_timeout)
+            # Issue #41: the host sends a refused text again after the burst cap's window, but not a file.
+            # A refused send never left the server, so this can't send the file twice.
+            wait = _burst_cap_wait(response.status_code, response.text) if wait_for_cap else None
+            if wait is not None and self._may_wait_for_cap(chat_id, wait):
+                logger.info("a file was refused by the burst cap; sending it again in %.0f s", wait)
+                await asyncio.sleep(wait)
+                if read_scope.route_closed(summon_key, chat_id):
+                    return SendResult(
+                        success=False, error=_ROUTE_CLOSED_ERROR, raw_response={"code": _ROUTE_EXPIRED}
+                    )
+                response = await post_send(self._client_for_turn(chat_id, summon_key), body, timeout=media_timeout)
         except httpx.RequestError as exc:
             return _transport_failure(exc)
 
@@ -5410,27 +5516,95 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             )
         return self._make_send_result(response)
 
+    async def _send_file(
+        self, chat_id: str, kind: str, from_host: Optional[_Resource], resource: Optional[_Resource], **options: Any
+    ) -> "SendResult":
+        """hermes-agent names the file by its own argument (``file_path``, ``image_url``, ...), the plugin's tools say
+        ``resource``. DO NOT rename the host's: it passes them by name, and a wrong one lost every attached file.
+        """
+        from_tool = resource is not None
+        result = await self._send_media_payload(
+            chat_id, kind, resource if from_tool else from_host, wait_for_cap=not from_tool, **options
+        )
+        if from_tool or result.success:
+            return result  # A tool tells the agent.
+        # For a file in a reply, hermes-agent only says that it couldn't be delivered.
+        file = _shown_file(kind, from_host)
+        line = _too_big_line(file, result.raw_response)
+        if line is None:
+            return result
+        batch = _too_big_lines.get()
+        if batch is not None:
+            batch.append((file.host_kind, line))
+        elif await self._tell_too_big(chat_id, [(file.host_kind, line)], options.get("metadata")):
+            result.raw_response = {**result.raw_response, "failure_notice_sent": True}
+        return result
+
+    async def _tell_too_big(self, chat_id: str, lines: List[Tuple[str, str]], metadata: Optional[Dict[str, Any]]) -> bool:
+        """Say in the chat which files were too big. False if it didn't go out, so hermes-agent sends its own notice."""
+        # emit_warning keeps to the operator's setting for warnings, and gives None when they are off. 0.14 has none.
+        say = getattr(self, "emit_warning", None) or self.send
+        text = "\n".join(line for _, line in lines)
+        host = "" if _host_speaks_english() else _host_text(
+            "media_delivery_failed", kind=_host_text("media_kind." + lines[0][0]))
+        try:
+            told = await say(chat_id, f"{host}\n{text}" if host else "\u26a0\ufe0f " + text, metadata=metadata)
+        except Exception as exc:  # noqa: BLE001 -- the other files still have to go out
+            logger.warning("could not say that a file is too big: %s", type(exc).__name__)
+            return False
+        return told is None or bool(told.success)
+
+    async def send_multiple_images(
+        self, chat_id: str, images: List[Tuple[str, str]], metadata: Optional[Dict[str, Any]] = None, *args: Any, **kwargs: Any
+    ) -> Any:
+        """hermes-agent's own loop, with one notice for all pictures that are too big. It says nothing itself when
+        only some are lost."""
+        lines: List[Tuple[str, str]] = []
+        token = _too_big_lines.set(lines)
+        try:
+            result = await super().send_multiple_images(chat_id, images, metadata, *args, **kwargs)
+        finally:
+            _too_big_lines.reset(token)
+        if lines and await self._tell_too_big(chat_id, lines, metadata) and len(lines) == len(images) and result is not None:
+            raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+            result.raw_response = {**raw, "failure_notice_sent": True}
+        return result
+
+    def _may_wait_for_cap(self, chat_id: str, seconds: float) -> bool:
+        """At most one window of waiting per chat in 5 minutes, for all files together: a reply with many files must
+        not hold up the chat's next message for minutes."""
+        now = time.monotonic()
+        for chat, (since, _) in list(self._cap_waits.items()):
+            if now - since > _CAP_WAITS_PER_S:
+                del self._cap_waits[chat]
+        since, waited = self._cap_waits.get(chat_id, (now, 0.0))
+        if waited + seconds > _BURST_CAP_MAX_WAIT_S:
+            return False
+        self._cap_waits[chat_id] = (since, waited + seconds)
+        return True
+
     async def send_image(
         self,
         chat_id: str,
-        resource: Union[str, Path, bytes, bytearray],
+        image_url: Optional[_Resource] = None,
         caption: Optional[str] = None,
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
         """Send an image as a native WhatsApp photo attachment.
 
         HERMES-15 (v3.0 BREAKING — library API): unified resource shape.
-        The v2.0/v2.1 ``send_image_file`` companion is GONE. Callers
-        pass ``resource`` in any of four forms; the adapter auto-detects
-        which branch applies in :meth:`_resolve_media_url`:
+        Callers pass ``resource`` in any of four forms; the adapter auto-detects
+        which branch applies in :meth:`_resolve_media_file_field`:
 
-        - ``http(s)://...`` ``str`` — used as ``mediaUrl`` directly.
-        - ``Path`` object — local file, uploaded via multipart.
+        - ``http(s)://...`` ``str`` — sent as a link.
+        - ``Path`` object — local file, sent inline.
         - ``str`` whose ``Path(s).exists()`` is true — local file (the
-          adapter resolves + uploads the same as the ``Path`` branch).
-        - ``bytes`` / ``bytearray`` — uploaded as raw bytes (preserved
+          adapter resolves + sends it the same as the ``Path`` branch).
+        - ``bytes`` / ``bytearray`` — sent inline too (preserved
           from HERMES-04).
         - Anything else — :class:`ValueError`, surfaced by
           :meth:`_send_media_payload` as
@@ -5449,17 +5623,19 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         See CHANGELOG entry "BREAKING — adapter send_* unified resource
         shape" for migration guidance from v2.x callers.
         """
-        return await self._send_media_payload(
-            chat_id, "image", resource, caption=caption, metadata=metadata
+        return await self._send_file(
+            chat_id, "image", image_url, resource, caption=caption, metadata=metadata
         )
 
     async def send_animation(
         self,
         chat_id: str,
-        resource: Union[str, Path, bytes, bytearray],
+        animation_url: Optional[_Resource] = None,
         caption: Optional[str] = None,
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
         """Send an animated GIF / short MP4 as inline video.
@@ -5472,66 +5648,63 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         signature evolution (HI-03 fix from HERMES-08).
 
         HERMES-15: ``resource`` accepts URL str, Path, string path, or
-        bytes (auto-detected by :meth:`_resolve_media_url`).
+        bytes (auto-detected by :meth:`_resolve_media_file_field`).
         """
-        return await self._send_media_payload(
-            chat_id, "animation", resource, caption=caption, metadata=metadata
+        return await self._send_file(
+            chat_id, "animation", animation_url, resource, caption=caption, metadata=metadata
         )
 
     async def send_voice(
         self,
         chat_id: str,
-        resource: Union[str, Path, bytes, bytearray],
+        audio_path: Optional[_Resource] = None,
         caption: Optional[str] = None,
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
-        """Send an audio file as a WhatsApp voice bubble (NOT media-player audio).
+        """Send speech as a voice message, and other audio from hermes-agent as a file.
 
-        ``mediaType=voice`` deliberately -- the gateway distinguishes
-        voice messages (push-to-talk UX, waveform, no controls) from
-        ``mediaType=audio`` (full media player, scrubber, title).  This
-        handler always emits voice; callers needing the media-player
-        experience should use :meth:`send_document` with an
-        appropriate filename.
-
-        HERMES-15: ``resource`` accepts URL str, Path, string path, or
-        bytes (auto-detected by :meth:`_resolve_media_url`).
+        hermes-agent sends every audio file here, music too. ``resource`` comes from the plugin's voice tool,
+        which was asked for a voice message, so that is always one.
         """
-        # caption is accepted for signature parity; voice bubbles
-        # technically support it but the gateway hides captions in some
-        # clients.  Pass it through anyway so the gateway can decide.
-        return await self._send_media_payload(
-            chat_id, "voice", resource, caption=caption, metadata=metadata
+        kind = "voice" if resource is not None or _is_speech(audio_path, kwargs.get("is_voice")) else "document"
+        return await self._send_file(
+            chat_id, kind, audio_path, resource, caption=caption, metadata=metadata
         )
 
     async def send_video(
         self,
         chat_id: str,
-        resource: Union[str, Path, bytes, bytearray],
+        video_path: Optional[_Resource] = None,
         caption: Optional[str] = None,
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
         """Send a video as inline playable media.
 
         HERMES-15: ``resource`` accepts URL str, Path, string path, or
-        bytes (auto-detected by :meth:`_resolve_media_url`).
+        bytes (auto-detected by :meth:`_resolve_media_file_field`).
         """
-        return await self._send_media_payload(
-            chat_id, "video", resource, caption=caption, metadata=metadata
+        return await self._send_file(
+            chat_id, "video", video_path, resource, caption=caption, metadata=metadata
         )
 
     async def send_document(
         self,
         chat_id: str,
-        resource: Union[str, Path, bytes, bytearray],
+        file_path: Optional[_Resource] = None,
         caption: Optional[str] = None,
         file_name: Optional[str] = None,
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        resource: Optional[_Resource] = None,
         **kwargs: Any,
     ) -> "SendResult":
         """Send a generic file as a downloadable WhatsApp document.
@@ -5542,46 +5715,26 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         back to the basename / a generic ``upload.bin``.
 
         HERMES-15: ``resource`` accepts URL str, Path, string path, or
-        bytes (auto-detected by :meth:`_resolve_media_url`).
+        bytes (auto-detected by :meth:`_resolve_media_file_field`).
         """
         # base signature uses ``file_name``; we ALSO accept ``filename``
         # via kwargs because every other handler in this module uses the
         # shorter spelling.
         if file_name is None and "filename" in kwargs:
             file_name = kwargs.pop("filename")
-        return await self._send_media_payload(
+        return await self._send_file(
             chat_id,
             "document",
+            file_path,
             resource,
             caption=caption,
             filename=file_name,
             metadata=metadata,
         )
 
-    # HERMES-15 (v3.0 BREAKING): ``send_image_file`` was DELETED from
-    # the Chatlytics adapter. The unified :meth:`send_image` now
-    # accepts ``str | Path | bytes`` and auto-detects which branch to
-    # use via :meth:`_resolve_media_url`. No deprecation alias — clean
-    # break per operator preference.
-    #
-    # The base class ``BasePlatformAdapter.send_image_file`` provides
-    # a generic text-fallback default. To honor the "clean break"
-    # intent (no silent degradation to a text bubble), we shadow the
-    # inherited method with the ``_RemovedMethod`` descriptor below so
-    # v2.x callers see a clear ``AttributeError`` on upgrade with
-    # migration guidance, instead of an unexpected text-message side
-    # effect. Using a descriptor (rather than ``__getattribute__``)
-    # keeps the cost paid only at the removed-method's access site —
-    # all other attribute lookups continue through the C-level slot
-    # without paying a per-access Python comparison.
-    send_image_file = _RemovedMethod(
-        "ChatlyticsAdapter.send_image_file was removed in v3.0 "
-        "(HERMES-15). Use adapter.send_image(chat_id, resource: "
-        "str | Path | bytes) — the unified method auto-detects "
-        "URL vs local-file vs raw-bytes inputs. See the v3.0 "
-        "CHANGELOG entry 'BREAKING — adapter send_* unified "
-        "resource shape' for migration guidance."
-    )
+    async def send_image_file(self, chat_id: str, image_path: _Resource, *args: Any, **kwargs: Any) -> "SendResult":
+        """hermes-agent sends a local picture with this one. DO NOT remove it again: without it the picture is lost."""
+        return await self.send_image(chat_id, image_path, *args, **kwargs)
 
     # --- UX polish (HERMES-04 + HERMES-08 BL-01 fix) -----------------------
 
@@ -6473,7 +6626,7 @@ def register(ctx: Any) -> None:
         raise
 
     logger.info(
-        "chatlytics plugin registered (chatlytics-hermes v%s): platform + "
+        "chatlytics plugin registered (chatlytics-hermes %s): platform + "
         "tool surface loaded",
-        _PLUGIN_VERSION,
+        loaded.describe(),
     )

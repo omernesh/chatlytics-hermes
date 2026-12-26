@@ -33,6 +33,7 @@ f. hermes-agent version >= plugin floor (no-downgrade guard)
 Warnings:
 
 - webhook mode while the bot has no webhook address: it probably gets no messages (issue #107)
+- the gateway runs other code than the plugin folder has: see :mod:`.loaded`
 - no ``allow_admin_from``: the plugin doesn't know who the owner is (issue #109)
 
 Network checks share one sync ``httpx.Client`` and classify failures through
@@ -50,6 +51,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
+from . import loaded
 from .diagnostics import (
     DNS_BASE_URL,
     check_hermes_agent_version,
@@ -326,6 +328,11 @@ def doctor(
             failures += 1
         print_fn(f"{status} — {label}: {message}")
 
+    code = loaded.compare(plugin_dir if plugin_dir is not None else default_plugins_dir())
+    if code is not None and code.ok:
+        print_fn(f"PASS — code: {code.message}")
+    elif code is not None:
+        warnings.append(("code", code.message))
     if not owner_is_set():
         warnings.append(("owner", (
             "no allow_admin_from in config.yaml, so the plugin doesn't know who the owner is: every chat, the owner's "

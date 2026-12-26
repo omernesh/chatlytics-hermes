@@ -1148,7 +1148,7 @@ def _resolve_resource(*, file: Optional[str] = None, mediaUrl: Optional[str] = N
 
     ``file`` is the canonical param — a URL or a local path; the adapter
     auto-detects URL vs local-path vs bytes in
-    :meth:`ChatlyticsAdapter._resolve_media_url`. ``mediaUrl``/``filePath``
+    :meth:`ChatlyticsAdapter._resolve_media_file_field`. ``mediaUrl``/``filePath``
     are back-compat aliases. Precedence: file > mediaUrl > filePath.
     Returning ``None`` is a programming error (the schema's ``anyOf``
     enforces presence of at least one); the adapter call then fails with a
@@ -1178,12 +1178,7 @@ async def chatlytics_send_image(
     ...)`` method. Either ``mediaUrl`` or ``filePath`` is required —
     ``_resolve_resource`` picks one of them and hands it to the
     adapter, which auto-detects URL vs local-path vs bytes in
-    :meth:`ChatlyticsAdapter._resolve_media_url`.
-
-    The v2.0/v2.1 split (``adapter.send_image`` vs
-    ``adapter.send_image_file``) is gone at the adapter layer. The
-    tool layer has always exposed one face; only the internal
-    dispatch simplified.
+    :meth:`ChatlyticsAdapter._resolve_media_file_field`.
 
     Tool surface stays at 21 tools — this is an internal simplification
     only. MCP / Hermes callers see no behavior change.
@@ -1196,7 +1191,7 @@ async def chatlytics_send_image(
     resource = _resolve_resource(file=file, mediaUrl=mediaUrl, filePath=filePath)
     if not resource:
         return {"success": False, "error": "A media `file` (an https:// URL or a local path) is required."}
-    result = await adapter.send_image(chatId, resource, caption=caption)
+    result = await adapter.send_image(chatId, resource=resource, caption=caption)
     return _media_result_dict(result)
 
 
@@ -1218,7 +1213,7 @@ async def chatlytics_send_voice(
     resource = _resolve_resource(file=file, mediaUrl=mediaUrl, filePath=filePath)
     if not resource:
         return {"success": False, "error": "A media `file` (an https:// URL or a local path) is required."}
-    result = await adapter.send_voice(chatId, resource, caption=caption)
+    result = await adapter.send_voice(chatId, resource=resource, caption=caption)
     return _media_result_dict(result)
 
 
@@ -1240,7 +1235,7 @@ async def chatlytics_send_video(
     resource = _resolve_resource(file=file, mediaUrl=mediaUrl, filePath=filePath)
     if not resource:
         return {"success": False, "error": "A media `file` (an https:// URL or a local path) is required."}
-    result = await adapter.send_video(chatId, resource, caption=caption)
+    result = await adapter.send_video(chatId, resource=resource, caption=caption)
     return _media_result_dict(result)
 
 
@@ -1264,7 +1259,7 @@ async def chatlytics_send_file(
     if not resource:
         return {"success": False, "error": "A media `file` (an https:// URL or a local path) is required."}
     result = await adapter.send_document(
-        chatId, resource, caption=caption, file_name=filename
+        chatId, resource=resource, caption=caption, file_name=filename
     )
     return _media_result_dict(result)
 
@@ -1287,7 +1282,7 @@ async def chatlytics_send_animation(
     resource = _resolve_resource(file=file, mediaUrl=mediaUrl, filePath=filePath)
     if not resource:
         return {"success": False, "error": "A media `file` (an https:// URL or a local path) is required."}
-    result = await adapter.send_animation(chatId, resource, caption=caption)
+    result = await adapter.send_animation(chatId, resource=resource, caption=caption)
     return _media_result_dict(result)
 
 

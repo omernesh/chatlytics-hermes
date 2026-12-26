@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import sys
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest.mock import AsyncMock
 
@@ -375,7 +376,9 @@ async def test_base_process_message_invokes_keep_typing() -> None:
 # ---------------------------------------------------------------------
 
 
-async def test_hi01_send_file_rejects_path_outside_allowed_roots() -> None:
+async def test_hi01_send_file_rejects_path_outside_allowed_roots(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """A path-traversal-style filePath must be rejected with success: False.
 
     Pre-Phase-8: the tool happily opens ``/etc/passwd`` (or
@@ -394,6 +397,7 @@ async def test_hi01_send_file_rejects_path_outside_allowed_roots() -> None:
     # Pick a system file that definitely exists on the host.
     bad_path = "C:/Windows/win.ini" if sys.platform == "win32" else "/etc/passwd"
 
+    monkeypatch.setenv("CHATLYTICS_UPLOAD_ALLOWED_ROOTS", str(tmp_path))
     adapter = _make_adapter()
     adapter._client = ChatlyticsClient(base_url=BASE_URL, api_key=API_KEY)
 
