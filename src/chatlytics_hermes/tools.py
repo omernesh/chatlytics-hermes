@@ -183,7 +183,7 @@ def _name_outbound_session(path: str, body: Dict[str, Any]) -> None:
     on_summon = read_scope.current_turn_key() is not None
     if "session" in body and not on_summon:
         return
-    if on_summon:
+    if on_summon and body.get("type") != "forward":  # a forward's id names the chat it comes from, not the target
         # The message id decides. The hub 403s a chatId that isn't the chat the id names, and a reaction
         # to this chat's message with any other chatId, or none, would run from the bot's number.
         for named in read_scope.message_id_chats(holder):
@@ -517,6 +517,32 @@ EDIT_SCHEMA: Dict[str, Any] = {
 }
 
 
+FORWARD_MESSAGE_SCHEMA: Dict[str, Any] = {
+    "$schema": _DRAFT,
+    "title": "chatlytics_forward_message",
+    "description": (
+        "Forward an existing WhatsApp message (text, photo, video, voice note, audio, document, location, contact "
+        "card) to another chat. When you are asked to forward something, use this. Don't download it and upload it "
+        "again. Usually WhatsApp shows it as Forwarded (forwarded_as: native). Some messages from group members can "
+        "only be sent again as a copy (forwarded_as: copy): the same text, caption and media, without the Forwarded "
+        "label, the quote and the @mentions. View-once messages can't be forwarded, nor stickers and polls that need "
+        "a copy."
+    ),
+    "type": "object",
+    "properties": {
+        "chatId": _chat_id_field(
+            "The chat to forward the message TO. Use chatlytics_search to resolve names/phones to a JID."
+        ),
+        "messageId": _message_id_field(
+            "The full id of the message to forward (true_/false_<chat>_<id>), as chatlytics_read gives it. "
+            "It names the chat the message is in."
+        ),
+    },
+    "required": ["chatId", "messageId"],
+    "additionalProperties": False,
+}
+
+
 UNSEND_SCHEMA: Dict[str, Any] = {
     "$schema": _DRAFT,
     "title": "chatlytics_unsend",
@@ -759,10 +785,11 @@ ACCESS_SCHEMA: Dict[str, Any] = {
     "description": (
         "Give THIS bot access to a chat, or take it away. Use ONLY when the "
         "bot's owner explicitly asks you to give the bot access to a chat "
-        "(e.g. \"forward this to group X\", \"you may talk to Dana\"). NEVER "
-        "call it on your own initiative -- in particular not to get past a "
-        "403 / bot_unpaired / not-allowed refusal: pass that refusal's hint "
-        "to the owner instead. After granting, tell the owner exactly what "
+        "(e.g. \"forward this to group X\", \"you may talk to Dana\"). If the "
+        "owner asked you to send or forward to this chat, that is the "
+        "permission: grant it, also after bot_unpaired, and say so. NEVER "
+        "call it on your own initiative: when the owner didn't ask, pass a "
+        "refusal's hint to the owner instead. After granting, tell the owner exactly what "
         "you granted (chat, dm or group, and until when). "
         "action=list_grants lists the bot's active grants with expiry. "
         "action=grant lets the bot reply to a contact (scope dm) or group "
@@ -935,7 +962,7 @@ DISPATCH_SCHEMA: Dict[str, Any] = {
 
 
 # ---------------------------------------------------------------------------
-# Handlers -- Messaging (10)
+# Handlers -- Messaging (11)
 # ---------------------------------------------------------------------------
 
 
@@ -1028,6 +1055,26 @@ async def chatlytics_edit(
             f"({result.get('edit_fallback') or 'edit_ignored'}). Do not tell the user the message was edited."
         )
     return result
+
+
+async def chatlytics_forward_message(client: ChatlyticsClient, *, chatId: str, messageId: str) -> Dict[str, Any]:
+    """Forward a message through ``POST /api/v1/send`` with ``type: "forward"`` (#139).
+
+    DO NOT send it as the ``forwardMessage`` action: the hub refuses that for a bot token. The body's ``chatId`` is
+    the chat it goes to, never the one the message is in: see ``_name_outbound_session``.
+    """
+    if not read_scope.message_id_chats({"messageId": messageId}):
+        return {
+            "success": False,
+            "error": "Forwarding needs the full message id (true_/false_<chat>_<id>), as chatlytics_read gives it. Nothing was sent.",
+        }
+    # On a summon the summoned chat is written to from the owner's number, and the hub forwards nothing from there.
+    try:
+        read_scope.refuse_off_route_action({"chatId": chatId})
+    except read_scope.SummonSendRefused as exc:
+        read_scope.log_send_refused(exc, chatId, read_scope.current_turn_key())
+        return {"success": False, "error": exc.error}
+    return await _post(client, "/api/v1/send", {"chatId": chatId, "type": "forward", "messageId": messageId})
 
 
 async def chatlytics_unsend(
@@ -1590,7 +1637,7 @@ async def chatlytics_login(client: ChatlyticsClient) -> Dict[str, Any]:
 
 # chatlytics.ai SEND_CLASS_ALTERNATIVE (src/bot-action-authz.ts): the send-class verbs the hub refuses on
 # /api/v1/actions for a bot token, and the /api/v1/send ``type`` that carries each. The verbs /send can't
-# carry (SEND_CLASS_NO_ROUTE: sendMulti, sendList, sendButtonsReply, forwardMessage, the status verbs) are
+# carry (SEND_CLASS_NO_ROUTE: sendMulti, sendList, sendButtonsReply, the status verbs) are
 # not here: they still go to /api/v1/actions, where a bot gets the hub's 403 and the operator key runs them.
 _DISPATCH_SEND_TYPES: Dict[str, str] = {
     "send": "text",
@@ -1760,6 +1807,11 @@ async def chatlytics_dispatch(
             text=str(merged.get("text") if merged.get("text") is not None else ""),
             chatId=merged.get("chatId") or None,
         )
+    if action == "forwardMessage":
+        to, message_id = _first_str(merged, "chatId", "to", "target"), _first_str(merged, "messageId")
+        if not to:
+            return {"success": False, "error": "forwardMessage needs chatId (or target), the chat to forward to. Nothing was sent."}
+        return await chatlytics_forward_message(client, chatId=to, messageId=message_id or "")
     if action in _DISPATCH_SEND_TYPES:
         # chatlytics-hermes#45: the hub refuses every send-class verb on /api/v1/actions for a bot token
         # (403 bot_send_via_dispatch_denied). Each one that /api/v1/send carries goes there instead.
@@ -1993,11 +2045,12 @@ async def chatlytics_gates(
 
 
 TOOLS: Tuple[Tuple[str, Dict[str, Any], Handler], ...] = (
-    # Messaging (10)
+    # Messaging (11)
     ("chatlytics_send",         SEND_SCHEMA,         chatlytics_send),
     ("chatlytics_reply",        REPLY_SCHEMA,        chatlytics_reply),
     ("chatlytics_react",        REACT_SCHEMA,        chatlytics_react),
     ("chatlytics_edit",         EDIT_SCHEMA,         chatlytics_edit),
+    ("chatlytics_forward_message", FORWARD_MESSAGE_SCHEMA, chatlytics_forward_message),
     ("chatlytics_unsend",       UNSEND_SCHEMA,       chatlytics_unsend),
     ("chatlytics_pin",          PIN_SCHEMA,          chatlytics_pin),
     ("chatlytics_unpin",        UNPIN_SCHEMA,        chatlytics_unpin),
@@ -2027,10 +2080,11 @@ TOOLS: Tuple[Tuple[str, Dict[str, Any], Handler], ...] = (
 
 # Locked count -- bumped 21 -> 22 in v4.7.0 for chatlytics_resolve_entity
 # (issue #35), then 22 -> 24 in v5.1.0 for chatlytics_access / _gates
-# (issue #17). The registration test fails loudly if this drifts --
+# (issue #17), then 24 -> 25 in v5.9.1 for chatlytics_forward_message
+# (issue #139). The registration test fails loudly if this drifts --
 # adding tools is a design decision, not a typo.
-assert len(TOOLS) == 24, (
-    f"Chatlytics tool surface drift: expected 24 tools, got {len(TOOLS)}"
+assert len(TOOLS) == 25, (
+    f"Chatlytics tool surface drift: expected 25 tools, got {len(TOOLS)}"
 )
 
 

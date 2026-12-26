@@ -5,7 +5,7 @@
 Production-grade messaging through the [Chatlytics](https://chatlytics.ai)
 gateway -- text, all six media types (image, voice, video, document, animation,
 sticker), reactions, groups, channels, contacts, polls, labels, presence,
-profile. **24 Hermes tools, the full upstream `BasePlatformAdapter` contract,
+profile. **25 Hermes tools, the full upstream `BasePlatformAdapter` contract,
 end-to-end async.**
 
 [![PyPI](https://img.shields.io/pypi/v/chatlytics-hermes.svg)](https://pypi.org/project/chatlytics-hermes/) [![Python](https://img.shields.io/pypi/pyversions/chatlytics-hermes.svg)](https://pypi.org/project/chatlytics-hermes/) [![License](https://img.shields.io/pypi/l/chatlytics-hermes.svg)](LICENSE)
@@ -13,14 +13,14 @@ end-to-end async.**
 A first-class platform plugin for [Hermes Agent](https://github.com/NousResearch/hermes-agent).
 One install hands your agent a fully-stocked WhatsApp toolbox -- a
 `BasePlatformAdapter` subclass implementing all required methods plus all six
-media variants, 24 Hermes tools auto-registered through `ctx.register_tool()`,
+media variants, 25 Hermes tools auto-registered through `ctx.register_tool()`,
 a self-reconnecting inbound bot stream (or an aiohttp webhook server living
 *inside* `connect()`), native exec-approval / clarify routing to the bot
 owner's DM, and a cron-delivery hook for scheduled sends.
 
 ## Status
 
-**Stable v5.9.0.** Requires `hermes-agent>=0.14` (tested on 0.14.0, 0.23.1 and 1.0.8) and Python 3.10+.
+**Stable v5.9.1.** Requires `hermes-agent>=0.14` (tested on 0.14.0, 0.23.1 and 1.0.8) and Python 3.10+.
 
 Releases ship from this GitHub repo via the Hermes **directory-plugin**
 channel (see [Install](#install)). PyPI hosts the 3.x line only.
@@ -38,7 +38,7 @@ channel (see [Install](#install)). PyPI hosts the 3.x line only.
 ## Why chatlytics-hermes?
 
 - **Full surface, not a stub** -- every Chatlytics REST action exposed as a
-  Hermes tool. 24 tools covering send (text + 6 media), read, search,
+  Hermes tool. 25 tools covering send (text + 6 media), read, search,
   entity resolution, directory, sessions, presence, profile, actions
   enumeration, health, dispatch.
 - **Survives the host** -- installs as a Hermes *directory plugin* under
@@ -318,7 +318,7 @@ result = await ctx.tools.chatlytics_send(
 
 ## Tool catalog
 
-24 tools are registered under the `chatlytics` toolset, grouped by
+25 tools are registered under the `chatlytics` toolset, grouped by
 function. Full JSON schemas live in
 [`src/chatlytics_hermes/tools.py`](src/chatlytics_hermes/tools.py).
 
@@ -328,11 +328,11 @@ returns ranked candidates with a confidence score and only ever names a
 single winner when the match is unambiguous, so the agent asks the user
 instead of guessing when it isn't sure.
 
-### Messaging (10)
+### Messaging (11)
 
 `chatlytics_send`, `chatlytics_reply`, `chatlytics_react`, `chatlytics_edit`,
-`chatlytics_unsend`, `chatlytics_pin`, `chatlytics_unpin`, `chatlytics_read`,
-`chatlytics_delete`, `chatlytics_poll`.
+`chatlytics_forward_message`, `chatlytics_unsend`, `chatlytics_pin`,
+`chatlytics_unpin`, `chatlytics_read`, `chatlytics_delete`, `chatlytics_poll`.
 
 ### Media (5)
 

@@ -62,6 +62,7 @@ def test_a_new_bot_gets_pull_mode_a_token_and_an_owner(new: Path) -> None:
 
     assert is_owner("15550001111@c.us", "dm", extra) and is_owner("123456789012345@lid", "dm", extra)
     assert "sk_bot_new" not in said and "WARN" not in said
+    assert "hermes config set approvals.timeout 300" in said and "approvals" not in (new / "config.yaml").read_text()
 
 
 def test_running_it_again_changes_nothing(new: Path) -> None:

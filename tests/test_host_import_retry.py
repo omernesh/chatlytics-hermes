@@ -169,7 +169,7 @@ assert "retried when the adapter is created" in warned[0], warned
 ctx = Recorder()
 adapter.register(ctx)
 assert ctx.platform["name"] == "chatlytics"
-assert len(ctx.tools) == 24
+assert len(ctx.tools) == 25
 
 assert_partial_import_error(expect_runtime_error(lambda: adapter.ChatlyticsAdapter(CFG)))
 
@@ -478,7 +478,7 @@ clear_obstruction()
 register_host_platform()
 ctx = Recorder()
 chatlytics_hermes.register(ctx)
-assert len(ctx.tools) == 24
+assert len(ctx.tools) == 25
 from chatlytics_hermes import adapter
 assert adapter._HERMES_AVAILABLE is True
 assert records.warnings() == [] and reloads == []

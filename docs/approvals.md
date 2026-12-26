@@ -1,6 +1,6 @@
 # Owner-DM approvals & clarify questions (v4.5.0)
 
-> Applies to plugin **v5.9.0**. Server counterpart: chatlytics v5.4 P8
+> Applies to plugin **v5.9.1**. Server counterpart: chatlytics v5.4 P8
 > (`POST /api/v1/bot/questions` + `question_resolved` control envelopes).
 
 Dangerous-command approvals and agent clarify questions are routed to the
@@ -43,11 +43,14 @@ long after the gateway-side wait has resolved.
 
 ## Exec approvals: `send_exec_approval` (runner hook)
 
-The Hermes runner feature-detects `send_exec_approval` **on the adapter
-class** and calls it when a dangerous command is pending. The adapter:
+The Hermes runner looks for this support **on the adapter class** when a dangerous
+command is pending, and then calls `send_exec_approval`. hermes-agent 0.22 and later
+look for `_send_exec_approval_prompt`, earlier ones for `send_exec_approval` itself. The
+plugin has both. Before 5.9.1 it lacked the first, so on those versions every approval was
+plain text in the chat it came from (#139). The adapter:
 
-1. Builds `"{description}:\n{command}"` (command capped at 1500 chars —
-   headroom under the server's 2000-char text cap).
+1. Builds `"{description}:\n{command}"`. The server takes 2000 characters, so a longer
+   command is cut at the end and ends in `…`.
 2. Registers the pending question **before** POSTing (so a
    `question_resolved` envelope racing the POST response can never orphan
    the owner's reply), then POSTs `type:"approval"`.
@@ -64,11 +67,25 @@ says so. The server's own "approved" only means that it passed the answer on. A 
 hermes-agent 0.18 and later hides secrets in the command it shows. If two waiting commands differ only in the secret,
 versions before 0.22.6 can't tell which one was shown, so neither is approved.
 
-**Fail-closed:** an unresolved approval times out to **DENY**. Note that on
-POST failure the runner's typed-`/approve` text fallback is *effectively
-dead under chatlytics* — the server-side slash floor intercepts `/approve`
-before it can reach the runner — so the adapter logs this loudly at ERROR
-and the approval simply times out to deny.
+**Fail-closed:** an unresolved approval times out to **DENY**.
+
+**If the question can't be posted,** the adapter logs an ERROR and the runner asks in the
+triggering chat as text, to be answered with a typed `/approve` or `/deny`. The answer reaches
+the runner when the server passes these commands on. It does so while none of its own questions
+is open (omernesh/chatlytics.ai#2394). An earlier server version keeps them, and then the
+approval times out to deny.
+
+## How long an approval waits
+
+hermes-agent waits `approvals.timeout` seconds and then denies. Its default is 300, but an
+older `config.yaml` can still say 60. On WhatsApp the question first has to be seen on a phone, so
+allow some minutes:
+
+```
+hermes config set approvals.timeout 300
+```
+
+hermes-agent 0.14 uses `approvals.gateway_timeout` for this (default 300). The plugin changes neither.
 
 ## Clarify questions: `send_clarify`
 
