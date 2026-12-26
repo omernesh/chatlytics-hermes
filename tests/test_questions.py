@@ -38,6 +38,7 @@ import httpx
 import pytest
 
 from chatlytics_hermes.adapter import (
+    _ANSWER_HINT,
     _STREAM_CAPS,
     _PENDING_QUESTIONS_MAX,
     ChatlyticsAdapter,
@@ -52,6 +53,8 @@ from tests.test_dispatch import (
     _install_recorders,
     _make_adapter,
 )
+
+HINT = len(_ANSWER_HINT)
 
 SENDER = "12025550100@c.us"
 OWNER_DM = "12025550100@c.us"
@@ -176,7 +179,7 @@ async def test_a_prompt_the_host_put_together_becomes_the_same_question() -> Non
     )
     result = await adapter._send_exec_approval_prompt(prompt)
     (call,) = fake.post_calls
-    assert result.success and call["json"]["text"] == "dangerous:\nrm -r /tmp/a" and call["json"]["chat_id"] == CHAT_ID
+    assert result.success and call["json"]["text"] == "dangerous:\nrm -r /tmp/a" + _ANSWER_HINT and call["json"]["chat_id"] == CHAT_ID
     entry = adapter._pending_questions[result.message_id]
     assert (entry["session_key"], entry["approval_request_id"]) == (SESSION_KEY, "host-1")
 
@@ -184,14 +187,14 @@ async def test_a_prompt_the_host_put_together_becomes_the_same_question() -> Non
 @pytest.mark.parametrize(
     ("description", "command", "whole"),
     [
-        ("dangerous command", "x" * 1980, True),
-        ("dangerous command", "x" * 1981, False),
+        ("dangerous command", "x" * (1980 - HINT), True),
+        ("dangerous command", "x" * (1981 - HINT), False),
         ("dangerous command", "x" * 5000, False),
-        ("dangerous command", "\U0001f600" * 990, True),  # 2 each for the server
+        ("dangerous command", "\U0001f600" * ((1980 - HINT) // 2), True),  # 2 each for the server
         ("dangerous command", "\U0001f600" * 1500, False),
-        ("dangerous command", "\u05d0" * 1980, True),  # plus the mark for right-to-left text
+        ("dangerous command", "\u05d0" * (1980 - HINT), True),  # plus the mark for right-to-left text
         ("why " * 600, "rm -r /tmp/a", True),
-        ("why " * 600, "x" * 1490, True),
+        ("why " * 600, "x" * (1490 - HINT), True),
         ("why " * 600, "x" * 5000, False),
     ],
 )
@@ -206,8 +209,20 @@ async def test_an_approval_shows_the_whole_command_if_the_server_takes_it(
 
     text = fake.post_calls[0]["json"]["text"]
     size = len(text.encode("utf-16-le")) // 2
-    assert size <= 2000
-    assert text.endswith(command) if whole else text.endswith("…") and size >= 1998
+    assert size <= 2000 and text.endswith(_ANSWER_HINT)  # how to answer is never cut
+    question = text.removesuffix(_ANSWER_HINT)
+    assert question.endswith(command) if whole else question.endswith("…") and size >= 1998
+
+
+async def test_a_question_says_how_to_answer_unless_that_makes_it_too_long() -> None:
+    adapter, fake = _adapter_with_client()
+
+    for text in ("Which one?", "x" * 2000):
+        await adapter.send_clarify(CHAT_ID, text, [], CLARIFY_ID, SESSION_KEY)
+
+    short, full = [call["json"]["text"] for call in fake.post_calls]
+    assert short == "Which one?" + _ANSWER_HINT and "new message" in short
+    assert full == "x" * 2000
 
 
 async def test_send_exec_approval_post_failure_returns_failed_sendresult(

@@ -247,6 +247,10 @@ _PENDING_QUESTION_TTL_S: float = 7200.0
 # counted as JavaScript does: an emoji is 2 (``ANSWER_MAX_LEN`` there).
 _QUESTION_TEXT_MAX: int = 2000
 
+# The server puts "Reply /approve <id> ..." below the question, which reads like WhatsApp's own reply
+# function. An answer that quotes the question isn't recognised, so say it here (#139).
+_ANSWER_HINT: str = "\n\nSend the answer below as a new message, with the id. Don't use WhatsApp's reply on this message."
+
 # What a long description keeps when it and the command don't fit together.
 _QUESTION_DESCRIPTION_MAX: int = 500
 
@@ -381,9 +385,16 @@ def _cut_units(text: str, limit: int) -> str:
     return raw[: (limit - 1) * 2].decode("utf-16-le", "ignore") + "…"
 
 
+def _with_answer_hint(text: str) -> str:
+    """``text`` (already aligned) and how to answer; without the hint if the server's limit has no room for both."""
+    full = text + _ANSWER_HINT
+    return full if _cut_units(full, _QUESTION_TEXT_MAX) == full else text
+
+
 def _approval_text(description: str, command: str) -> str:
     """An approval question's text: the whole command wherever the server's limit allows it."""
-    limit = _QUESTION_TEXT_MAX - 1  # _rtl_align may put one mark in front
+    # _rtl_align may put one mark in front, and _with_answer_hint adds the hint.
+    limit = _QUESTION_TEXT_MAX - 1 - len(_ANSWER_HINT)
     text = f"{description}:\n{command}"
     if _cut_units(text, limit) == text:
         return text
@@ -2946,7 +2957,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         if getattr(self, "inject_sender_ids", False):
             _sid = body.get("senderId")
             _txt = getattr(event, "text", "") or ""
-            if _sid and _txt:
+            # hermes-agent knows a command by its leading "/". DO NOT put the id in front of one.
+            if _sid and _txt and not _txt.startswith("/"):
                 try:
                     event.text = f"[{_sid}] {_txt}"
                 except Exception:  # frozen MessageEvent — rebuild a copy
@@ -3776,7 +3788,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             return _QPOST_FAILED
         body: Dict[str, Any] = {
             "type": qtype,
-            "text": _rtl_align(text),
+            "text": _with_answer_hint(_rtl_align(text)),
             "request_id": request_id,
             "chat_id": chat_id,
         }

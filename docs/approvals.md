@@ -13,6 +13,9 @@ owner replies there:
 /answer <id> <text> → clarify answered
 ```
 
+The answer must be a new message with the id. The server doesn't recognise one that quotes the
+question with WhatsApp's reply function, so the plugin adds a line to the question that says this.
+
 The resolution rides back to the gateway as a `question_resolved` control
 envelope on the bot stream. **This flow requires pull mode**
 (`inbound_mode: longpoll`, the old name) — `question_resolved` rides the
@@ -50,7 +53,7 @@ plugin has both. Before 5.9.1 it lacked the first, so on those versions every ap
 plain text in the chat it came from (#139). The adapter:
 
 1. Builds `"{description}:\n{command}"`. The server takes 2000 characters, so a longer
-   command is cut at the end and ends in `…`.
+   command is cut at the end and ends in `…`. The line on how to answer is kept.
 2. Registers the pending question **before** POSTing (so a
    `question_resolved` envelope racing the POST response can never orphan
    the owner's reply), then POSTs `type:"approval"`.
@@ -73,7 +76,8 @@ versions before 0.22.6 can't tell which one was shown, so neither is approved.
 triggering chat as text, to be answered with a typed `/approve` or `/deny`. The answer reaches
 the runner when the server passes these commands on. It does so while none of its own questions
 is open (omernesh/chatlytics.ai#2394). An earlier server version keeps them, and then the
-approval times out to deny.
+approval times out to deny. The command must start the text the server delivers: with anything in
+front of the `/`, hermes-agent takes it for an ordinary message.
 
 ## How long an approval waits
 
