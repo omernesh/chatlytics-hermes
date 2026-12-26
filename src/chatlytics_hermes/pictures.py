@@ -110,6 +110,31 @@ def is_file(env: Mapping[str, Any]) -> bool:
     return bool(env.get("has_media")) and env.get("media_type") in _NOUN and bool(_message_id(env))
 
 
+# What the plugin leaves alone, and what the agent is told instead of an address that it can't open.
+_UNOPENED = {
+    "audio": "(the voice note or audio itself can't be opened here)",
+    "sticker": "(the sticker itself can't be opened here)",
+}
+
+
+def is_unopened(env: Mapping[str, Any]) -> bool:
+    return bool(env.get("has_media")) and env.get("media_type") in _UNOPENED
+
+
+def say_unopened(event: Any, env: Mapping[str, Any]) -> Any:
+    """``event`` with that note in place of the address. DO NOT say more: an addon may have written the text out."""
+    note, text = _UNOPENED[str(env.get("media_type"))], getattr(event, "text", "") or ""
+    mid = _message_id(env)
+    if mid is not None:
+        text = _address(mid).sub(lambda _m: " " + note, text)
+    event.text = text if text.strip() else note
+    return event
+
+
+def _address(message_id: str) -> "re.Pattern[str]":
+    return re.compile(r" ?\burl=https?://[^\s/]+" + re.escape(_media_path(message_id)) + r"(?!\S)")
+
+
 def _host_names_files() -> bool:
     """Does the host tell the agent where a video or a document is? 0.14 does so only for its own message types."""
     try:
@@ -176,7 +201,7 @@ async def attach_file(
     except Exception as exc:  # noqa: BLE001 -- a full disk or host drift must not cost the message
         logger.warning("media: could not be stored: %s", type(exc).__name__)
         why = "it could not be stored"
-    address = re.compile(r" ?\burl=https?://[^\s/]+" + re.escape(_media_path(mid)) + r"(?!\S)")
+    address = _address(mid)
     text = getattr(event, "text", "") or ""
     if path is not None:
         logger.info("media: %s loaded in %.1f s", _NOUN[kind], time.monotonic() - began)

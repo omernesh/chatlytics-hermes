@@ -1,5 +1,56 @@
 ## [Unreleased]
 
+## [5.13.0] - date not set yet
+
+What a new customer runs into between the installation and the first week (#137).
+
+### Before you upgrade from 5.12.0
+
+- Restart the whole gateway. Until then the old code runs.
+- **`/sethome` now takes effect in hermes-agent.** If you used it before and set no `CHATLYTICS_HOME_CHANNEL` yourself,
+  the plugin writes that chat into the profile's `.env` at the first start. These then go there:
+  - scheduled jobs for "chatlytics" without a chat, jobs with `deliver: all`, and `origin` jobs that have no origin;
+  - "Gateway online" after each restart. `gateway_restart_notification: false` under `platforms.chatlytics` switches that
+    off, but not hermes-agent's own warnings, for example about its database or job storage.
+- **To undo it on 5.13.0,** first clear the home channel in the bot's settings in the dashboard. Then delete the lines
+  `CHATLYTICS_HOME_CHANNEL` and `CHATLYTICS_HOME_CHANNEL_NAME` from `.env` and restart. While the server still has the
+  chat, the plugin writes them again. To use another chat, set `CHATLYTICS_HOME_CHANNEL` to it and delete the `_NAME` line.
+- **After going back to 5.12.0** both lines stay active until you delete them and restart.
+- **If you let everyone in and go back to 5.12.0,** the bot answers only you and the people you let in again. The line
+  `CHATLYTICS_ANSWER_EVERYONE=true` stays in `.env`, so a later 5.13.0 lets everyone in again without asking.
+- **You still don't get an answer in a group?** Run `hermes chatlytics setup` once. It asks whether to make you the owner in groups too.
+- Nothing else changes until you run the setup. There are no new files in the hermes home.
+
+### Added
+
+- **One place to decide who may talk to the bot.** The setup asks once whether hermes-agent answers everyone that
+  Chatlytics lets through. The default is no, as before. The answer is `CHATLYTICS_ANSWER_EVERYONE` in `.env`.
+
+### Fixed
+
+- **The bot didn't answer its own owner in a group.** The setup saved the owner for direct chats only, and hermes-agent has
+  a list of its own for groups. It now saves both, and offers it to who is set up already. The log named the wrong setting.
+- **hermes-agent kept asking for a home channel after `/sethome`**, and scheduled jobs had none. The chatlytics server
+  answers that command, and the plugin now takes its result over.
+- **A wrong or replaced token couldn't be changed in the setup.** It saved any token and called it set ever after. It now
+  asks the server, and asks you again when the server refuses the token.
+- **A voice note or sticker came with an address that the agent can't open.** The agent is now told so.
+- **The installer showed the token while it was typed.** It is hidden now, and the question says where to get one.
+- **An owner who approved their own second id with `hermes pairing approve` couldn't become the owner under it.** The
+  setup now shows the ids that were let in.
+- **A reply that chatlytics refuses because the chat isn't paired** now says in the log what to do.
+- A number without its country code is asked again, instead of ending without an owner.
+- The plugin's check of its own hook wrote a warning at each start.
+- **The installer no longer asks about Python packages** on hermes-agent 1.0.8 and later. After Enter, which means no, the
+  plugin stayed switched off. It now needs only packages that hermes-agent brings itself. `hermes plugins check-updates` also
+  lists the plugin once instead of twice.
+- On hermes-agent 1.1 the agent now sees why a note is too long for its memory, in chats with limited reading too.
+
+### Docs
+
+- What the installer asks, and what to do when the plugin stays switched off. Who gets an answer in a group. How to remove
+  the plugin, and what stays.
+
 ## [5.12.0] - date not set yet
 
 ### Before you upgrade from 5.11.0

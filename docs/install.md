@@ -1,7 +1,7 @@
 # Installing chatlytics-hermes
 
-> Applies to plugin **v5.12.0**. Requires `hermes-agent>=0.14`
-> (tested on 0.14.0, 0.23.1 and 1.0.8) and Python 3.10+.
+> Applies to plugin **v5.13.0**. Requires `hermes-agent>=0.14`
+> (tested on 0.14.0, 0.23.1, 1.0.8 and 1.1.1) and Python 3.10+.
 
 There are two install channels. **Use the directory plugin** unless you have
 a specific reason not to:
@@ -32,11 +32,13 @@ What the installer does, per the Hermes plugin docs:
   (`--force` skips the question), `dangerous` is blocked.
 - Consent: this plugin declares tools, hooks and Python dependencies in
   `plugin.yaml` (manifest v2: `provides_tools`, `provides_hooks`,
-  `provides_middleware`, `python_dependencies`). Dependency consent still applies with `--enable`;
+  `provides_middleware`, `python_dependencies`). hermes-agent 1.0.8 and later bring both packages, so they
+  don't ask about them. On an older one dependency consent still applies with `--enable`;
   a declined or non-interactive dependency install can leave the plugin
-  installed but disabled. Capability grants are never made non-interactively.
+  installed but disabled, and then `hermes chatlytics` doesn't exist: run
+  `hermes plugins enable chatlytics`. Capability grants are never made non-interactively.
   `hermes plugins capabilities chatlytics` shows declared vs. granted.
-- Non-interactive installs (provisioning scripts): pass `--yes-deps` to consent to the Python
+- Non-interactive installs (provisioning scripts) on an older hermes-agent: pass `--yes-deps` to consent to the Python
   dependencies up front, otherwise they are declined and the plugin stays disabled. (The Hermes
   plugin user-guide pages do not describe `--yes-deps`; check `hermes plugins install --help` on
   your host.)
@@ -58,7 +60,7 @@ as `hermes_plugins.chatlytics`. The shim prepends the bundled `src/` to
 `sys.path` (at position 0, so the bundled copy wins over any stale pip
 install) and re-exports `register` + `__version__` from the
 `chatlytics_hermes` package. No pip install is required — the runtime
-dependencies (`httpx`, `aiohttp`, `PyYAML`, `jsonschema`) are already
+dependencies (`httpx`, `aiohttp`) are already
 satisfied by a standard hermes-agent install; verify with the doctor (step 3).
 
 ### Per-profile gateways
@@ -88,14 +90,17 @@ hermes chatlytics setup
 
 It asks for what is missing and changes nothing that is already set:
 
-1. **The bot token**, saved in the profile's `.env`. The installer may have asked for it already.
+1. **The bot token**, saved in the profile's `.env`. The installer may have asked for it already. If the server refuses
+   the token, the setup asks for another one.
 2. **How messages arrive.** It sets `CHATLYTICS_INBOUND_MODE=longpoll`, unless a mode is set or the bot has a
    webhook address. If the bot already had conversations in this profile, it asks first: answer no if it still
    receives messages. The default, `webhook`, only works with an address that chatlytics can reach: without one the
    bot gets no messages (see [section 6](#6-inbound-transport-choice)).
-3. **Your number** with country code, saved as `allow_admin_from` in `config.yaml` after you confirm it. WhatsApp can deliver you
-   under a second id (`@lid`). Then the bot sends you a pairing code. Run the setup again and enter it: that makes
-   the id yours.
+3. **Your number** with country code, saved in `config.yaml` after you confirm it: as `allow_admin_from` for direct
+   chats and as `group_allow_admin_from` for groups. WhatsApp can deliver you under a second id (`@lid`). Then the bot
+   sends you a pairing code. Run the setup again and enter it: that makes the id yours. If you already approved the code
+   with `hermes pairing approve`, the setup shows that id and you choose it there. If you are set for direct chats only,
+   as before 5.13.0, it asks whether to add you for groups.
 
 At the end it checks the connection and, if something changed, offers to restart the gateway.
 
@@ -115,16 +120,21 @@ gateway URL defaults to `https://node.chatlytics.ai`; set
 
 ### Who may talk to the bot
 
-hermes-agent answers only people it knows. Anyone else who writes to the bot in a direct message gets a pairing
-code from its number, and the agent doesn't see the message.
+Chatlytics decides who gets through to the bot. After that, hermes-agent answers only people it knows. Anyone else who writes to the bot in a
+direct message gets a pairing code from its number, and the agent doesn't see the message. In a group the bot doesn't
+answer them at all, and only the gateway log says so.
 
-- **You.** List yourself in `allow_admin_from`. You are then let in without a code, and only your own chat with
+- **You.** List yourself in `allow_admin_from`, and for groups in `group_allow_admin_from`. You are then let in without a code, and only your own chat with
   the bot has full reading and your memory. WhatsApp can deliver you as a phone number (`@c.us`) or as an `@lid`
   id, so list both. If you get a code yourself, enter it in `hermes chatlytics setup`. `hermes pairing approve` would
   let you in too, but not as the owner. The gateway log also names the missing id: `Unauthorized user: <id>`.
-- **Someone else.** `hermes pairing approve chatlytics <code>` lets one person in.
-- **Everyone.** `GATEWAY_ALLOW_ALL_USERS=true` in `.env` lets anyone who has the number use the agent and its
-  tools, on every platform of this profile.
+- **Someone else.** `hermes pairing approve chatlytics <code>` lets one person in, in direct chats and in groups. Only a
+  direct message to the bot gets a code.
+- **Everyone in one group.** List the group's id in `group_allowed_chats`. It ends in `@g.us`. hermes-agent 0.14 doesn't
+  have this setting.
+- **Everyone that Chatlytics lets through.** `CHATLYTICS_ANSWER_EVERYONE=true` in `.env`, or yes to the question in
+  `hermes chatlytics setup`. You then decide only in Chatlytics who may talk to the bot. Everyone it lets through can use the agent and its
+  tools. It counts only for Chatlytics; `GATEWAY_ALLOW_ALL_USERS=true` does the same for every platform of this profile.
 - **No codes to strangers.** `unauthorized_dm_behavior: ignore` leaves their messages unanswered.
 
 ```yaml
@@ -132,6 +142,8 @@ platforms:
   chatlytics:
     extra:
       allow_admin_from: ["15550001111@c.us", "123456789012345@lid"]
+      group_allow_admin_from: ["15550001111@c.us", "123456789012345@lid"]
+      # group_allowed_chats: ["120363000000000001@g.us"]
       # unauthorized_dm_behavior: ignore
 ```
 
@@ -201,8 +213,7 @@ on it. A plain `pip install` of older releases once **silently downgraded a
 production hermes-agent 0.15.1 -> 0.14.0** (v4.1.1 pinned
 `hermes-agent==0.14.0`) and on 2026-10-09 a non-isolated install broke
 `hermes update` on a production host. The remaining dependencies are lower-bound only, but
-`--no-deps` is still the rule: the host already provides httpx, aiohttp, PyYAML
-and jsonschema, and the only thing that should ever change in that env is this
+`--no-deps` is still the rule: the host already provides httpx and aiohttp, and the only thing that should ever change in that env is this
 package. Target the hermes tool's own interpreter explicitly:
 
 ```bash
@@ -249,3 +260,19 @@ After installing, decide how inbound WhatsApp messages reach the gateway:
 
 Details in [configuration.md](configuration.md) and
 [features.md](features.md).
+
+## 7. Removing the plugin
+
+```bash
+hermes plugins remove chatlytics
+```
+
+```bash
+hermes gateway restart
+```
+
+Until that restart the running gateway keeps the plugin, and the bot goes on answering. What stays: the `CHATLYTICS_…`
+lines in the profile's `.env`, with the bot token, the `chatlytics` block in `config.yaml`, and files whose names start
+with `chatlytics` in the hermes home. Delete them by hand if you don't come back. The bot itself stays in chatlytics:
+delete it there, or replace its token, if nothing else uses it.
+

@@ -20,7 +20,7 @@ owner's DM, and a cron-delivery hook for scheduled sends.
 
 ## Status
 
-**Stable v5.12.0.** Requires `hermes-agent>=0.14` (tested on 0.14.0, 0.23.1 and 1.0.8) and Python 3.10+.
+**Stable v5.13.0.** Requires `hermes-agent>=0.14` (tested on 0.14.0, 0.23.1, 1.0.8 and 1.1.1) and Python 3.10+.
 
 Releases ship from this GitHub repo via the Hermes **directory-plugin**
 channel (see [Install](#install)). PyPI hosts the 3.x line only.
@@ -75,6 +75,12 @@ channel (see [Install](#install)). PyPI hosts the 3.x line only.
    hermes plugins install omernesh/chatlytics-hermes --enable
    ```
 
+   It asks one more thing. The security scan lists what it found in the plugin's files, says "BLOCKED", and then asks
+   `Install anyway? [y/N]`. Enter means no, and then nothing is installed.
+
+   hermes-agent before 1.0.8 may also ask whether it may prepare Python packages. After a no, the plugin stays switched off
+   until you run `hermes plugins enable chatlytics`.
+
 3. Set it up. This asks for your number, checks the connection and offers to restart the gateway:
 
    ```bash
@@ -82,7 +88,7 @@ channel (see [Install](#install)). PyPI hosts the 3.x line only.
    ```
 
 Now write to the bot in WhatsApp. If you get a pairing code instead of an answer, run the setup again and enter it.
-Other people who write to the bot get such a code too: see
+Other people who write to the bot get such a code too, and in a group it doesn't answer them until you let them in: see
 [Who may talk to the bot](docs/install.md#who-may-talk-to-the-bot).
 
 The setup also sets `CHATLYTICS_INBOUND_MODE=longpoll`: without it a new bot gets no messages.
@@ -100,6 +106,8 @@ hermes plugins update chatlytics
 hermes plugins update --yes          # no terminal (scripts, cron): --yes applies to the nameless update
 ```
 
+Remove it: see [Removing the plugin](docs/install.md#7-removing-the-plugin).
+
 Full instructions — including per-profile installs, updating with
 `hermes plugins update` / `check-updates`, `--ref` pinning, the `--python ... --no-deps` rule for pip installs into an existing
 gateway venv, and the **never-leave-`.bak`-dirs-inside-`plugins/`** gotcha —
@@ -113,8 +121,7 @@ on it. A plain `pip install` of older releases once **silently downgraded a
 production hermes-agent 0.15.1 -> 0.14.0** (v4.1.1 pinned
 `hermes-agent==0.14.0`) and on 2026-10-09 a non-isolated install broke
 `hermes update` on a production host. The remaining dependencies are lower-bound only, but
-`--no-deps` is still the rule: the host already provides httpx, aiohttp, PyYAML
-and jsonschema, and the only thing that should ever change in that env is this
+`--no-deps` is still the rule: the host already provides httpx and aiohttp, and the only thing that should ever change in that env is this
 package. Target the hermes tool's own interpreter explicitly:
 
 ```bash

@@ -1,6 +1,6 @@
 # Features: inbound bot stream, control envelopes, channel prompts, progress bubbles
 
-> Applies to plugin **v5.12.0**. Everything below is verified behavior in
+> Applies to plugin **v5.13.0**. Everything below is verified behavior in
 > `src/chatlytics_hermes/adapter.py`; wire contracts are noted where the
 > chatlytics server is the counterpart.
 
@@ -72,7 +72,9 @@ map in `adapter.py` — `_CONTROL_ACTION_HANDLERS`):
 
 Other conversation commands (e.g. `/usage`, `/sethome`) are handled
 **entirely by the chatlytics server** — they are answered server-side and
-never reach the plugin as envelopes.
+never reach the plugin as envelopes. The plugin takes over the chat that `/sethome` chose, within five minutes or at the
+next start, so scheduled jobs go there and hermes-agent stops asking for a home channel. See `CHATLYTICS_HOME_CHANNEL`
+in [configuration.md](configuration.md).
 
 **Forward-compat:** unknown `kind` values and unknown control `action`
 values are logged (WARNING once per distinct value, DEBUG after, bounded
@@ -159,8 +161,8 @@ the agent where a video or document is saved.
 - Nothing is downloaded for a sender hermes-agent refuses, or for a summon: that message is on the owner's session,
   which the bot's token can't read.
 - **Voice notes and other audio are not opened.** hermes-agent would transcribe them and, unless `stt.echo_transcripts`
-  is off in its config, post the transcript in the chat for everyone to read. So the agent only sees that a voice note
-  came, with an address it can't open. Stickers arrive that way too.
+  is off in its config, post the transcript in the chat for everyone to read. So the agent is only told that one
+  came and that it can't be opened here. The same goes for stickers.
 
 ## A message just before a restart
 
