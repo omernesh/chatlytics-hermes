@@ -124,6 +124,8 @@ What a new customer runs into between the installation and the first week (#137)
   while the server says that it is still sending. Until now a slow one was reported as unclear although it still arrived.
 - **`chatlytics_dispatch` answers before hermes-agent gives the call up,** as the media tools already do. It says that the
   message may have arrived and must not be sent again.
+- **When one part of a very long reply (over 65,536 characters) isn't confirmed, the parts after it still arrive, and that
+  part doesn't arrive twice.** It is reported as unclear. This needs server 6.388.0 (chatlytics#2415).
 
 ## [5.9.1] - date not set yet
 
