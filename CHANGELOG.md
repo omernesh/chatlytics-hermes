@@ -1,6 +1,6 @@
 ## [Unreleased]
 
-## [5.10.0] - date not set yet
+## [5.10.0] - 2026-12-29
 
 ### Before you upgrade from 5.9.1
 
