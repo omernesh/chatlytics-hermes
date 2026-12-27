@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -73,13 +74,19 @@ sys.stdin.read()
 """
 
 
-async def test_a_second_gateway_with_the_same_token_says_so(server: FakeServer) -> None:  # noqa: F811
-    other = subprocess.Popen([sys.executable, "-c", _OTHER_GATEWAY, TOKEN_A], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+@pytest.mark.parametrize("home", ["another", "own"])  # its own: the old process after a restart
+async def test_a_second_gateway_with_the_same_token_says_so(server: FakeServer, tmp_path: Any, monkeypatch: Any, home: str) -> None:  # noqa: F811
+    monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
+    env = {**os.environ, **({"HERMES_HOME": str(tmp_path / "other")} if home == "another" else {})}
+    other = subprocess.Popen(
+        [sys.executable, "-c", _OTHER_GATEWAY, TOKEN_A], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
     try:
         assert other.stdout.readline().strip() == "locked"
         adapter, _ = _adapter(server)
         assert await adapter.connect() is False
         assert not adapter.is_connected and adapter.has_fatal_error and "Chatlytics bot token" in adapter.fatal_error_message
+        # hermes-agent has to try again. It takes a code that ends in "_lock" as final when it starts.
+        assert adapter.fatal_error_retryable and adapter.fatal_error_code == "chatlytics_token_in_use"
         assert adapter._client is None and adapter._poll_task is None
         await adapter.disconnect()
     finally:

@@ -4776,7 +4776,11 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         if self.inbound_mode == "longpoll" and self.is_bot_token and not self._acquire_platform_lock(
             "chatlytics-bot-token", self._auth_token, "Chatlytics bot token",
         ):
-            # Another gateway on this machine receives with this token. The host has written that down and tries again.
+            # Another gateway on this machine receives with this token, or the old one is still ending. DO NOT leave the
+            # host's own code: at the start it takes each that ends in "_lock" as final (0.14 every time), so a gateway
+            # with only this platform would end, with its scheduled jobs. With this one it asks again and takes over.
+            if str(self.fatal_error_code or "").endswith("_lock"):
+                self._set_fatal_error("chatlytics_token_in_use", self.fatal_error_message, retryable=True)
             await self._client.aclose()
             self._client = self._conns[0].client = None
             return False
