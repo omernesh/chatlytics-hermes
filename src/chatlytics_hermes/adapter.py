@@ -245,6 +245,11 @@ _STATUS_BUBBLE_AFTER_DEFAULT_S: float = 8.0
 _PENDING_QUESTIONS_MAX: int = 64
 _PENDING_QUESTION_TTL_S: float = 7200.0
 
+# Questions that were open when an adapter was closed. hermes-agent 1.x replaces the adapter in the running gateway when
+# the plugin is updated, but the agent goes on waiting for the answer. DO NOT drop them there: the owner's /approve then
+# ran nothing, and the agent stayed blocked. Ids are random, so all bots of the process share this.
+_LEFT_QUESTIONS: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+
 # The chatlytics server refuses a question whose ``text`` is longer than this,
 # counted as JavaScript does: an emoji is 2 (``ANSWER_MAX_LEN`` there).
 _QUESTION_TEXT_MAX: int = 2000
@@ -4452,7 +4457,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     "ignoring",
                 )
                 return
-            entry = self._pending_questions.pop(request_id, None)
+            left = _LEFT_QUESTIONS.pop(request_id, None)
+            entry = self._pending_questions.pop(request_id, None) or left
             if entry is None:
                 self._warn_unknown_control(
                     f"question_resolved:unknown:{request_id}",
@@ -4997,6 +5003,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # chatlytics#451: a media turn still waiting for its follow-up text
         # goes out now, while the clients are still open.
         await self._flush_held_media()
+
+        _LEFT_QUESTIONS.update(self._pending_questions)
+        while len(_LEFT_QUESTIONS) > _PENDING_QUESTIONS_MAX:
+            _LEFT_QUESTIONS.popitem(last=False)
 
         # v4.5.2: drop the live-adapter registry entry (identity-guarded —
         # a newer adapter that already re-registered is left untouched).

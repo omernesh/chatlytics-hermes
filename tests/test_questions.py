@@ -398,6 +398,37 @@ async def test_question_resolved_approval_maps_resolution_to_choice(
     assert rid not in adapter._pending_questions
 
 
+async def test_an_open_approval_outlives_its_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """hermes-agent replaces the adapter when the plugin is updated, and the agent goes on waiting."""
+    old, _fake = _adapter_with_client()
+    await old.send_exec_approval(chat_id=CHAT_ID, command="echo", session_key=SESSION_KEY, request_id="host-1")
+    rid = next(iter(old._pending_questions))
+    await old.disconnect()
+
+    resolved: List[Tuple[str, str, Any]] = []
+    monkeypatch.setattr(
+        "tools.approval.resolve_gateway_approval",
+        lambda session_key, choice, request_id=None: resolved.append((session_key, choice, request_id)) or 1,
+    )
+    new, _fake = _adapter_with_client()
+    await new._handle_control_envelope(_resolved_envelope(rid, "approved"))
+    await new._handle_control_envelope(_resolved_envelope(rid, "approved"))
+    assert resolved == [(SESSION_KEY, "once", "host-1")]  # once, also when the answer comes twice
+
+
+async def test_an_answered_approval_is_not_left_for_the_next_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: List[Any] = []
+    monkeypatch.setattr("tools.approval.resolve_gateway_approval", lambda *a, **k: calls.append(a) or 1)
+    old, _fake = _adapter_with_client()
+    await old.send_exec_approval(chat_id=CHAT_ID, command="echo", session_key=SESSION_KEY, request_id="host-1")
+    rid = next(iter(old._pending_questions))
+    await old._handle_control_envelope(_resolved_envelope(rid, "denied"))
+    await old.disconnect()
+    new, _fake = _adapter_with_client()
+    await new._handle_control_envelope(_resolved_envelope(rid, "approved"))
+    assert len(calls) == 1
+
+
 # The exact keywords gateway/run_turn_runner.py passes to adapter.send_exec_approval. A
 # keyword the adapter doesn't accept is a TypeError, which the runner swallows into its text
 # fallback; chatlytics intercepts that fallback's typed /approve, so the approval times out.

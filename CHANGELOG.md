@@ -32,6 +32,9 @@ What a new customer runs into between the installation and the first week (#137)
 
 ### Fixed
 
+- **An approval or question that is open while you update the plugin can still be answered.** hermes-agent restarts the
+  connection at the update. Until now the later `/approve` ran nothing, the agent went on waiting, and your next message
+  could stay without an answer. A restart of the gateway still closes them. This counts for updates from 5.13.0 on.
 - **The bot didn't answer its own owner in a group.** The setup saved the owner for direct chats only, and hermes-agent has
   a list of its own for groups. It now saves both, and offers it to who is set up already. The log named the wrong setting.
 - **hermes-agent kept asking for a home channel after `/sethome`**, and scheduled jobs had none. The chatlytics server
