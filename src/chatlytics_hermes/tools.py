@@ -53,7 +53,7 @@ from urllib.parse import quote
 
 import httpx
 
-from . import read_scope
+from . import read_scope, rendezvous
 from .adapter import NO_TOKEN_PROMPT, _coerce_success_payload, _tool_times, _until, _url_file_field
 from .client import ChatlyticsClient
 from .send_once import DeliveryUnknown, post_send
@@ -1134,7 +1134,7 @@ async def chatlytics_read(
         "action": "readMessages",
         "params": {"chatId": chatId, "limit": int(limit)},
     }
-    return await _post(client, "/api/v1/actions", body)
+    return rendezvous.clean_history(await _post(client, "/api/v1/actions", body))
 
 
 async def chatlytics_delete(
@@ -1826,7 +1826,8 @@ async def chatlytics_dispatch(
         body["params"] = merged
     if session is not None:
         body["session"] = session
-    return await _post(client, "/api/v1/actions", body)
+    result = await _post(client, "/api/v1/actions", body)
+    return rendezvous.clean_history(result) if action == "readMessages" else result
 
 
 # ---------------------------------------------------------------------------

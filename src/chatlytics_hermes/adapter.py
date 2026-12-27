@@ -110,7 +110,7 @@ from .stream import (
     reconnect_delay,
     run_stream_once,
 )
-from . import doctor, group_context, loaded, memory_strip, pictures, read_scope, unacked
+from . import doctor, group_context, loaded, memory_strip, pictures, read_scope, rendezvous, unacked
 from .lane import Lane
 from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_bubble, post_send
 from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
@@ -923,18 +923,22 @@ def _merge_texts(first: Any, second: Any) -> Any:
     tags = _LEADING_TAGS.match(a)
     if tags and b.startswith(tags.group(0)):
         b = b[len(tags.group(0)):]
-    text = f"{a}\n{b}" if a and b else (a or b)
+    changes: Dict[str, Any] = {"text": f"{a}\n{b}" if a and b else (a or b)}
+    rendezvous.join_contexts(changes, first, second)
     try:
-        return dataclasses.replace(first, text=text)
+        return dataclasses.replace(first, **changes)
     except Exception:  # noqa: BLE001 -- non-dataclass event (harness drift)
-        first.text = text
+        for k, v in changes.items():
+            setattr(first, k, v)
         return first
 
 
 def _merge_text_envs(first: Dict[str, Any], second: Dict[str, Any]) -> Dict[str, Any]:
     """The envelope of :func:`_merge_texts`'s event, as /retry sends it again."""
     pair = (first, second)
+    agent = {rendezvous.FIELD: second[rendezvous.FIELD]} if rendezvous.note(second) else {}
     return {
+        **agent,
         **first,
         "text": "\n".join(e.get("text") or "" for e in pair),
         "agent_text": "\n".join(e.get("agent_text") or e.get("text") or "" for e in pair),
@@ -983,6 +987,7 @@ def _merge_media_and_text(media_event: Any, text_event: Any) -> Any:
             changes[field] = list(getattr(text_event, field) or []) + list(
                 getattr(media_event, field, None) or []
             )
+    rendezvous.join_contexts(changes, media_event, text_event)
     try:
         return dataclasses.replace(text_event, **changes)
     except Exception:  # noqa: BLE001 -- non-dataclass event (harness drift)
@@ -3061,6 +3066,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             self._group_context.add(
                 conn.fp if conn is not None else None, chat_key, sender=env.get("sender_jid"),
                 text=env.get("agent_text") or env.get("text"), message_id=env.get("message_id"), ts=env.get("ts"),
+                note=rendezvous.note(env),
             )
             return
         # chatlytics#956: a summon runs alongside the chat's other turns and sends with its own bearer
@@ -3318,6 +3324,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # A summon has its own reads, and a command isn't a turn. One the host will refuse must not use the messages up.
         if admitted is not False and not is_summon and not _is_command_text(env.get("text")):
             body[group_context.TAKES_CONTEXT_KEY] = env.get("message_id") or True
+            rendezvous.add_note(event, env)
         progress["dispatched"] = True
         progress["taken"] = await self._handle_or_coalesce(event, env, conn, replay=replay)
 

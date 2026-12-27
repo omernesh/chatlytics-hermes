@@ -394,6 +394,7 @@ def _lets_in(chat_type: str, chat: str) -> bool:
 
     said: dict = {}
     adapter.register(SimpleNamespace(register_platform=lambda **kw: said.update(kw), register_tool=lambda **_: None))
+    before = platform_registry.get("chatlytics")
     known = PlatformEntry.__dataclass_fields__
     platform_registry.register(PlatformEntry(**{k: v for k, v in said.items() if k in known}))
     runner = object.__new__(GatewayRunner)
@@ -404,6 +405,8 @@ def _lets_in(chat_type: str, chat: str) -> bool:
             SessionSource(platform=Platform("chatlytics"), chat_id=chat, chat_type=chat_type, user_id="15550009999@c.us"))
     finally:
         platform_registry.unregister("chatlytics")
+        if before is not None:  # the whole run's, see conftest.py
+            platform_registry.register(before)
 
 
 @pytest.mark.parametrize("answer", ["", "n", "y"])
