@@ -143,6 +143,13 @@ hermes-agent against its floor (`>=0.14`) at load time and logs an ERROR
 (with the fix) when the environment is too old or has been downgraded; it
 never blocks an otherwise-working load.
 
+## What the plugin sends, and where
+
+It talks to one server: Chatlytics, at `CHATLYTICS_BASE_URL` (default `https://node.chatlytics.ai`). It sends the bot's
+token, the bot's answers, files and reactions with the id of their chat, "typing", approval questions, and what the
+agent asks through the `chatlytics_*` tools. If the agent sends a link to a file, the server gets the link. The plugin has
+no usage statistics and no other address. Your model provider gets what hermes-agent sends it, as with every platform.
+
 ## Self-check (doctor)
 
 When the bot goes silent — classic symptom: the gateway boots with
