@@ -1,7 +1,6 @@
-[build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
-
+# DO NOT add a [build-system] block (#137). With one, hermes-agent 1.x treats the plugin as a package to install, and it
+# can't hold two versions of it: with the plugin in two profiles, `hermes plugins update` fails in both.
+# pip and uv use setuptools without it.
 [project]
 name = "chatlytics-hermes"
 version = "5.12.0"
