@@ -118,6 +118,7 @@ from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
 from .owner import (
     apply_owner_access,
     apply_owner_tagging,
+    apply_typed_answer,
     canonical_identity,
     is_owner,
     neutralize_event_text,
@@ -3157,6 +3158,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         event = neutralize_event_text(
             event, getattr(self.config, "extra", None) or {}
         )
+        event = apply_typed_answer(event, env, getattr(self.config, "extra", None) or {}, sender_authenticated=True)
 
         # Identity bridge (opt-in): prefix the message text with the sender's
         # authoritative platform id so the agent always sees WHO is speaking —

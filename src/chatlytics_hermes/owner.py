@@ -512,6 +512,37 @@ def neutralize_event_text(event: Any, extra: Any) -> Any:
         return event
 
 
+# The server's line in front of every message that is meant for a model.
+_SAFETY_LINE = "[SECURITY: Sections below "
+
+
+def _is_typed_answer(typed: str) -> bool:
+    """One line that starts with the word ``/approve`` or ``/deny``."""
+    return len(typed.splitlines()) == 1 and typed.split(None, 1)[0].lower() in ("/approve", "/deny")
+
+
+def apply_typed_answer(event: Any, body: Any, extra: Any, *, sender_authenticated: bool) -> Any:
+    """Make the owner's typed ``/approve`` or ``/deny`` a command again (chatlytics-hermes#139).
+
+    hermes-agent knows a command by its leading "/", but the server puts a safety line in front of every message, and
+    the quoted message on a reply. ``plain_text`` is only what the person typed; older servers don't send it. DO NOT
+    widen it to other senders or other commands: those reach the agent as text today, and that is what people know.
+    Run it before anything puts a prefix in front. Never raises.
+    """
+    try:
+        typed = body.get("plain_text")
+        if not isinstance(typed, str):
+            typed = getattr(event, "text", "") or ""
+            if typed.startswith(_SAFETY_LINE):
+                typed = typed.partition("\n")[2]
+        typed = typed.strip()
+        if sender_authenticated and _is_typed_answer(typed) and _source_is_owner(getattr(event, "source", None), extra):
+            return _set_text(event, typed)
+    except Exception:  # noqa: BLE001 -- must never break dispatch
+        logger.debug("typed answer check raised", exc_info=True)
+    return event
+
+
 _METADATA_SKIP_LOGGED: set = set()
 
 

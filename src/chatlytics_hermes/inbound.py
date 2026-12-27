@@ -41,6 +41,7 @@ from .trigger_context import FROM_ME, with_trigger_context
 from .owner import (
     apply_owner_access,
     apply_owner_tagging,
+    apply_typed_answer,
     report_gateway_refusal,
     tagging_enabled,
 )
@@ -646,6 +647,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
                 "message will be tagged as from the owner. Set the secret or "
                 "use pull mode (CHATLYTICS_INBOUND_MODE=longpoll)",
             )
+        event = apply_typed_answer(event, payload, _owner_extra, sender_authenticated=bool(secret))
         event = apply_owner_tagging(
             event, _owner_extra, sender_authenticated=bool(secret)
         )
