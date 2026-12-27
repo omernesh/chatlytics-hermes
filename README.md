@@ -100,6 +100,9 @@ hermes plugins update chatlytics
 hermes plugins update --yes          # no terminal (scripts, cron): --yes applies to the nameless update
 ```
 
+Then always restart the gateway, whatever hermes-agent says about reloaded plugins: `hermes gateway restart`.
+If the security scan stops with "BLOCKED" and asks nothing, add `--force`: hermes-agent before 1.0.8 can fail to ask.
+
 Full instructions — including per-profile installs, updating with
 `hermes plugins update` / `check-updates`, `--ref` pinning, the `--python ... --no-deps` rule for pip installs into an existing
 gateway venv, and the **never-leave-`.bak`-dirs-inside-`plugins/`** gotcha —

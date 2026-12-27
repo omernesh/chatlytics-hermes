@@ -29,7 +29,8 @@ What the installer does, per the Hermes plugin docs:
   is flagged **unreviewed**. A catalog entry is not a code audit either.
 - A static security scan runs on every install and update, before the plugin
   is activated: `safe` installs, `caution` asks `Install anyway? [y/N]`
-  (`--force` skips the question), `dangerous` is blocked.
+  (`--force` skips the question), `dangerous` is blocked. hermes-agent before 1.0.8 can fail to show its
+  findings. It then stops with "BLOCKED" and asks nothing: run the same command with `--force`.
 - Consent: this plugin declares tools, hooks and Python dependencies in
   `plugin.yaml` (manifest v2: `provides_tools`, `provides_hooks`,
   `provides_middleware`, `python_dependencies`). Dependency consent still applies with `--enable`;
@@ -53,6 +54,17 @@ are rejected). A pinned plugin is **not moved by `hermes plugins update`**; to
 re-pin: `hermes plugins install omernesh/chatlytics-hermes --force --ref
 <new-sha>`.
 
+`--force` without `--ref` keeps the pin: it says "Replacement installed" and puts the same commit back. To follow the
+latest version again, remove the plugin and install it. Its settings stay:
+
+```bash
+hermes plugins remove chatlytics
+```
+
+```bash
+hermes plugins install omernesh/chatlytics-hermes --enable
+```
+
 How it works: the repo root carries an `__init__.py` shim that Hermes imports
 as `hermes_plugins.chatlytics`. The shim prepends the bundled `src/` to
 `sys.path` (at position 0, so the bundled copy wins over any stale pip
@@ -66,6 +78,12 @@ satisfied by a standard hermes-agent install; verify with the doctor (step 3).
 Each per-profile Hermes gateway has its **own** `$HERMES_HOME/plugins/`
 directory. Install and enable the plugin once per profile. The
 `plugins.enabled` config gates entry-point and directory plugins uniformly.
+
+hermes-agent 1.x runs all profiles in one gateway by default, so one restart is enough. Two versions before 5.10.0
+can't be on in two profiles at once: installing or updating then fails with "Two workspace members are both named
+`chatlytics-hermes`", and after a remove and install the plugin stays off. If you go back to such a version, use the same
+one in every profile. If you see that error, run `hermes -p <profile> plugins disable chatlytics` for the other profiles,
+install or update everywhere, and enable it again.
 
 ### ⚠️ CRITICAL: never leave backup copies inside a `plugins/` dir
 
@@ -173,17 +191,20 @@ hermes plugins update --yes               # skip the question (scripts, cron; re
 
 - The same security scan runs again on update. A caution verdict on a Git
   update asks `Update anyway? [y/N]`; `hermes plugins update chatlytics
-  --force` accepts it without asking. A dangerous verdict disables the plugin
+  --force` accepts it without asking, and hermes-agent before 1.0.8 can need it. A dangerous verdict disables the plugin
   until you review the findings and re-enable it.
 - If an update adds capabilities, they stay off until you consent. With
   `--yes` (no terminal) consent prompts fail closed: new capabilities stay
   ungranted.
-- A plugin installed with `--ref` is pinned and `update` will not move it.
+- A plugin installed with `--ref` is pinned and `update` will not move it. See
+  [Pinning a commit](#pinning-a-commit---ref) for the way forward.
 - The gateway also checks on a schedule (`plugins.auto_update_check_hours`,
   default 24; `0` disables) and, only if you set `plugins.auto_apply: true`,
   applies Git pulls itself; unattended updates never accept new capabilities.
-- Restart the gateway for the profile(s) using this plugins dir, then re-run
-  the doctor.
+- **Always restart the gateway afterwards**, then run the doctor. hermes-agent may say "platform adapters restarted on
+  the new version", but the old code runs until the restart: `hermes gateway restart`.
+- Update when no approval is open, and restart right away. The update already closes open approvals, and a late
+  `/approve` then runs nothing.
 
 The Hermes docs do not describe pulling inside the plugin directory by hand or
 clearing bytecode as an update path, so this guide does not either. Use the commands above.
