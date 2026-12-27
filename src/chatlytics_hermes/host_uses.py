@@ -26,6 +26,7 @@ USES: Tuple[Tuple[str, str], ...] = (
     ("gateway.platforms.base:BasePlatformAdapter._keep_typing", "no \"working...\" in the chat during long answers"),
     ("gateway.platforms.base:BasePlatformAdapter._process_message_background", "with several bots an answer can leave from the wrong one"),
     ("gateway.platforms.base:BasePlatformAdapter._send_exec_approval_prompt", "approval questions can come as plain text"),
+    ("gateway.platforms.send_targets:StandaloneSendPolicy.media_via_adapter", "a scheduled job can't send a file without a text"),
     ("agent.tool_executor:_resolve_sequential_tool_timeout", "a large file can be sent twice"),
     ("agent.tool_executor:_resolve_concurrent_tool_timeout", "a large file can be sent twice"),
 )

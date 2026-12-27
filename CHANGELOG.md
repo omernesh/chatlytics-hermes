@@ -1,5 +1,24 @@
 ## [Unreleased]
 
+## [5.15.0] - date not set yet
+
+### Before you upgrade from 5.14.0
+
+- Restart the whole gateway. Until then the old code runs.
+- Nothing to set. Going back to 5.14.0 needs nothing either.
+
+### Added
+
+- **Scheduled jobs can send files when they run apart from the gateway**, for example with `hermes cron run` while the
+  gateway is stopped. Until now only the text arrived. Pictures, videos, voice messages and documents go out as they do
+  from the running gateway, with the same size limits. See "Files from scheduled jobs" in `docs/features.md`.
+- A job, or the agent, can also send **a file without a text**. From hermes-agent 0.23.6 on.
+
+### Fixed
+
+- **A scheduled message was lost when the server couldn't be reached.** hermes-agent now hears that nothing left, so it
+  sends the message once the gateway is connected. When it isn't clear whether a message arrived, it isn't sent again.
+
 ## [5.14.0] - date not set yet
 
 The plugin now follows hermes-agent's own guides for plugins and platforms where it didn't.

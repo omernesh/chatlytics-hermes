@@ -1,6 +1,6 @@
 # Features: inbound bot stream, control envelopes, channel prompts, progress bubbles
 
-> Applies to plugin **v5.14.0**. Everything below is verified behavior in
+> Applies to plugin **v5.15.0**. Everything below is verified behavior in
 > `src/chatlytics_hermes/adapter.py`; wire contracts are noted where the
 > chatlytics server is the counterpart.
 
@@ -98,6 +98,19 @@ values are logged (WARNING once per distinct value, DEBUG after, bounded
 dedup set) and IGNORED — never dispatched as message text to the agent.
 Normal message envelopes (absent `kind` or `kind == "message"`) flow through
 the existing dispatch path unchanged, sharing the same seq/ack space.
+
+## Files from scheduled jobs (v5.15.0)
+
+A job's files (`MEDIA:/path/to/file` in its answer) arrive whether the gateway sends them or the job runs apart from it.
+The text goes first, then each file.
+
+- **A file that isn't sent** is named in the job's delivery error, with the reason. The text and the other files arrive.
+- **Many files at once:** the server lets a bot send only a few messages a minute. The running gateway waits and sends
+  the rest later. A job that runs apart from it can't wait, so it reports them as not sent.
+- **Large files:** hermes-agent gives such a job 60 seconds to send, and newer versions more for large files. If that is
+  too short, raise `cron.standalone_send_timeout_seconds` in `config.yaml`.
+- **A file without a text** needs hermes-agent 0.23.6 or later.
+- `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` counts here too.
 
 ## Per-channel prompts (v4.5.0)
 

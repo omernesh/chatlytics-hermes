@@ -4,7 +4,7 @@
 # pip and uv use setuptools without it. For the same reason list only packages that hermes-agent brings itself.
 [project]
 name = "chatlytics-hermes"
-version = "5.14.0"
+version = "5.15.0"
 description = "Production-grade WhatsApp for Hermes Agent — full upstream contract, 25 tools, every media type, per-bot bearer auth (chatlytics v4.0 Multi-Bot Platform)"
 license = "MIT"
 readme = "README.md"
