@@ -91,7 +91,7 @@ What a new customer runs into between the installation and the first week (#137)
   number: a contact's `/retry` after a summon ran the summon again. The plugin now repeats a summon only if the server
   says the owner sent the command.
 
-## [5.10.0] - date not set yet
+## [5.10.0] - 2026-12-29
 
 ### Before you upgrade from 5.9.1
 
