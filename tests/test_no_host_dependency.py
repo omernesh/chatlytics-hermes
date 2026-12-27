@@ -70,6 +70,12 @@ def test_the_code_imports_no_other_package() -> None:
     assert {f for f in found if f[0] in {"yaml", "ruamel", "jsonschema"}} == {("yaml", "host_yaml.py")}
 
 
+def test_two_profiles_can_hold_two_versions() -> None:
+    """hermes-agent 1.x builds one environment for all profiles. A package with a build-system block keeps its name there,
+    so a second version of it stops every update."""
+    assert "build-system" not in PYPROJECT
+
+
 def test_runtime_dependencies_are_lower_bound_only() -> None:
     for dep in PYPROJECT["project"]["dependencies"]:
         assert not re.search(r"(<|==|~=|!=)", dep), (

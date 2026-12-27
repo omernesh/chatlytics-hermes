@@ -1,5 +1,6 @@
-# DO NOT add a [build-system] block (#137). With one, hermes-agent 1.x treats the plugin as a package to install: it
-# asks the customer about Python packages, with no as the default, and after Enter the plugin stays switched off.
+# DO NOT add a [build-system] block (#137). With one, hermes-agent 1.x treats the plugin as a package to install. It asks
+# the customer about Python packages, with no as the default, and after Enter the plugin stays switched off. It also can't
+# hold two versions of it: with the plugin in two profiles, `hermes plugins update` fails in both.
 # pip and uv use setuptools without it. For the same reason list only packages that hermes-agent brings itself.
 [project]
 name = "chatlytics-hermes"
