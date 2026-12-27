@@ -75,6 +75,8 @@ channel (see [Install](#install)). PyPI hosts the 3.x line only.
    hermes plugins install omernesh/chatlytics-hermes --enable
    ```
 
+   If the security scan stops with "BLOCKED" and asks nothing, add `--force`: hermes-agent before 1.0.8 can fail to ask.
+
 3. Set it up. This asks for your number, checks the connection and offers to restart the gateway:
 
    ```bash
@@ -101,7 +103,7 @@ hermes plugins update --yes          # no terminal (scripts, cron): --yes applie
 ```
 
 Then always restart the gateway, whatever hermes-agent says about reloaded plugins: `hermes gateway restart`.
-If the security scan stops with "BLOCKED" and asks nothing, add `--force`: hermes-agent before 1.0.8 can fail to ask.
+If the security scan stops without asking, add `--force` here too.
 
 Full instructions — including per-profile installs, updating with
 `hermes plugins update` / `check-updates`, `--ref` pinning, the `--python ... --no-deps` rule for pip installs into an existing
