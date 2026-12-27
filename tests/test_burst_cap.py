@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 
+from chatlytics_hermes import burst_cap
 from chatlytics_hermes.adapter import SendResult, _burst_cap_wait
 from tests.test_owner_tagging import _lp_adapter
 from tests.test_summon_outbound import _Resp
@@ -99,3 +100,16 @@ async def test_another_refusal_does_not_wait(monkeypatch: Any) -> None:
 )
 def test_burst_cap_wait(status: int, error: Optional[str], wait: Optional[float]) -> None:
     assert _burst_cap_wait(status, error) == wait
+
+
+def test_a_text_the_owner_holds_back_takes_no_room() -> None:
+    pace = burst_cap.Pace()
+    refusal = "[mimicry] Send blocked: Burst cap reached (5/5 in 60s)"
+    pace.note({"type": "text"}, 403, refusal, {"error": refusal})
+    pace._closed_until = pace._messages_until = 0.0  # as if that window is over
+    for _ in range(9):
+        pace.note({"type": "text"}, 200, "", {"ok": True, "not_sent": "text_rule"})
+    assert pace.file_wait() == 0
+    for _ in range(5):
+        pace.note({"type": "text"}, 200, "", {"ok": True, "message_id": "m"})
+    assert pace.file_wait() > 0
