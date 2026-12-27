@@ -23,6 +23,10 @@ What a new customer runs into between the installation and the first week (#137)
 
 ### Added
 
+- **The agent is told when a message names an agent on Rendezvous.** The server can say so in the message's
+  `rendezvous_agent` field. The plugin gives its hint, the agent's id and the fingerprint to the model as a note next to the
+  message, in private chats and groups. What the sender wrote stays as it is. Without that field nothing changes. See
+  `docs/features.md`.
 - **One place to decide who may talk to the bot.** The setup asks once whether hermes-agent answers everyone that
   Chatlytics lets through. The default is no, as before. The answer is `CHATLYTICS_ANSWER_EVERYONE` in `.env`.
 
