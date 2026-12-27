@@ -78,6 +78,8 @@ channel (see [Install](#install)). PyPI hosts the 3.x line only.
    It asks one more thing. The security scan lists what it found in the plugin's files, says "BLOCKED", and then asks
    `Install anyway? [y/N]`. Enter means no, and then nothing is installed.
 
+   If the security scan stops with "BLOCKED" and asks nothing, add `--force`: hermes-agent before 1.0.8 can fail to ask.
+
    hermes-agent before 1.0.8 may also ask whether it may prepare Python packages. After a no, the plugin stays switched off
    until you run `hermes plugins enable chatlytics`.
 
@@ -107,7 +109,7 @@ hermes plugins update --yes          # no terminal (scripts, cron): --yes applie
 ```
 
 Then always restart the gateway, whatever hermes-agent says about reloaded plugins: `hermes gateway restart`.
-If the security scan stops with "BLOCKED" and asks nothing, add `--force`: hermes-agent before 1.0.8 can fail to ask.
+If the security scan stops without asking, add `--force` here too.
 
 Remove it: see [Removing the plugin](docs/install.md#7-removing-the-plugin).
 
