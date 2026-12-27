@@ -1,6 +1,6 @@
 # Features: inbound bot stream, control envelopes, channel prompts, progress bubbles
 
-> Applies to plugin **v5.13.0**. Everything below is verified behavior in
+> Applies to plugin **v5.14.0**. Everything below is verified behavior in
 > `src/chatlytics_hermes/adapter.py`; wire contracts are noted where the
 > chatlytics server is the counterpart.
 
@@ -188,7 +188,7 @@ In pull mode a message is acknowledged once hermes-agent has it. One that the pl
 start. A crash in that moment loses nothing either.
 
 The server also sends again what came after it. The plugin keeps the ids of those messages that hermes-agent already
-has in `chatlytics-unacked-<bot>.json` in the hermes home, so they aren't answered twice. The file is there only while
+has in `chatlytics-unacked-<bot>.json` in the [plugin's folder](install.md#the-plugins-own-files), so they aren't answered twice. The file is there only while
 a message waits.
 
 A command first hands over everything the bot holds, so that a `/restart` is acknowledged before the restart and doesn't

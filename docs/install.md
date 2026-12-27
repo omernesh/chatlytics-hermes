@@ -1,6 +1,6 @@
 # Installing chatlytics-hermes
 
-> Applies to plugin **v5.13.0**. Requires `hermes-agent>=0.14`
+> Applies to plugin **v5.14.0**. Requires `hermes-agent>=0.14`
 > (tested on 0.14.0, 0.23.1, 1.0.8 and 1.1.1) and Python 3.10+.
 
 There are two install channels. **Use the directory plugin** unless you have
@@ -211,8 +211,9 @@ hermes plugins update --yes               # skip the question (scripts, cron; re
 - A plugin installed with `--ref` is pinned and `update` will not move it. See
   [Pinning a commit](#pinning-a-commit---ref) for the way forward.
 - The gateway also checks on a schedule (`plugins.auto_update_check_hours`,
-  default 24; `0` disables) and, only if you set `plugins.auto_apply: true`,
-  applies Git pulls itself; unattended updates never accept new capabilities.
+  default 24; `0` disables). With `plugins.auto_apply: true`, the default since hermes-agent 1.0, it applies
+  updates itself, but never one with new capabilities or a caution verdict. This plugin gets a caution
+  verdict today, so it is not updated without you.
 - **Always restart the gateway afterwards**, then run the doctor. hermes-agent may say "platform adapters restarted on
   the new version", but the old code runs until the restart: `hermes gateway restart`.
 - Update when the bot isn't working on anything, and restart right away. hermes-agent drops the answers that are still
@@ -294,7 +295,13 @@ hermes gateway restart
 ```
 
 Until that restart the running gateway keeps the plugin, and the bot goes on answering. What stays: the `CHATLYTICS_…`
-lines in the profile's `.env`, with the bot token, the `chatlytics` block in `config.yaml`, and files whose names start
-with `chatlytics` in the hermes home. Delete them by hand if you don't come back. The bot itself stays in chatlytics:
+lines in the profile's `.env`, with the bot token, the `chatlytics` block in `config.yaml`, and
+[the plugin's own files](#the-plugins-own-files). Delete them by hand if you don't come back. The bot itself stays in chatlytics:
 delete it there, or replace its token, if nothing else uses it.
 
+### The plugin's own files
+
+They are in `plugin-data/chatlytics` in the hermes home, the folder that hermes-agent has for them. On hermes-agent 0.14,
+and before 5.14.0, they are in the hermes home itself, with names that start with `chatlytics`. The plugin moves the ones
+it still needs. All of them are small: what was delivered but not acknowledged yet, which summons already ran, and which
+version of the code each gateway loaded. Without them the plugin starts again from nothing.

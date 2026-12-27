@@ -231,7 +231,12 @@ def tagging_enabled(extra: Any) -> bool:
     """
     if not isinstance(extra, dict):
         return False
-    raw = os.getenv("CHATLYTICS_OWNER_TAGGING")
+    from .adapter import _host_secret  # not at the top: adapter.py imports this file
+
+    # The profile's own setting first. DO NOT drop the second: an extra profile could always be set there.
+    raw = _host_secret("CHATLYTICS_OWNER_TAGGING")
+    if raw is None:
+        raw = os.getenv("CHATLYTICS_OWNER_TAGGING")
     if raw is None:
         raw = extra.get("owner_tagging")
     if raw is not None and str(raw).strip().lower() in ("0", "false", "no", "off"):

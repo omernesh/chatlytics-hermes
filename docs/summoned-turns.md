@@ -192,24 +192,25 @@ This limits a confused model. It is not a sandbox against a hostile one. Not blo
 ### The log
 
 ```
-chatlytics#956: summon scope opened scope=<key> session=<s> chat=<id> chat_type=dm has_phone=True
+chatlytics#956: summon scope opened scope=<key> session=<s> chat=<hash> chat_type=dm has_phone=True
 chatlytics#956: summon read allowed tool=<name> scope=<key> turn=<id>
 chatlytics#956: summon read refused tool=<name> reason=<code> scope=<key> turn=<id>
-chatlytics#956: summon reply not posted: no reply route on the owner's number chat=<id> scope=<key> final=True
+chatlytics#956: summon reply not posted: no reply route on the owner's number chat=<hash> scope=<key> final=True
 chatlytics#956: summon reply went to the owner's DM instead scope=<key>
-chatlytics#956: summon send refused, summon_scope_lost chat=<id> scope=<key>
-chatlytics#956: summon send refused, summon_target_unclear chat=<id> scope=<key>
-chatlytics#956: summon send refused, summon_route_closed chat=<id> scope=<key>
-chatlytics#956: summon send refused, summon_action_off_route chat=<id> scope=<key>
-chatlytics#956: summon media not posted: HTTP 409 chat=<id> scope=<key> route_closed=<bool>
-chatlytics#956: dropped a redelivered summon in chat <id>
+chatlytics#956: summon send refused, summon_scope_lost chat=<hash> scope=<key>
+chatlytics#956: summon send refused, summon_target_unclear chat=<hash> scope=<key>
+chatlytics#956: summon send refused, summon_route_closed chat=<hash> scope=<key>
+chatlytics#956: summon send refused, summon_action_off_route chat=<hash> scope=<key>
+chatlytics#956: summon media not posted: HTTP 409 chat=<hash> scope=<key> route_closed=<bool>
+chatlytics#956: dropped a redelivered summon in chat <hash>
 chatlytics#956: left the host's setup notice out of summon scope=<key>
 chatlytics#956: read refused tool=<name> reason=limited_key_is_for_summons turn=<id>
 chatlytics-hermes#31: this summon can read nothing from the archive: <code>
 ```
 
-Arguments and results are never logged. The exception is a refused send's target, cut to 64 characters
-with anything unusual replaced.
+`<hash>` stands for the chat's id, because a direct chat's id is a phone number. The same chat has the same hash on every
+line, and the DEBUG log says once which id it is. Arguments and results are never logged. The exception is a refused
+send's target: its hash, and at DEBUG the text, cut to 64 characters with anything unusual replaced.
 
 ## Which account a send leaves from
 
@@ -396,7 +397,7 @@ So:
 - A summon delivered again, by a stream redelivery that wasn't acked or after a restart, runs once. The host's
   own ledger can't tell, because its identity includes the session key and each dispatch has a new
   one. So the plugin keeps hashes of delivered summons for 7 days, up to 2000, in
-  `chatlytics-summons-seen.json` under the profile's home. A summon dropped this way logs a WARNING.
+  `chatlytics-summons-seen.json` in the [plugin's folder](install.md#the-plugins-own-files). A summon dropped this way logs a WARNING.
   A file that can't be read is treated as empty, and costs the restart case only.
 - That hash is written before the turn starts. If the process dies, or the host's `handle_message`
   raises, between the two, the redelivery is dropped as a repeat and that summon doesn't run. The
@@ -555,8 +556,8 @@ As above: this stops a confused model, not a hostile one. [What this does not st
 ### The log
 
 ```
-chatlytics#956: chat scope opened kind=chat scope=<key> session=<s> chat=<id> chat_type=dm has_phone=False owner_known=True
-chatlytics#956: no chat scope, the owner's own DM kind=chat chat=<id>
+chatlytics#956: chat scope opened kind=chat scope=<key> session=<s> chat=<hash> chat_type=dm has_phone=False owner_known=True
+chatlytics#956: no chat scope, the owner's own DM kind=chat chat=<hash>
 chatlytics#956: chat read allowed kind=chat tool=<name> scope=<key> turn=<id>
 chatlytics#956: chat read refused kind=chat tool=<name> reason=<code> scope=<key> turn=<id>
 chatlytics#956: chat read scope cannot be enforced on this host, reads are NOT limited: <why>

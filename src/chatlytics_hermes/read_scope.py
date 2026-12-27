@@ -71,7 +71,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Set, Tuple
 
+from . import small_files
 from .host_names import MCP_TOOL_NAME, host_attr
+from .log_ids import log_id
 from .owner import is_owner, is_owner_dm, owner_ids_for_chat_type
 from .trigger_context import (
     CHAT_LIMIT_MARKER, CHAT_SCOPE_TOKEN, NO_IDS_RULE, SUMMON_TOKEN, TURN_CONTEXT_MARKER, _safe_id, _safe_phone,
@@ -329,10 +331,10 @@ def refuse_off_route_action(params: Mapping[str, Any]) -> None:
 
 
 def log_send_refused(exc: SummonSendRefused, chat_id: Any, key: Any) -> None:
-    # A stable line. The target can be written by the model, so it is cut down for the log.
+    # A stable line. The target can be written by the model, so it is cut down for the DEBUG log.
     logger.error(
         "chatlytics#956: summon send refused, %s chat=%s scope=%s",
-        exc.code, _LOGGABLE_TARGET.sub("?", str(chat_id))[:64], key,
+        exc.code, log_id(_LOGGABLE_TARGET.sub("?", str(chat_id))[:64]), key,
     )
 
 
@@ -471,7 +473,7 @@ def open_for_event(env: Mapping[str, Any], event: Any, *, owner_memory: bool = F
             _scopes.popitem(last=False)
     logger.info(
         "chatlytics#956: summon scope opened scope=%s session=%s chat=%s chat_type=%s has_phone=%s owner_memory=%s",
-        scope.key, scope.session, scope.chat_id, "group" if scope.is_group else "dm", scope.phone is not None,
+        scope.key, scope.session, log_id(scope.chat_id), "group" if scope.is_group else "dm", scope.phone is not None,
         scope.owner_memory,
     )
     return scope
@@ -581,7 +583,7 @@ def open_chat_turn(
         chat_key = _norm_jid(chat_raw)
         if authenticated and is_owner_dm(source, extra):
             _remember_chat_turn(profile, chat_key or "", _OWNER_DM)
-            logger.info("chatlytics#956: no chat scope, the owner's own DM kind=chat chat=%s", _safe_id(chat_raw))
+            logger.info("chatlytics#956: no chat scope, the owner's own DM kind=chat chat=%s", log_id(_safe_id(chat_raw)))
             return None
         _log_if_not_ready()
         chat_id = _safe_id(env.get("entity_jid")) or _safe_id(chat_raw) or ""
@@ -601,7 +603,7 @@ def open_chat_turn(
         )
         logger.info(
             "chatlytics#956: chat scope opened kind=chat scope=%s session=%s chat=%s chat_type=%s has_phone=%s owner_known=%s",
-            scope.key, session, chat_id, "group" if is_group else "dm", phone is not None, owner_known,
+            scope.key, session, log_id(chat_id), "group" if is_group else "dm", phone is not None, owner_known,
         )
         return scope
     except Exception:  # noqa: BLE001 -- must not stop the turn, and no entry means limited
@@ -852,9 +854,7 @@ _seen: Dict[str, "OrderedDict[str, float]"] = {}
 
 
 def _seen_path() -> Path:
-    from hermes_constants import get_hermes_home
-
-    return Path(get_hermes_home()) / _SEEN_FILE
+    return small_files.data_file(_SEEN_FILE)
 
 
 def _seen_table(path: Path) -> "OrderedDict[str, float]":
@@ -926,6 +926,8 @@ def forget_delivery(env: Mapping[str, Any]) -> None:
 
 
 def _save_seen(path: Path, table: Mapping[str, float]) -> None:
+    if not path.is_absolute():
+        return  # no home for it: DO NOT write it to wherever the gateway was started
     tmp = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

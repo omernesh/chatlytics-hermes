@@ -79,9 +79,15 @@ def _unacked_file(monkeypatch, tmp_path):
     """The same for the files of messages that wait for their acknowledgement, and of the loaded code."""
     from chatlytics_hermes import loaded, unacked
 
-    monkeypatch.setattr(loaded, "_home", lambda: tmp_path)
+    monkeypatch.setattr(loaded, "_folders", lambda: [tmp_path])
 
     monkeypatch.setattr(unacked, "path_for", lambda bot: tmp_path / f"chatlytics-unacked-{bot}.json")
+
+
+@pytest.fixture(autouse=True)
+def _own_lock_folder(monkeypatch, tmp_path):
+    """hermes-agent's token locks are shared by all processes of one user: two test runs would refuse each other."""
+    monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "gateway-locks"))
 
 
 @pytest.fixture(autouse=True)

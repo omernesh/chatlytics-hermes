@@ -31,9 +31,7 @@ _latest: Dict[str, "Unacked"] = {}
 def path_for(bot: str) -> Optional[Path]:
     """One file for each bot. ``bot`` is the token's fingerprint, never the token."""
     try:
-        from hermes_constants import get_hermes_home
-
-        return Path(get_hermes_home()) / f"chatlytics-unacked-{bot}.json"
+        return small_files.data_file(f"chatlytics-unacked-{bot}.json")
     except Exception as exc:  # noqa: BLE001 -- costs the restart case only
         logger.warning("no home for the file of unacknowledged messages: %s", exc)
         return None

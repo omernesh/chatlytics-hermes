@@ -1,6 +1,6 @@
 # Configuration
 
-> Applies to plugin **v5.13.0**.
+> Applies to plugin **v5.14.0**.
 
 Configure the plugin via environment variables (preferred — set them in the
 gateway profile's `.env` / service environment) or the platform `extra`
@@ -38,8 +38,8 @@ first):
 With `gateway.multiplex_profiles: true` every profile has its own settings: its own `.env`, then its own
 `config.yaml`, then the default. An extra profile never uses the default profile's values.
 Its cron jobs use its own bot too. There are two exceptions. While only one Chatlytics bot is connected,
-every profile's `chatlytics_*` tools run on that bot, with its settings. And `CHATLYTICS_OWNER_TAGGING` is
-read from the gateway's environment.
+every profile's `chatlytics_*` tools run on that bot, with its settings. And a profile without its own
+`CHATLYTICS_OWNER_TAGGING` uses the one in the gateway's environment.
 
 | Variable | Required | Description |
 | -------- | -------- | ----------- |

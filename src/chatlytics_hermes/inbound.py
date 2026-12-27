@@ -33,6 +33,7 @@ from aiohttp import web
 
 from . import read_scope
 from .group_context import TAKES_CONTEXT_KEY, is_context
+from .log_ids import log_id
 from .owner import canonical_identity as _canonical_identity
 from .memory_strip import chat_refusal, log_chat_refused, summon_refusal
 from .rendezvous import add_note, note as rendezvous_note
@@ -594,8 +595,8 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
         if is_duplicate_delivery(adapter, _dkey):
             logger.info(
                 "webhook: duplicate message id %r in chat %s -- acked without a turn",
-                payload.get("messageId"),
-                event.source.chat_id,
+                log_id(payload.get("messageId")),
+                log_id(event.source.chat_id),
             )
             return web.json_response({"status": "accepted"}, status=200)
         # The id is now recorded. If this request dies before handle_message is called (an
@@ -680,7 +681,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
                 "Without CHATLYTICS_WEBHOOK_SECRET that can't be verified, so it runs as an ordinary "
                 "turn with no summon context line. Set "
                 "the secret or use pull mode (CHATLYTICS_INBOUND_MODE=longpoll).",
-                event.source.chat_id,
+                log_id(event.source.chat_id),
             )
 
         # v4.5.0 (chatlytics v5.4 P8): per-channel prompt injection — same

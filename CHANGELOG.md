@@ -1,5 +1,31 @@
 ## [Unreleased]
 
+## [5.14.0] - date not set yet
+
+The plugin now follows hermes-agent's own guides for plugins and platforms where it didn't.
+
+### Before you upgrade from 5.13.0
+
+- Restart the whole gateway. Until then the old code runs.
+- **The log names chats by a hash** (`chat h:3f9a…`) instead of their id. If you search the log for a number, see
+  `docs/troubleshooting.md`.
+- **Two gateways on one machine can't receive with the same bot token any more.** The server served only one of them
+  anyway. The second now says so and waits. Webhook mode and the old operator key are as before.
+- **The plugin's files move** from the hermes home to `plugin-data/chatlytics` in it.
+- **After going back to 5.13.0** it doesn't find them there. A message that was just being delivered can then be answered
+  twice. Nothing else is lost.
+
+### Fixed
+
+- **Phone numbers stood in the gateway's log.** A direct chat's id is one, and many lines had it. So did the start of a
+  proxy's error page. Both are now only in the DEBUG log.
+- **`hermes gateway status` and the dashboard get the connection's state from the plugin itself**, at the start and at the end.
+- **hermes-agent could stop for being idle while the plugin still held a message.** It now asks the plugin first.
+- **Other plugins' handlers for this platform never ran** (`ctx.register_platform_handler`).
+- **`CHATLYTICS_OWNER_TAGGING` in an extra profile's own `.env` was ignored.** It now counts there first.
+- **A hermes-agent update could take away something the plugin uses without a word.** The gateway now says at the start
+  what is gone, and what no longer works because of it.
+
 ## [5.13.0] - date not set yet
 
 What a new customer runs into between the installation and the first week (#137).

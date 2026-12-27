@@ -18,6 +18,7 @@ import pytest
 from chatlytics_hermes import memory_strip, read_scope
 from chatlytics_hermes.memory_strip import is_summoned_request, llm_request_middleware
 from chatlytics_hermes.owner import is_owner_dm
+from chatlytics_hermes.log_ids import log_id
 from chatlytics_hermes.read_scope import pre_tool_call, transform_tool_result
 from chatlytics_hermes.tools import chatlytics_send
 from chatlytics_hermes.trigger_context import CHAT_LIMIT_MARKER, CHAT_SCOPE_TOKEN, NO_IDS_RULE, TURN_CONTEXT_MARKER
@@ -882,7 +883,8 @@ async def test_the_log_tells_the_kinds_apart_and_holds_no_arguments(caplog: pyte
         _hook(LM, {"chat_id": GROUP, "session": BOT})
         await _dispatch(_bot(), dict(OWNER_DM))
     text = caplog.text
-    assert "chat scope opened kind=chat scope=chat-" in text and f"session={BOT} chat={GROUP} chat_type=group" in text
+    assert "chat scope opened kind=chat scope=chat-" in text and f"session={BOT} chat={log_id(GROUP)} chat_type=group" in text
+    assert GROUP not in text and OWNER not in text
     assert "owner_known=True" in text
     assert f"chat read refused kind=chat tool={LM} reason=session_not_summon" in text
     assert f"chat read allowed kind=chat tool={LM}" in text

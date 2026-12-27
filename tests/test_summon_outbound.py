@@ -20,6 +20,7 @@ import pytest
 
 from chatlytics_hermes import read_scope
 from chatlytics_hermes.adapter import _BotConn, _make_tool_handler
+from chatlytics_hermes.log_ids import log_id
 from chatlytics_hermes.read_scope import pre_tool_call
 from chatlytics_hermes.tools import (
     chatlytics_delete,
@@ -1582,7 +1583,7 @@ async def test_a_refusal_logs_the_same_line_on_every_path(via: str, caplog: Any)
     lines = [r for r in caplog.records if "summon send refused" in r.getMessage()]
     assert [r.levelname for r in lines] == ["ERROR"]
     assert lines[0].getMessage() == (
-        f"chatlytics#956: summon send refused, summon_target_unclear chat=15550002222@c.us scope={key}"
+        f"chatlytics#956: summon send refused, summon_target_unclear chat={log_id('15550002222@c.us')} scope={key}"
     )
     assert hub.bodies == []
 
