@@ -486,6 +486,8 @@ def test_doctor_401_token_fails_with_rotate_hint(tmp_path) -> None:
     report = "\n".join(lines)
     assert "FAIL — bot-me" in report
     assert "rotate" in report.lower()
+    assert "PASS — stream: the server has the bot stream, but the bot-me check above failed" in report
+    assert "pull mode receives" not in report
 
 
 def test_doctor_unreachable_base_url_maps_symptom(tmp_path) -> None:

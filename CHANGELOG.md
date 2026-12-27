@@ -40,6 +40,8 @@ What a new customer runs into between the installation and the first week (#137)
   setup now shows the ids that were let in.
 - **A reply that chatlytics refuses because the chat isn't paired** now says in the log what to do.
 - A number without its country code is asked again, instead of ending without an owner.
+- **With a refused token the doctor said "pull mode receives over the WebSocket stream".** It now says that the bot gets no
+  messages until the token is fixed.
 - The plugin's check of its own hook wrote a warning at each start.
 - **The installer no longer asks about Python packages** on hermes-agent 1.0.8 and later. After Enter, which means no, the
   plugin stayed switched off. It now needs only packages that hermes-agent brings itself. `hermes plugins check-updates` also

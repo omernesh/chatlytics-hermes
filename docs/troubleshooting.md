@@ -27,7 +27,7 @@ Six checks, `PASS`/`FAIL` per line, exits non-zero on any failure:
 | `hermes-agent` | installed hermes-agent meets the plugin floor (no-downgrade guard) |
 | `health` | base_url reachable — `GET /health` |
 | `bot-me` | token valid — `GET /api/v1/bot/me` (prints the bot name) |
-| `stream` | the bot stream is enabled on the server: a probe of `/api/v1/bot/stream` answers 426. A 404 fails, because the bot cannot receive |
+| `stream` | the bot stream is enabled on the server: a probe of `/api/v1/bot/stream` answers 426. A 404 fails, because the bot cannot receive. The probe doesn't use the token, so the line refers to `bot-me` when that failed |
 
 A `WARN` line isn't a failure: `inbound` means the bot probably gets no messages (webhook mode without a
 webhook address), `owner` means `allow_admin_from` isn't set, and

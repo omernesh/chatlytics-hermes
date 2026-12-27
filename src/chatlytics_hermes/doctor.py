@@ -354,7 +354,11 @@ def doctor(
             inbound = inbound_warning(mode, me[0] if me else None)
             if inbound:
                 warnings.append(("inbound", inbound))
-            results.append(("stream", check_stream(client)))
+            stream_on, about = check_stream(client)
+            if stream_on and not results[-1][1][0]:
+                # The probe never uses the token, so it can't say that this bot receives.
+                about = "the server has the bot stream, but the bot-me check above failed: this bot gets no messages until that is fixed"
+            results.append(("stream", (stream_on, about)))
         else:
             results.append(
                 ("bot-me", (False, "skipped — no auth token (see config check)"))
