@@ -6,14 +6,13 @@
 name = "chatlytics-hermes"
 version = "5.13.0"
 description = "Production-grade WhatsApp for Hermes Agent — full upstream contract, 25 tools, every media type, per-bot bearer auth (chatlytics v4.0 Multi-Bot Platform)"
-license = {text = "MIT"}
+license = "MIT"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{name = "Chatlytics", email = "dev@chatlytics.ai"}]
 keywords = ["chatlytics", "hermes", "whatsapp", "adapter", "plugin"]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Framework :: AsyncIO",
 ]
