@@ -20,7 +20,13 @@
 
 ### Before you upgrade from 5.9.1
 
-- Restart the whole gateway. Until then the old code runs. `hermes chatlytics doctor` shows whether the new code is running.
+- Restart the whole gateway. Until then the old code runs, also when hermes-agent says "platform adapters restarted on the
+  new version". `hermes chatlytics doctor` shows whether the new code is running.
+- **Update when no approval is open.** The update closes it, not only the restart. A late `/approve` then runs nothing,
+  and the agent may wait for it and leave your next message without an answer. After the restart it answers again.
+- **hermes-agent before 1.0.8:** if the security scan stops with "BLOCKED" and asks nothing, add `--force`.
+- **To go back to 5.9.1** use the full commit id: `hermes plugins install omernesh/chatlytics-hermes --force --ref
+  2f1426b8d803131da782f8345d561cc258a95966`, in every profile. That pins it. `docs/install.md` says how to go forward again.
 - No setting is new or changed, and there are no new files in the hermes home.
 - On hermes-agent 0.14, `hermes chatlytics doctor` can now report a missing setting that it accepted before. That version ignores
   some places in `config.yaml`, for example settings directly under `platforms.chatlytics`. The bot itself behaves as before.
@@ -53,6 +59,9 @@
 
 ### Fixed
 
+- **`hermes plugins update` works with the plugin in several profiles (#137).** On hermes-agent 1.x it ended with "Two
+  workspace members are both named `chatlytics-hermes`" and changed nothing, because the profiles had two versions for a
+  moment. The update from 5.9.1 to this version already works: update one profile after the other, then restart.
 - **A large file sent by link is waited for as long as an uploaded one (chatlytics#2021):** five minutes instead of one,
   while the server says that it is still sending. Until now a slow one was reported as unclear although it still arrived.
 - **`chatlytics_dispatch` answers before hermes-agent gives the call up,** as the media tools already do. It says that the

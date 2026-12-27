@@ -38,11 +38,14 @@ def test_hermes_agent_not_in_runtime_dependencies() -> None:
     )
 
 
-def test_hermes_agent_not_in_any_extra_or_build_requires() -> None:
+def test_hermes_agent_not_in_any_extra() -> None:
     assert not [r for r in _all_requirements() if _name(r).startswith("hermes")]
-    assert not [
-        r for r in PYPROJECT["build-system"]["requires"] if _name(r).startswith("hermes")
-    ]
+
+
+def test_two_profiles_can_hold_two_versions() -> None:
+    """hermes-agent 1.x builds one environment for all profiles. A package with a build-system block keeps its name there,
+    so a second version of it stops every update."""
+    assert "build-system" not in PYPROJECT
 
 
 def test_runtime_dependencies_are_lower_bound_only() -> None:
