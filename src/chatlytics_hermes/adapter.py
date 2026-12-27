@@ -2423,6 +2423,19 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             return None
         return message_id
 
+    async def _put_back_progress_bubble(self, chat_id: str, entry: Tuple[str, float], owner: Optional[str]) -> None:
+        """The hub sent nothing (``not_sent``), so the bubble :meth:`_pop_progress_bubble` took is still in the chat.
+
+        The next text of the same turn edits it, or the end of the turn removes it. If that turn is over, or the
+        chat has another bubble by now, nothing would do either: then it is removed here.
+        """
+        gone = owner is not None and owner not in self._live_typing_turns.get(chat_id, ())
+        if gone or chat_id in self._progress_bubbles:
+            await self._delete_progress_bubble(chat_id, entry[0])
+            return
+        self._store_progress_bubble(chat_id, entry[0], owner)
+        self._progress_bubbles[chat_id] = entry  # as old as it was
+
     def _has_pending_progress_bubble(self, chat_id: str) -> bool:
         """True when a fresh un-consumed bubble exists for ``chat_id``.
 
@@ -5140,10 +5153,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # falls back to a normal send automatically — a 200 always means
         # the text was delivered.
         edit_message_id: Optional[str] = None
+        bubble = self._progress_bubbles.get(chat_id)
+        bubble_owner = self._progress_bubble_owner.get(chat_id)
         if self.status_edit_in_place:
             edit_message_id = self._pop_progress_bubble(chat_id)
             if edit_message_id:
                 body["edit_message_id"] = edit_message_id
+        took_bubble = edit_message_id is not None
 
         logger.debug("send -> /api/v1/send chatId=%s len=%d", chat_id, len(content))
 
@@ -5225,7 +5241,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             # v4.4.0 (P7): surface the server's edit outcome at DEBUG. A 200
             # means the text was delivered either way (the server falls back
             # to a plain send internally on edit failure / unknown ownership).
-            if edit_message_id and isinstance(payload, dict):
+            if took_bubble and bubble and isinstance(payload, dict) and payload.get("not_sent"):
+                await self._put_back_progress_bubble(chat_id, bubble, bubble_owner)
+            elif edit_message_id and isinstance(payload, dict):
                 if payload.get("edited"):
                     logger.debug(
                         "send edited progress bubble %s in place for chat %s",

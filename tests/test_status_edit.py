@@ -955,3 +955,71 @@ async def test_live_set_empty_after_turns_end_incl_exception(mock_router) -> Non
     await asyncio.gather(task, return_exceptions=True)
     assert adapter._live_typing_turns.get(CHAT_ID, set()) == set()
     await adapter.disconnect()
+
+
+# --- A text the hub does not send (``not_sent``) ---------------------------
+
+HELD = httpx.Response(200, json={"ok": True, "not_sent": "text_rule"})
+SENT = httpx.Response(200, json={"ok": True, "message_id": "m-2", "edited": True})
+
+
+async def test_held_text_leaves_the_bubble_for_the_next_one(mock_router: respx.MockRouter) -> None:
+    adapter = make_adapter()
+    mock_router.get("/health").mock(return_value=httpx.Response(200, json={}))
+    route = mock_router.post("/api/v1/send").mock(side_effect=[HELD, SENT])
+    await adapter.connect()
+    try:
+        adapter._live_typing_turns[CHAT_ID] = {"turn"}
+        adapter._store_progress_bubble(CHAT_ID, "bub-1", "turn")
+        since = adapter._progress_bubbles[CHAT_ID]
+        held = await adapter.send(CHAT_ID, "notice")
+        assert held.success and held.message_id is None
+        assert adapter._progress_bubbles[CHAT_ID] == since and adapter._progress_bubble_owner[CHAT_ID] == "turn"
+        assert (await adapter.send(CHAT_ID, "answer")).success
+        assert [b.get("edit_message_id") for b in send_bodies(route)] == ["bub-1", "bub-1"]
+        assert CHAT_ID not in adapter._progress_bubbles
+    finally:
+        await adapter.disconnect()
+
+
+@pytest.mark.parametrize("newer", [False, True])
+async def test_held_text_removes_a_bubble_nobody_can_use(mock_router: respx.MockRouter, newer: bool) -> None:
+    """The turn ended, or the chat got another bubble, while the hub was answering."""
+    adapter = make_adapter()
+    mock_router.get("/health").mock(return_value=httpx.Response(200, json={}))
+    removed = []
+
+    async def remove(chat_id: str, message_id: str) -> None:
+        removed.append(message_id)
+
+    adapter._delete_progress_bubble = remove  # type: ignore[method-assign]
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        if newer:
+            adapter._store_progress_bubble(CHAT_ID, "bub-2", "turn")
+        else:
+            adapter._live_typing_turns.pop(CHAT_ID)
+        return HELD
+
+    mock_router.post("/api/v1/send").mock(side_effect=answer)
+    await adapter.connect()
+    try:
+        adapter._live_typing_turns[CHAT_ID] = {"turn"}
+        adapter._store_progress_bubble(CHAT_ID, "bub-1", "turn")
+        assert (await adapter.send(CHAT_ID, "notice")).success
+        assert removed == ["bub-1"]
+        assert [m for m, _ in adapter._progress_bubbles.values()] == (["bub-2"] if newer else [])
+    finally:
+        await adapter.disconnect()
+
+
+async def test_held_text_without_a_bubble_changes_nothing(mock_router: respx.MockRouter) -> None:
+    adapter = make_adapter()
+    mock_router.get("/health").mock(return_value=httpx.Response(200, json={}))
+    mock_router.post("/api/v1/send").mock(return_value=HELD)
+    await adapter.connect()
+    try:
+        assert (await adapter.send(CHAT_ID, "notice")).success
+        assert not adapter._progress_bubbles
+    finally:
+        await adapter.disconnect()
