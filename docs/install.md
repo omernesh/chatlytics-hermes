@@ -215,8 +215,9 @@ hermes plugins update --yes               # skip the question (scripts, cron; re
   applies Git pulls itself; unattended updates never accept new capabilities.
 - **Always restart the gateway afterwards**, then run the doctor. hermes-agent may say "platform adapters restarted on
   the new version", but the old code runs until the restart: `hermes gateway restart`.
-- Update when no approval is open, and restart right away. The update already closes open approvals, and a late
-  `/approve` then runs nothing.
+- Update when the bot isn't working on anything, and restart right away. hermes-agent drops the answers that are still
+  on their way, and the restart closes open approvals: a later `/approve` then runs nothing, and you have to ask the bot
+  again. Before 5.13.0 the update itself closes them too.
 
 The Hermes docs do not describe pulling inside the plugin directory by hand or
 clearing bytecode as an update path, so this guide does not either. Use the commands above.
