@@ -197,7 +197,7 @@ async def post_bubble(client: Any, body: Dict[str, Any]) -> Optional[httpx.Respo
         status = found.get("status")
         if status in ("sent", "partial"):
             return httpx.Response(200, json=found.get("outcome") or {})
-        if status == "not_found":
+        if status in ("not_found", "not_sent"):  # not_sent: the bot's owner holds this text back
             return None
         if status == "unknown":
             break

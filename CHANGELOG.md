@@ -47,7 +47,7 @@ What a new customer runs into between the installation and the first week (#137)
   plugin stayed switched off. It now needs only packages that hermes-agent brings itself. `hermes plugins check-updates` also
   lists the plugin once instead of twice.
 - **"working…" stayed in the chat** when the bot's owner has a text held back on the server (Technical messages). The next
-  text now takes its place, or it is removed at the end.
+  text now takes its place, or it is removed at the end. A text held back no longer makes a waiting file wait longer.
 - On hermes-agent 1.1 the agent now sees why a note is too long for its memory, in chats with limited reading too.
 
 ### Docs
