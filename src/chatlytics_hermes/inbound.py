@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 from aiohttp import web
 
 from . import read_scope
-from .group_context import TAKES_CONTEXT_KEY, is_context
+from .group_context import TAKES_CONTEXT_KEY, is_context, mark_takes
 from .log_ids import log_id
 from .owner import canonical_identity as _canonical_identity
 from .memory_strip import chat_refusal, log_chat_refused, summon_refusal
@@ -771,7 +771,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
             pinned=_owner_pinned,
         )
         if admitted is not False and summon_scope is None and not str(payload.get("text") or "").lstrip().startswith("/"):
-            payload[TAKES_CONTEXT_KEY] = payload.get("messageId") or True
+            mark_takes(event, payload, payload.get("messageId") or True)
             if secret:  # the model is asked to follow the hint
                 add_note(event, payload)
         state["dispatched"] = True
