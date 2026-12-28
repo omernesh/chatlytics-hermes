@@ -3388,7 +3388,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             await self.handle_message(event)
             return None
         has_media = bool(env.get("has_media"))
-        command = not has_media and _is_command_text(env.get("text"))
+        # The event, not env["text"]: that still has the server's line in front of a typed /approve (#139).
+        command = not has_media and _is_command_text(getattr(event, "text", None))
         alone = replay or command or bool(env.get("edited")) or env.get("trigger_source") == FROM_ME
         for other in [k for k, h in self._held_media.items()
                       if k != key and k[:2] == key[:2] and not h.env.get("has_media")]:

@@ -128,3 +128,22 @@ async def test_over_the_webhook_only_when_it_is_signed(signed: bool) -> None:
     payload = {**_wh_payload(SAFETY + "/approve", OWNER_PN), "plain_text": "/approve"}
     (ev,) = await _post(_wh_adapter(secret=signed, **_owner_extra()), payload, sign=signed)
     assert (ev.text == "/approve") is signed
+
+
+@pytest.mark.parametrize("front", [SAFETY, SAFETY + QUOTE], ids=["safety line", "reply"])
+@pytest.mark.parametrize("typed", ["/approve", "/deny"])
+async def test_a_typed_answer_is_not_merged_with_the_next_message(typed: str, front: str) -> None:
+    adapter = _lp_adapter(**_owner_extra(text_coalesce_ms=800))
+    adapter._running = True  # connected: only then are quick texts held to be merged
+    events: List[Any] = []
+
+    async def record(event: Any) -> None:
+        events.append(event)
+
+    adapter.handle_message = record  # type: ignore[assignment]
+    await adapter._dispatch_envelope(_env(front + typed, OWNER_PN, message_id="m-1", plain_text=typed))
+    assert [e.text for e in events] == [typed]  # at once, not held
+    await adapter._dispatch_envelope(_env(SAFETY + "permanently", OWNER_PN, message_id="m-2", plain_text="permanently"))
+    await _until(lambda: len(events) == 2)
+    assert events[0].text == typed and events[0].get_command_args() == ""
+    assert events[1].text.endswith("permanently") and typed not in events[1].text.splitlines()[-1]
