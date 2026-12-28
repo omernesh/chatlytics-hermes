@@ -31,7 +31,7 @@ async def test_the_id_is_asked_for_and_nothing_is_sent_again(adapter, router, fi
     assert adapter._progress_bubbles[CHAT][0] == "bub-1"
 
 
-@pytest.mark.parametrize(("status", "asked_times", "warned"), [("not_found", 1, False), ("unknown", 1, True), (None, 5, True)])
+@pytest.mark.parametrize(("status", "asked_times", "warned"), [("not_found", 1, False), ("not_sent", 1, False), ("unknown", 1, True), (None, 5, True)])
 async def test_a_bubble_that_isnt_there_or_cant_be_found(  # noqa: PLR0913
     adapter, router, waits, caplog, status, asked_times, warned,  # noqa: F811
 ) -> None:

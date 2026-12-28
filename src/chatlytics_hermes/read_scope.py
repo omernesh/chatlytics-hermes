@@ -1832,7 +1832,8 @@ def _kind_tag(scope: SummonScope) -> str:
 
 def _log_refused(refusal: Refusal, scope: SummonScope, turn_id: Any) -> None:
     # A stable line, and no arguments: they can hold names and search terms. grep "read refused".
-    logger.warning(
+    logger.log(
+        logging.DEBUG if turn_id == _PROBE_ID else logging.WARNING,  # the plugin's own check of the hook, at each start
         "chatlytics#956: %s refused%s tool=%s reason=%s scope=%s turn=%s",
         _read_label(scope), _kind_tag(scope), refusal.tool, refusal.reason, scope.key, turn_id,
     )

@@ -52,7 +52,8 @@ class Pace:
         now = time.monotonic()
         wait = burst_cap_wait(status_code, text)
         if wait is None:
-            if status_code in (200, 207):
+            held = isinstance(answer, dict) and answer.get("not_sent")  # by the bot's owner: WhatsApp got nothing
+            if status_code in (200, 207) and not held:
                 parts = answer.get("chunks") if isinstance(answer, dict) else None
                 self._sent.extend([(now, is_file(body))] * (parts if isinstance(parts, int) and 0 < parts < 50 else 1))
             return

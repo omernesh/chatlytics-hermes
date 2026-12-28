@@ -154,8 +154,22 @@ def inbound_mode_is_set() -> bool:
     return bool(_setting("CHATLYTICS_INBOUND_MODE") or _extra().get("inbound_mode"))
 
 
-def owner_setting() -> Any:
-    return _extra().get("allow_admin_from")
+# DO NOT rename it to CHATLYTICS_ALLOW_ALL_USERS: the beta's guide named that one, and an old line would open the bot.
+ANSWER_EVERYONE = "CHATLYTICS_ANSWER_EVERYONE"
+
+
+def answers_everyone() -> Optional[str]:
+    """The setting that lets everybody in, else None. hermes-agent reads both and takes the same words for yes."""
+    on = ("true", "1", "yes")
+    return next((name for name in (ANSWER_EVERYONE, "GATEWAY_ALLOW_ALL_USERS") if _setting(name).lower() in on), None)
+
+
+def answer_everyone_is_set() -> bool:
+    return bool(_setting(ANSWER_EVERYONE))
+
+
+def owner_setting(key: str = "allow_admin_from") -> Any:
+    return _extra().get(key)
 
 
 def owner_is_set() -> bool:
@@ -340,7 +354,11 @@ def doctor(
             inbound = inbound_warning(mode, me[0] if me else None)
             if inbound:
                 warnings.append(("inbound", inbound))
-            results.append(("stream", check_stream(client)))
+            stream_on, about = check_stream(client)
+            if stream_on and not results[-1][1][0]:
+                # The probe never uses the token, so it can't say that this bot receives.
+                about = "the server has the bot stream, but the bot-me check above failed: this bot gets no messages until that is fixed"
+            results.append(("stream", (stream_on, about)))
         else:
             results.append(
                 ("bot-me", (False, "skipped — no auth token (see config check)"))
@@ -366,6 +384,10 @@ def doctor(
             "no allow_admin_from in config.yaml, so the plugin doesn't know who the owner is: every chat, the owner's "
             "own too, has limited reading and no owner's memory. Fix: hermes chatlytics setup."
         )))
+    elif not owner_setting("group_allow_admin_from"):
+        # Not a warning: a bot that is only used in direct chats needs nothing.
+        print_fn("INFO — groups: no group_allow_admin_from in config.yaml, so in a group the bot answers you only if other "
+                 "settings let you in. To be the owner there too: hermes chatlytics setup.")
     for label, message in warnings:
         print_fn(f"WARN — {label}: {message}")
 

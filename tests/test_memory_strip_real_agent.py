@@ -776,6 +776,16 @@ def test_every_error_the_real_store_returns_is_either_safe_or_replaced(host: Any
     assert "SEC-GONE" not in row["content"] and json.loads(row["content"])["success"] is False
 
 
+@pytest.mark.parametrize("text", [
+    "These entries are 5,000 and 6,000 chars but the whole store holds 2,200, so no compaction can make them fit. Nothing was saved.",
+    "No exact match for old_text in the selected entry. Copy the exact span from the current entry, then retry.",
+    "A line containing only § is the memory entry separator. Use separate add operations or keep § inline. Nothing saved.",
+])
+def test_the_newer_errors_without_stored_text_are_shown(text: str) -> None:
+    assert memory_strip._safe_error(text)
+    assert not memory_strip._safe_error(f"{text}\nSEC-A one")
+
+
 def test_the_ambiguous_path_keeps_the_real_guardrails_stop_text(host: Any) -> None:
     memory_tool = pytest.importorskip("tools.memory_tool").memory_tool
     agent = host.agent(["SEC-A one", "SEC-B one"], [])

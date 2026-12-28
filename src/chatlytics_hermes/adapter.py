@@ -110,7 +110,7 @@ from .stream import (
     reconnect_delay,
     run_stream_once,
 )
-from . import doctor, group_context, loaded, memory_strip, pictures, read_scope, unacked
+from . import doctor, group_context, loaded, memory_strip, pictures, read_scope, rendezvous, unacked
 from .lane import Lane
 from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_bubble, post_send
 from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
@@ -244,6 +244,11 @@ _STATUS_BUBBLE_AFTER_DEFAULT_S: float = 8.0
 # 600 s), so a 2 h-old registry entry is unresolvable dead weight.
 _PENDING_QUESTIONS_MAX: int = 64
 _PENDING_QUESTION_TTL_S: float = 7200.0
+
+# Questions that were open when an adapter was closed. hermes-agent 1.x replaces the adapter in the running gateway when
+# the plugin is updated, but the agent goes on waiting for the answer. DO NOT drop them there: the owner's /approve then
+# ran nothing, and the agent stayed blocked. Ids are random, so all bots of the process share this.
+_LEFT_QUESTIONS: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
 
 # The chatlytics server refuses a question whose ``text`` is longer than this,
 # counted as JavaScript does: an emoji is 2 (``ANSWER_MAX_LEN`` there).
@@ -782,8 +787,9 @@ def _coerce_success_payload(
         err = (
             payload.get("error") if isinstance(payload, dict) else None
         ) or f"HTTP {status_code}"
-        # The server's advice for a body over its limit (code payload_too_large): the error alone doesn't say what to do.
-        hint = payload.get("hint") if isinstance(payload, dict) and status_code == 413 else None
+        # The server's advice for a body over its limit (code payload_too_large) and for a chat the bot isn't paired
+        # with: the error alone doesn't say what to do.
+        hint = payload.get("hint") if isinstance(payload, dict) and (status_code == 413 or err == "bot_unpaired") else None
         return False, f"{err}. {hint}" if isinstance(hint, str) and hint else err
     if isinstance(payload, dict) and status_code == 207 and payload.get("partial"):
         if payload.get("unconfirmed_chunk"):  # From server 6.388.0: this part timed out (chatlytics#2415).
@@ -922,18 +928,22 @@ def _merge_texts(first: Any, second: Any) -> Any:
     tags = _LEADING_TAGS.match(a)
     if tags and b.startswith(tags.group(0)):
         b = b[len(tags.group(0)):]
-    text = f"{a}\n{b}" if a and b else (a or b)
+    changes: Dict[str, Any] = {"text": f"{a}\n{b}" if a and b else (a or b)}
+    rendezvous.join_contexts(changes, first, second)
     try:
-        return dataclasses.replace(first, text=text)
+        return dataclasses.replace(first, **changes)
     except Exception:  # noqa: BLE001 -- non-dataclass event (harness drift)
-        first.text = text
+        for k, v in changes.items():
+            setattr(first, k, v)
         return first
 
 
 def _merge_text_envs(first: Dict[str, Any], second: Dict[str, Any]) -> Dict[str, Any]:
     """The envelope of :func:`_merge_texts`'s event, as /retry sends it again."""
     pair = (first, second)
+    agent = {rendezvous.FIELD: second[rendezvous.FIELD]} if rendezvous.note(second) else {}
     return {
+        **agent,
         **first,
         "text": "\n".join(e.get("text") or "" for e in pair),
         "agent_text": "\n".join(e.get("agent_text") or e.get("text") or "" for e in pair),
@@ -982,6 +992,7 @@ def _merge_media_and_text(media_event: Any, text_event: Any) -> Any:
             changes[field] = list(getattr(text_event, field) or []) + list(
                 getattr(media_event, field, None) or []
             )
+    rendezvous.join_contexts(changes, media_event, text_event)
     try:
         return dataclasses.replace(text_event, **changes)
     except Exception:  # noqa: BLE001 -- non-dataclass event (harness drift)
@@ -1013,6 +1024,10 @@ except ImportError as _import_exc:  # hermes-agent not installed (e.g. acceptanc
 
 
 logger = logging.getLogger("chatlytics_hermes.adapter")
+
+
+def _sethome_name(chat: Any) -> str:
+    return f"{chat} (/sethome)"
 
 
 def _note_own_session(conn: Optional["_BotConn"], me: Any) -> None:
@@ -1542,6 +1557,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         self.home_channel: Optional[str] = (
             _host_secret("CHATLYTICS_HOME_CHANNEL") or extra.get("home_channel")
         )
+        self._server_home: Optional[str] = None  # the server's, as last seen; None until it named one
 
         # The folders local files may be sent from (HERMES-08). Unset means no limit: which files
         # a bot may send is up to hermes-agent and the operator.
@@ -2417,6 +2433,19 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             return None
         return message_id
 
+    async def _put_back_progress_bubble(self, chat_id: str, entry: Tuple[str, float], owner: Optional[str]) -> None:
+        """The hub sent nothing (``not_sent``), so the bubble :meth:`_pop_progress_bubble` took is still in the chat.
+
+        The next text of the same turn edits it, or the end of the turn removes it. If that turn is over, or the
+        chat has another bubble by now, nothing would do either: then it is removed here.
+        """
+        gone = owner is not None and owner not in self._live_typing_turns.get(chat_id, ())
+        if gone or chat_id in self._progress_bubbles:
+            await self._delete_progress_bubble(chat_id, entry[0])
+            return
+        self._store_progress_bubble(chat_id, entry[0], owner)
+        self._progress_bubbles[chat_id] = entry  # as old as it was
+
     def _has_pending_progress_bubble(self, chat_id: str) -> bool:
         """True when a fresh un-consumed bubble exists for ``chat_id``.
 
@@ -2936,7 +2965,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 continue  # no stream: that has its own alert
             try:
                 resp = await asyncio.wait_for(conn.client.get("/api/v1/bot/me"), timeout=30.0)
-                state = resp.json().get("session_status") if resp.status_code == 200 else None
+                me = resp.json() if resp.status_code == 200 else {}
+                state = me.get("session_status")
+                if conn.is_primary:
+                    await self._note_home_channel(me)
             except Exception as exc:  # noqa: BLE001 -- a check must never hurt the bot
                 logger.debug("%sWhatsApp connection check failed: %s", tag, type(exc).__name__)
                 state = None
@@ -3039,6 +3071,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             self._group_context.add(
                 conn.fp if conn is not None else None, chat_key, sender=env.get("sender_jid"),
                 text=env.get("agent_text") or env.get("text"), message_id=env.get("message_id"), ts=env.get("ts"),
+                note=rendezvous.note(env),
             )
             return
         # chatlytics#956: a summon runs alongside the chat's other turns and sends with its own bearer
@@ -3284,7 +3317,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # turn that is refused fetches nothing, and before "dispatched", so a message whose connection drops
         # meanwhile is sent again. Not for a summon: that message is on the owner's session, which this
         # bot's token can't read.
-        if admitted is not False and not is_summon and pictures.is_file(env):
+        if pictures.is_unopened(env):
+            event = pictures.say_unopened(event, env)
+        elif admitted is not False and not is_summon and pictures.is_file(env):
             client = conn.client if conn is not None else self._client_for_chat(body["chatId"])
             # A /retry of a file isn't the stream's current envelope, so it has no say over the ones that wait.
             with conn.lane.downloading() if conn is not None and not replay else contextlib.nullcontext() as cut:
@@ -3294,6 +3329,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # A summon has its own reads, and a command isn't a turn. One the host will refuse must not use the messages up.
         if admitted is not False and not is_summon and not _is_command_text(env.get("text")):
             group_context.mark_takes(event, body, env.get("message_id") or True)
+            rendezvous.add_note(event, env)
         progress["dispatched"] = True
         progress["taken"] = await self._handle_or_coalesce(event, env, conn, replay=replay)
 
@@ -4421,7 +4457,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     "ignoring",
                 )
                 return
-            entry = self._pending_questions.pop(request_id, None)
+            left = _LEFT_QUESTIONS.pop(request_id, None)
+            entry = self._pending_questions.pop(request_id, None) or left
             if entry is None:
                 self._warn_unknown_control(
                     f"question_resolved:unknown:{request_id}",
@@ -4889,6 +4926,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             except Exception:  # noqa: BLE001
                 payload = None
             _note_own_session(self._conns[0] if self._conns else None, payload)
+            await self._note_home_channel(payload)
             bot_name = extract_bot_name(payload) or "<unnamed bot>"
             logger.info(
                 "chatlytics platform registered, authenticated as %s (fp=%s)",
@@ -4911,6 +4949,46 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 "boot identity probe returned HTTP %d; skipping", resp.status_code
             )
 
+    async def _note_home_channel(self, me: Any) -> None:
+        """Take over the home channel the owner set with ``/sethome``.
+
+        hermes-agent asks for that command, but the chatlytics server answers it, so hermes-agent never sees it. The
+        server then names the chat in ``GET /api/v1/bot/me``. DO NOT let it replace a home channel that somebody set
+        here unless the server named another chat before: only a change is newer for certain. "None" counts as not known,
+        because the server says the same when it couldn't look the chat up. The saved name tells one that was taken over
+        before from one that was set here.
+        """
+        if not isinstance(me, dict) or "home_channel" not in me:
+            return
+        found = me["home_channel"]
+        chat = found.get("entity_jid") if isinstance(found, dict) else None
+        if not isinstance(chat, str) or not _SEND_TARGET_JID_RE.fullmatch(chat):
+            return
+        before, self._server_home = self._server_home, chat
+        if chat in (before, self.home_channel):
+            return
+        if before is None and self._home_was_set_here():
+            logger.info("chatlytics: the server has another home channel; keeping the one set in CHATLYTICS_HOME_CHANNEL")
+            return
+        try:
+            from gateway.config import HomeChannel
+            from hermes_cli.config import save_env_value
+
+            # As the host's own /sethome does: scheduled jobs read the .env, the running gateway its config.
+            name = _sethome_name(chat)
+            for key, value in (("CHATLYTICS_HOME_CHANNEL", chat), ("CHATLYTICS_HOME_CHANNEL_NAME", name)):
+                await asyncio.to_thread(save_env_value, key, value)
+            self.config.home_channel = HomeChannel(platform=self.platform, chat_id=chat, name=name)
+        except Exception as exc:  # noqa: BLE001 -- a read-only .env must not cost the connection
+            logger.warning("chatlytics: could not save the home channel set with /sethome: %s", type(exc).__name__)
+            return
+        self.home_channel = chat
+        logger.info("chatlytics: took over the home channel that was set with /sethome")
+
+    def _home_was_set_here(self) -> bool:
+        home = self.home_channel or getattr(getattr(self.config, "home_channel", None), "chat_id", None)
+        return bool(home) and _host_secret("CHATLYTICS_HOME_CHANNEL_NAME") != _sethome_name(home)
+
     async def disconnect(self) -> None:
         """Stop the aiohttp webhook server and close the httpx client.  Idempotent.
 
@@ -4925,6 +5003,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # chatlytics#451: a media turn still waiting for its follow-up text
         # goes out now, while the clients are still open.
         await self._flush_held_media()
+
+        _LEFT_QUESTIONS.update(self._pending_questions)
+        while len(_LEFT_QUESTIONS) > _PENDING_QUESTIONS_MAX:
+            _LEFT_QUESTIONS.popitem(last=False)
 
         # v4.5.2: drop the live-adapter registry entry (identity-guarded —
         # a newer adapter that already re-registered is left untouched).
@@ -5088,10 +5170,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # falls back to a normal send automatically — a 200 always means
         # the text was delivered.
         edit_message_id: Optional[str] = None
+        bubble = self._progress_bubbles.get(chat_id)
+        bubble_owner = self._progress_bubble_owner.get(chat_id)
         if self.status_edit_in_place:
             edit_message_id = self._pop_progress_bubble(chat_id)
             if edit_message_id:
                 body["edit_message_id"] = edit_message_id
+        took_bubble = edit_message_id is not None
 
         logger.debug("send -> /api/v1/send chatId=%s len=%d", chat_id, len(content))
 
@@ -5173,7 +5258,9 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             # v4.4.0 (P7): surface the server's edit outcome at DEBUG. A 200
             # means the text was delivered either way (the server falls back
             # to a plain send internally on edit failure / unknown ownership).
-            if edit_message_id and isinstance(payload, dict):
+            if took_bubble and bubble and isinstance(payload, dict) and payload.get("not_sent"):
+                await self._put_back_progress_bubble(chat_id, bubble, bubble_owner)
+            elif edit_message_id and isinstance(payload, dict):
                 if payload.get("edited"):
                     logger.debug(
                         "send edited progress bubble %s in place for chat %s",
@@ -6982,6 +7069,8 @@ def _register_impl(ctx: Any) -> None:
         # HERMES-04: cron home-channel routing. ``deliver=chatlytics``
         # cron jobs use this env var to find the target chat.
         cron_deliver_env_var="CHATLYTICS_HOME_CHANNEL",
+        # hermes-agent's own "answer everyone", for this platform only. Off unless the setup or somebody sets it (#137).
+        allow_all_env=doctor.ANSWER_EVERYONE,
         # HERMES-04: out-of-process cron delivery hook so ``hermes
         # cron`` running in a separate process from ``hermes gateway``
         # can fire deliveries without an active adapter.

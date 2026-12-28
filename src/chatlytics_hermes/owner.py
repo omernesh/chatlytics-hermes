@@ -711,6 +711,15 @@ def _refusal_reason(event: Any, extra: Any, *, sender_authenticated: bool, pinne
             "read from the profile's own .env only (#5). Put it in the profile .env, "
             "list the sender in allow_admin_from, or approve the pairing code"
         )
+    if chat_kind(getattr(source, "chat_id", None)) == "group":
+        known = is_owner(sender, "dm", extra)
+        return (
+            ("the owner is set for direct chats only: add this id to group_allow_admin_from too, or run "
+             "`hermes chatlytics setup`" if known else
+             "hermes-agent doesn't know this person: approve their pairing code from a direct chat, or list the group in "
+             "group_allowed_chats")
+            + '. See docs/install.md, "Who may talk to the bot"'
+        )
     return (
         "sender is not an owner (allow_admin_from), not paired and not in any "
         "allowlist — the gateway will pair / decline / ignore per "

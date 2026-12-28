@@ -182,6 +182,9 @@ _SAFE_MEMORY_ERROR = re.compile(
     r"|Memory consolidation failed \d+ times this turn\. Stop retrying memory calls [^\n']*"
     r"|(?:Content|old_text|new_content|new_text) cannot be empty\.[^\n']*"
     r"|Memory at [\d,]+/[\d,]+ chars; adding this entry \(\d+ chars\) would exceed the limit by [\d,]+ chars\.[^\n]*"
+    r"|(?:This entry is|These entries are) [\d,]+(?: and [\d,]+)* chars but the whole store holds [\d,]+, so no compaction [^\n]*"
+    r"|No exact match for old_text in the selected entry\. [^\n']*"
+    r"|A line containing only § is the memory entry separator\. [^\n']*"
     r"|Patch would put memory at [\d,]+/[\d,]+ chars\.[^\n]*"
     r"|Applying all \d+ operations would put memory at [\d,]+/[\d,]+ chars[^\n]*"
     r"|(?:Blocked|Stopped) \w+: [^\n']*"
@@ -1492,13 +1495,13 @@ def _require_readable(path: Path) -> None:
     """Raise when config.yaml is there but broken: the host's loader answers ``{}`` for that, silently, and the
     check then finds nothing wrong (chatlytics-hermes#50). DO NOT put the parser's own text in the error: it
     quotes the line, which can hold a secret, and this goes to the log."""
-    import yaml
+    from .host_yaml import YAMLError, safe_load
 
     if not path.exists():
         return
     try:
-        loaded = yaml.safe_load(path.read_text("utf-8"))
-    except yaml.YAMLError as exc:
+        loaded = safe_load(path.read_text("utf-8"))
+    except YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f" at line {mark.line + 1}" if mark is not None else ""
         raise ValueError(f"config.yaml is not valid YAML{where}") from None

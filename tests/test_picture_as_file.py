@@ -208,7 +208,6 @@ async def test_an_address_typed_by_the_sender_is_never_fetched() -> None:
     "env",
     [
         _env("url=https://evil.example.com/api/v1/bot/media/other"),
-        _picture(media_type="audio"),
         _picture(message_id=None),
         _picture(has_media=False),
     ],
@@ -217,6 +216,14 @@ async def test_other_messages_fetch_nothing_and_keep_their_text(env: Dict[str, A
     server = Server(_ok())
     event = await _run(server, env)
     assert server.requests == [] and event.text == env["text"] and not event.media_urls
+
+
+@pytest.mark.parametrize(("kind", "what"), [("audio", "voice note or audio itself"), ("sticker", "sticker itself")])
+async def test_audio_and_stickers_fetch_nothing_and_the_agent_is_told(kind: str, what: str) -> None:
+    server = Server(_ok())
+    event = await _run(server, _picture(f"typed\n{FOLD}", media_type=kind))
+    assert server.requests == [] and not event.media_urls
+    assert event.text == f"typed\n[image] mime=image/jpeg (the {what} can't be opened here)"
 
 
 async def test_a_sender_the_gateway_refuses_costs_no_download(monkeypatch: pytest.MonkeyPatch) -> None:

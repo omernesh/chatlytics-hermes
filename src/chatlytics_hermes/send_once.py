@@ -145,9 +145,9 @@ async def _post_once(
             status = found.get("status")
             if status == "unknown":
                 raise DeliveryUnknown("WhatsApp did not answer")
-            if status in ("sent", "partial"):
+            if status in ("sent", "partial", "not_sent"):  # not_sent: a clear answer, the bot's owner holds this text back
                 return httpx.Response(
-                    200 if status == "sent" else 207, json=found.get("outcome") or {}, request=response.request
+                    207 if status == "partial" else 200, json=found.get("outcome") or {}, request=response.request
                 )
             if status == "in_progress":
                 wait = _IN_PROGRESS_WAIT_S
@@ -197,7 +197,7 @@ async def post_bubble(client: Any, body: Dict[str, Any]) -> Optional[httpx.Respo
         status = found.get("status")
         if status in ("sent", "partial"):
             return httpx.Response(200, json=found.get("outcome") or {})
-        if status == "not_found":
+        if status in ("not_found", "not_sent"):  # not_sent: the bot's owner holds this text back
             return None
         if status == "unknown":
             break

@@ -20,6 +20,7 @@ DEFAULT_MESSAGES = 50
 MAX_MESSAGES = 200
 MAX_CHARS = 8000  # of all messages that one turn gets
 MAX_MESSAGE_CHARS = 1000
+MAX_NOTES = 3  # of the server, about these messages
 _CHATS_MAX = 256
 _SESSIONS_MAX = 256  # in a group each sender can have a conversation of their own
 
@@ -70,7 +71,8 @@ def _when(ts: Any) -> str:
 
 class _Chat:
     def __init__(self, limit: int) -> None:
-        self.entries: Deque[Tuple[int, Optional[str], str]] = deque(maxlen=limit)  # number, message id, line
+        # number, message id, line, the server's note about it
+        self.entries: Deque[Tuple[int, Optional[str], str, Optional[str]]] = deque(maxlen=limit)
         self.last = 0
         self.seen: "OrderedDict[str, int]" = OrderedDict()  # conversation -> the last number it got
 
@@ -88,7 +90,10 @@ class GroupContext:
         self.limit = limit
         self._chats: "OrderedDict[Tuple[Any, str], _Chat]" = OrderedDict()
 
-    def add(self, bot: Any, chat_id: Any, *, sender: Any, text: Any, message_id: Any = None, ts: Any = None) -> None:
+    def add(
+        self, bot: Any, chat_id: Any, *, sender: Any, text: Any, message_id: Any = None, ts: Any = None,
+        note: Optional[str] = None,
+    ) -> None:
         if self.limit <= 0 or not (isinstance(chat_id, str) and chat_id and isinstance(text, str)):
             return
         body = _clean(text)
@@ -97,16 +102,17 @@ class GroupContext:
         who = " ".join(str(sender or "unknown").split())[:100]
         line = " ".join(part for part in ("-", _when(ts), f"{who}: {body}") if part)
         mid = message_id if isinstance(message_id, str) and message_id else None
+        about = f"[About an earlier message in this chat, from {who}. {note}]\n" if note else None
         chat = self._chats.setdefault((bot, chat_id), _Chat(self.limit))
         self._chats.move_to_end((bot, chat_id))
         while len(self._chats) > _CHATS_MAX:
             self._chats.popitem(last=False)
-        for i, (number, known, _) in enumerate(chat.entries):
+        for i, (number, known, *_) in enumerate(chat.entries):
             if mid is not None and known == mid:  # sent again, or edited
-                chat.entries[i] = (number, mid, line)
+                chat.entries[i] = (number, mid, line, about)
                 return
         chat.last += 1
-        chat.entries.append((chat.last, mid, line))
+        chat.entries.append((chat.last, mid, line, about))
 
     def take(
         self, bot: Any, chat_id: str, session_key: str, *, message_id: Any = None, keep: bool = False,
@@ -120,18 +126,22 @@ class GroupContext:
         if not keep:
             chat.mark(session_key)
         lines: Deque[str] = deque()
+        notes: Deque[str] = deque()
         size = 0
-        for _, mid, line in reversed(fresh):
+        for _, mid, line, note in reversed(fresh):
             if mid is not None and mid == message_id:
                 continue
             size += len(line) + 1
             if size > MAX_CHARS:
                 break
             lines.appendleft(line)
+            if note and len(notes) < MAX_NOTES and note not in notes:
+                notes.appendleft(note)
         if not lines:
             return None
         cut = size > MAX_CHARS or fresh[0][0] > seen + 1
-        return "\n".join([HEADER, *([_LEFT_OUT] if cut else []), *lines])
+        # Above HEADER, which says not to act on what follows it.
+        return "\n".join([*notes, HEADER, *([_LEFT_OUT] if cut else []), *lines])
 
     def forget(self, chat_id: str, session_key: str) -> None:
         """/new: this conversation doesn't get what was written before it."""

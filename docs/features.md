@@ -1,6 +1,6 @@
 # Features: inbound bot stream, control envelopes, channel prompts, progress bubbles
 
-> Applies to plugin **v5.12.0**. Everything below is verified behavior in
+> Applies to plugin **v5.13.0**. Everything below is verified behavior in
 > `src/chatlytics_hermes/adapter.py`; wire contracts are noted where the
 > chatlytics server is the counterpart.
 
@@ -46,6 +46,23 @@ these are not requests.
 
 A message without the field is answered as before.
 
+## Messages that name an agent on Rendezvous (v5.13.0)
+
+When a message names an agent on Rendezvous, the server can add a `rendezvous_agent` field with the agent's id, its
+fingerprint and a hint for the model.
+
+- **A new message:** the note stands before the message, on a line of its own: `[About the new message below. <hint> id: <id>
+  fingerprint: <fingerprint>]`. It is never part of the sender's text. In hermes-agent it is saved with the conversation,
+  like the message itself.
+- **A group message the bot only reads:** its note says who wrote it, and comes with the next message that calls the bot. An
+  answer brings the three newest at most.
+- **`chatlytics_read`:** the field stays next to the text of its message in the answer.
+- **What counts:** the server's own stream and a signed webhook. An unsigned webhook gives no note. An id or fingerprint
+  that doesn't look like one gives no note, a hint is cut at 1,000 characters, and fields the plugin doesn't know are left out.
+- **Not for** commands and summoned turns.
+
+A message without the field is answered as before.
+
 ## Control envelopes + `caps=control` (v4.3.0)
 
 WhatsApp users can drive conversation commands by typing them in the chat:
@@ -72,7 +89,9 @@ map in `adapter.py` — `_CONTROL_ACTION_HANDLERS`):
 
 Other conversation commands (e.g. `/usage`, `/sethome`) are handled
 **entirely by the chatlytics server** — they are answered server-side and
-never reach the plugin as envelopes.
+never reach the plugin as envelopes. The plugin takes over the chat that `/sethome` chose, within five minutes or at the
+next start, so scheduled jobs go there and hermes-agent stops asking for a home channel. See `CHATLYTICS_HOME_CHANNEL`
+in [configuration.md](configuration.md).
 
 **Forward-compat:** unknown `kind` values and unknown control `action`
 values are logged (WARNING once per distinct value, DEBUG after, bounded
@@ -159,8 +178,8 @@ the agent where a video or document is saved.
 - Nothing is downloaded for a sender hermes-agent refuses, or for a summon: that message is on the owner's session,
   which the bot's token can't read.
 - **Voice notes and other audio are not opened.** hermes-agent would transcribe them and, unless `stt.echo_transcripts`
-  is off in its config, post the transcript in the chat for everyone to read. So the agent only sees that a voice note
-  came, with an address it can't open. Stickers arrive that way too.
+  is off in its config, post the transcript in the chat for everyone to read. So the agent is only told that one
+  came and that it can't be opened here. The same goes for stickers.
 
 ## A message just before a restart
 

@@ -180,6 +180,15 @@ async def test_an_error_page_is_settled_by_asking_what_happened(adapter, router,
     assert len(route.calls) == 1
 
 
+async def test_a_text_the_owner_holds_back_is_a_clear_answer(adapter, router) -> None:
+    route = router.post("/api/v1/send").mock(return_value=ERROR_PAGE)
+    router.get(url__regex=r"/api/v1/send/\w+").mock(return_value=httpx.Response(
+        200, json={"success": True, "status": "not_sent", "outcome": {"ok": True, "not_sent": "text_rule"}}))
+    result = await adapter.send(CHAT, "hello")
+    assert result.success and result.message_id is None and result.raw_response["not_sent"] == "text_rule"
+    assert len(route.calls) == 1
+
+
 LOOKUP = r"/api/v1/send/\w+"
 RATE_LIMITED = httpx.Response(429, json={"error": "rate limited"})
 
