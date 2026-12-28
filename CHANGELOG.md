@@ -1,5 +1,18 @@
 ## [Unreleased]
 
+## [5.16.0] - date not set yet
+
+### Before you upgrade from 5.15.0
+
+- Restart the whole gateway. Until then the old code runs.
+- Nothing to set. Going back to 5.15.0 needs nothing either.
+
+### Fixed
+
+- **A typed `/approve` or `/deny` did nothing when the question came as text in the chat.** That happens when the question
+  can't be sent to you. The bot took the answer for an ordinary message, and the approval timed out. Now it counts, also
+  as a reply. Only from the owner: the people in `allow_admin_from` (in groups `group_allow_admin_from`). (#139)
+
 ## [5.15.0] - date not set yet
 
 ### Before you upgrade from 5.14.0

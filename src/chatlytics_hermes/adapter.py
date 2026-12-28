@@ -118,6 +118,7 @@ from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
 from .owner import (
     apply_owner_access,
     apply_owner_tagging,
+    apply_typed_answer,
     canonical_identity,
     is_owner,
     neutralize_event_text,
@@ -3157,6 +3158,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         event = neutralize_event_text(
             event, getattr(self.config, "extra", None) or {}
         )
+        event = apply_typed_answer(event, env, getattr(self.config, "extra", None) or {}, sender_authenticated=True)
 
         # Identity bridge (opt-in): prefix the message text with the sender's
         # authoritative platform id so the agent always sees WHO is speaking —
@@ -3331,7 +3333,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         if self._inbound_closed:  # meanwhile: a file can take seconds
             raise NotTaken("the gateway is stopping")
         # A summon has its own reads, and a command isn't a turn. One the host will refuse must not use the messages up.
-        if admitted is not False and not is_summon and not _is_command_text(env.get("text")):
+        if admitted is not False and not is_summon and not _is_command_text(getattr(event, "text", None)):
             group_context.mark_takes(event, body, env.get("message_id") or True)
             rendezvous.add_note(event, env)
         progress["dispatched"] = True
@@ -3386,7 +3388,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             await self.handle_message(event)
             return None
         has_media = bool(env.get("has_media"))
-        command = not has_media and _is_command_text(env.get("text"))
+        # The event, not env["text"]: that still has the server's line in front of a typed /approve (#139).
+        command = not has_media and _is_command_text(getattr(event, "text", None))
         alone = replay or command or bool(env.get("edited")) or env.get("trigger_source") == FROM_ME
         for other in [k for k, h in self._held_media.items()
                       if k != key and k[:2] == key[:2] and not h.env.get("has_media")]:

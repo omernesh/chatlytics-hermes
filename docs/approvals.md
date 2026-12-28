@@ -1,6 +1,6 @@
 # Owner-DM approvals & clarify questions (v4.5.0)
 
-> Applies to plugin **v5.15.0**. Server counterpart: chatlytics v5.4 P8
+> Applies to plugin **v5.16.0**. Server counterpart: chatlytics v5.4 P8
 > (`POST /api/v1/bot/questions` + `question_resolved` control envelopes).
 
 Dangerous-command approvals and agent clarify questions are routed to the
@@ -76,8 +76,10 @@ versions before 0.22.6 can't tell which one was shown, so neither is approved.
 triggering chat as text, to be answered with a typed `/approve` or `/deny`. The answer reaches
 the runner when the server passes these commands on. It does so while none of its own questions
 is open (omernesh/chatlytics.ai#2394). An earlier server version keeps them, and then the
-approval times out to deny. The command must start the text the server delivers: with anything in
-front of the `/`, hermes-agent takes it for an ordinary message.
+approval times out to deny. From plugin version 5.16.0 on that works. The server puts a safety line in front of every
+message, so before, hermes-agent took the owner's `/approve` for an ordinary message. The plugin now passes on only
+what was typed, for `/approve` and `/deny` from the owner (`allow_admin_from`, in groups `group_allow_admin_from`), also
+as a reply to the prompt. By webhook only when the webhook is signed.
 
 ## How long an approval waits
 
