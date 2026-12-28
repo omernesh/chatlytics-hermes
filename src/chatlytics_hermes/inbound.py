@@ -770,7 +770,7 @@ def make_webhook_handler(adapter: Any) -> Callable[[web.Request], Any]:
             sender_authenticated=bool(secret),
             pinned=_owner_pinned,
         )
-        if admitted is not False and summon_scope is None and not str(payload.get("text") or "").lstrip().startswith("/"):
+        if admitted is not False and summon_scope is None and not str(getattr(event, "text", "") or "").lstrip().startswith("/"):
             mark_takes(event, payload, payload.get("messageId") or True)
             if secret:  # the model is asked to follow the hint
                 add_note(event, payload)

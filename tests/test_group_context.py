@@ -324,3 +324,11 @@ async def test_the_owner_gets_them_over_the_webhook() -> None:
     (event,) = await _signed_post(_wh_adapter(secret=True, **OWNER_SET), payload, sign=True)
     assert event.text == "[owner reply] q"
     assert event.raw_message.get(gc.TAKES_CONTEXT_KEY)
+
+
+async def test_the_owners_typed_approve_does_not_use_them_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    a = _adapter(**OWNER_SET)
+    events = _turns(a, monkeypatch)
+    typed = _env(f"{DIRECTIVE}\n/approve", sender=OWNER)
+    await _send(a, _ctx("lunch at one?", "C1"), {**typed, "plain_text": "/approve"}, _env("and lunch?", sender=OWNER))
+    assert [(e.text, _lines(e)) for e in events] == [("/approve", []), ("[owner reply] and lunch?", ["lunch at one?"])]
