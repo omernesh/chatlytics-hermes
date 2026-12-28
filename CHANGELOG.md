@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+## [5.16.1] - date not set yet
+
+### Before you upgrade from 5.16.0
+
+- Restart the whole gateway. Until then the old code runs.
+- Nothing to set. Going back to 5.16.0 needs nothing either.
+
+### Fixed
+
+- **In a group, the owner's own message came without the earlier messages.** The bot got them when somebody else called
+  it, but not when the owner did. (Since 5.12.0, with an owner set in `allow_admin_from` or `group_allow_admin_from`.)
+
 ## [5.16.0] - date not set yet
 
 ### Before you upgrade from 5.15.0

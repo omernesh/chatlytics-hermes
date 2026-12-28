@@ -12,6 +12,8 @@ from chatlytics_hermes import group_context as gc
 from chatlytics_hermes.adapter import _BotConn
 from chatlytics_hermes.trigger_context import FROM_ME
 from tests.test_media_coalesce import GROUP, OTHER, OWNER, _adapter, _env
+from tests.test_owner_tagging import _post as _signed_post
+from tests.test_owner_tagging import _wh_adapter, _wh_payload
 from tests.test_webhook_dedup import _adapter as _webhook_adapter
 from tests.test_webhook_dedup import _msg, _post, mock_health  # noqa: F401
 
@@ -301,3 +303,32 @@ async def test_the_real_host_puts_it_before_the_message() -> None:
     event.channel_context = a._group_context.take(None, GROUP, "k")
     text = prefix(SimpleNamespace(config=SimpleNamespace()), event, event.source, event.text)
     assert text.startswith(gc.HEADER) and text.endswith("lunch?\n\n[New message]\nq")
+
+
+OWNER_SET = {"allow_admin_from": [OWNER], "group_allow_admin_from": [OWNER]}
+
+
+async def test_the_owner_gets_them_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The owner tag gives the event a copy of the body: the mark has to land in that copy."""
+    a = _adapter(**OWNER_SET)
+    events = _turns(a, monkeypatch)
+    await _send(a, _ctx("lunch at one?", "C1"), _env("bot, when is lunch?", sender=OWNER))
+    (event,) = events
+    assert event.text == "[owner reply] bot, when is lunch?"
+    assert _lines(event) == ["lunch at one?"]
+
+
+async def test_the_owners_typed_approve_does_not_use_them_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    a = _adapter(**OWNER_SET)
+    events = _turns(a, monkeypatch)
+    typed = _env(f"{DIRECTIVE}\n/approve", sender=OWNER)
+    await _send(a, _ctx("lunch at one?", "C1"), {**typed, "plain_text": "/approve"}, _env("and lunch?", sender=OWNER))
+    assert [(e.text, _lines(e)) for e in events] == [("/approve", []), ("[owner reply] and lunch?", ["lunch at one?"])]
+
+
+async def test_the_owner_gets_them_over_the_webhook() -> None:
+    """Signed, so the owner is tagged."""
+    payload = _wh_payload("q", OWNER, "group")
+    (event,) = await _signed_post(_wh_adapter(secret=True, **OWNER_SET), payload, sign=True)
+    assert event.text == "[owner reply] q"
+    assert event.raw_message.get(gc.TAKES_CONTEXT_KEY)
