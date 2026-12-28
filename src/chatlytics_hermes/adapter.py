@@ -3328,7 +3328,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             raise NotTaken("the gateway is stopping")
         # A summon has its own reads, and a command isn't a turn. One the host will refuse must not use the messages up.
         if admitted is not False and not is_summon and not _is_command_text(env.get("text")):
-            body[group_context.TAKES_CONTEXT_KEY] = env.get("message_id") or True
+            group_context.mark_takes(event, body, env.get("message_id") or True)
             rendezvous.add_note(event, env)
         progress["dispatched"] = True
         progress["taken"] = await self._handle_or_coalesce(event, env, conn, replay=replay)
