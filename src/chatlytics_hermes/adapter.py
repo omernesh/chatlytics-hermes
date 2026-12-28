@@ -110,8 +110,9 @@ from .stream import (
     reconnect_delay,
     run_stream_once,
 )
-from . import doctor, group_context, loaded, memory_strip, pictures, read_scope, rendezvous, unacked
+from . import doctor, group_context, host_uses, loaded, memory_strip, pictures, read_scope, rendezvous, unacked
 from .lane import Lane
+from .log_ids import log_id
 from .send_once import SEND_TIMEOUT, VIDEO_TIMEOUT, DeliveryUnknown, post_bubble, post_send
 from .trigger_context import FROM_ME, clean_chat_name, with_trigger_context
 from .owner import (
@@ -248,6 +249,9 @@ _PENDING_QUESTION_TTL_S: float = 7200.0
 # Questions that were open when an adapter was closed. hermes-agent 1.x replaces the adapter in the running gateway when
 # the plugin is updated, but the agent goes on waiting for the answer. DO NOT drop them there: the owner's /approve then
 # ran nothing, and the agent stayed blocked. Ids are random, so all bots of the process share this.
+# In memory, not in the plugin's data folder: a question can't outlive the process, because the agent that waits for it
+# doesn't. It works because the host's reload drops ``hermes_plugins.chatlytics`` from ``sys.modules``, but not this
+# package. test_a_reload_by_the_host_keeps_open_questions fails when that changes.
 _LEFT_QUESTIONS: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
 
 # The chatlytics server refuses a question whose ``text`` is longer than this,
@@ -1764,7 +1768,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             logger.info(
                 "chat %s re-bound from %s to %s — sends outside a running turn now egress on "
                 "the latter's connection",
-                chat_id,
+                log_id(chat_id),
                 prior.label,
                 conn.label,
             )
@@ -2175,7 +2179,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # DO NOT REMOVE: see "a redelivered summon" in read_scope.py. A /retry is the owner asking.
         if not replay and not read_scope.first_delivery(env):
             logger.warning(
-                "chatlytics#956: dropped a redelivered summon in chat %s", env.get("entity_jid")
+                "chatlytics#956: dropped a redelivered summon in chat %s", log_id(env.get("entity_jid"))
             )
             return None, None
         if replay and conn is None:
@@ -2255,7 +2259,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         """
         logger.error(
             "chatlytics#956: summon reply not posted: no reply route on the owner's number "
-            "chat=%s scope=%s final=%s", chat_id, key, bool(isinstance(metadata, dict) and metadata.get("notify")),
+            "chat=%s scope=%s final=%s", log_id(chat_id), key, bool(isinstance(metadata, dict) and metadata.get("notify")),
         )
         refused = SendResult(
             success=False,
@@ -2527,8 +2531,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 logger.warning(
                     "progress bubble %s for chat %s could not be deleted "
                     "(HTTP %d); working text may remain visible",
-                    message_id,
-                    chat_id,
+                    log_id(message_id),
+                    log_id(chat_id),
                     response.status_code,
                 )
         except asyncio.CancelledError:
@@ -2536,8 +2540,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         except Exception as exc:  # noqa: BLE001 -- UX cleanup, never propagate
             logger.warning(
                 "progress bubble %s for chat %s delete failed: %s",
-                message_id,
-                chat_id,
+                log_id(message_id),
+                log_id(chat_id),
                 exc,
             )
 
@@ -3140,8 +3144,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         if not replay and is_duplicate_delivery(self, dkey):
             logger.info(
                 "envelope: duplicate message id %r in chat %s -- not dispatched",
-                env.get("message_id"),
-                env.get("entity_jid"),
+                log_id(env.get("message_id")),
+                log_id(env.get("entity_jid")),
             )
             return
         progress["key"] = None if replay else dkey
@@ -3503,6 +3507,10 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         else:
             self._inbound_closed = False
 
+    def holds_unadmitted_input(self) -> bool:
+        """The host's question before it stops because nothing happens: does a message wait here that it doesn't know?"""
+        return bool(self._held_media)
+
     def _drop_held(self, key: tuple) -> Optional[_Held]:
         held = self._held_media.pop(key, None)
         if held is not None:
@@ -3574,15 +3582,17 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
     def _control_session_key(self, source: Any) -> str:
         """Hermes session key for ``source`` — same derivation as inbound.
 
-        The key itself always comes from the host's ``build_session_key`` (never composed
-        here). The host exposes no helper that reads this adapter's two config flags for us
-        (``BasePlatformAdapter.handle_message`` and the bundled adapters all pass them
-        inline), so they are passed the same way, and
+        The key itself always comes from the host (never composed here):
+        ``_source_session_key``, the way hermes-agent's guide for platforms names, and on 0.14,
+        which has none, ``build_session_key`` with this adapter's two config flags.
         ``test_the_control_key_is_the_key_base_handle_message_computes`` fails CI if the
         host's keying and this one ever differ (chatlytics-hermes#55).
         """
+        host_key = getattr(self, "_source_session_key", None)
+        if callable(host_key):
+            return host_key(dataclasses.replace(source))  # a copy: the host writes the profile into it
         extra = getattr(self.config, "extra", None) or {}
-        return build_session_key(
+        return build_session_key(  # hermes-agent 0.14
             source,
             group_sessions_per_user=extra.get("group_sessions_per_user", True),
             thread_sessions_per_user=extra.get("thread_sessions_per_user", False),
@@ -3708,7 +3718,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     "interrupt_session_activity raised for %s (%s: %s) — "
                     "an in-flight turn may not have been interrupted; "
                     "continuing with reset",
-                    session_key,
+                    log_id(session_key),
                     type(exc).__name__,
                     exc,
                     exc_info=True,
@@ -3722,7 +3732,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 logger.info(
                     "control new_conversation: session %s reset via gateway "
                     "/new handler",
-                    session_key,
+                    log_id(session_key),
                 )
                 return
             except Exception:  # noqa: BLE001
@@ -3741,7 +3751,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     "session_store.reset_session (gateway /new handler "
                     "unavailable — a runner-cached agent, if any, was only "
                     "interrupted, not evicted)",
-                    session_key,
+                    log_id(session_key),
                 )
                 return
             except Exception:  # noqa: BLE001
@@ -3753,7 +3763,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         logger.warning(
             "control new_conversation: no session-reset API available for "
             "%s (no gateway runner, no session store); ignoring",
-            session_key,
+            log_id(session_key),
         )
 
     async def _control_stop(self, env: Dict[str, Any]) -> None:
@@ -3791,7 +3801,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             try:
                 await self._stop_source(dataclasses.replace(source, thread_id=turn.key))
             except Exception:  # noqa: BLE001 -- the chat's other turns still have to stop
-                logger.exception("control: could not stop the running summon %s", turn.key)
+                logger.exception("control: could not stop the running summon %s", log_id(turn.key))
 
     async def _stop_source(self, source: Any) -> None:
         """Cancel the in-flight turn of one session: see :meth:`_control_stop`."""
@@ -3809,7 +3819,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 logger.info(
                     "control stop: interrupted in-flight run + cleared queued "
                     "work for %s via gateway cancellation",
-                    session_key,
+                    log_id(session_key),
                 )
                 return
             except Exception:  # noqa: BLE001
@@ -3833,7 +3843,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             logger.warning(
                 "control stop: adapter-side interrupt_session_activity "
                 "raised for %s (%s: %s)",
-                session_key,
+                log_id(session_key),
                 type(exc).__name__,
                 exc,
                 exc_info=True,
@@ -3848,7 +3858,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             "dropped pending queued message: %s; an agent turn already "
             "executing inside the runner could NOT be cancelled from the "
             "adapter",
-            session_key,
+            log_id(session_key),
             "signalled" if interrupt_signalled else "FAILED to signal",
             had_active,
             dropped,
@@ -3868,7 +3878,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             logger.info(
                 "control retry_last: no memoized last message for chat %s; "
                 "ignoring",
-                chat_id,
+                log_id(chat_id),
             )
             return
         # chatlytics#951: a summoned turn is delivered as the owner. A /retry the
@@ -3880,7 +3890,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             logger.warning(
                 "control retry_last: refused to replay a summoned turn for chat %s "
                 "from another session",
-                chat_id,
+                log_id(chat_id),
             )
             return
         # Issue #25: the session doesn't say who typed it. If this gateway also runs a bot on the owner's own
@@ -3891,19 +3901,19 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             logger.warning(
                 "control retry_last: refused to replay the owner's message in chat %s: the server doesn't say "
                 "that the owner sent the /retry",
-                chat_id,
+                log_id(chat_id),
             )
             return
         # Issue #23: a group shares one memo. The replay runs with the rights of whoever wrote the message, so
         # anyone else's /retry would run an owner's words as the owner. DO NOT REMOVE.
         if "dm" not in (env.get("chat_type"), memo.get("chat_type")) and not _same_sender(env, memo):
             logger.warning(
-                "control retry_last: refused in chat %s: the last message there is someone else's", chat_id
+                "control retry_last: refused in chat %s: the last message there is someone else's", log_id(chat_id)
             )
             return
         logger.info(
             "control retry_last: re-dispatching last user message for chat %s",
-            chat_id,
+            log_id(chat_id),
         )
         # dict() copy so the re-dispatch (which re-records the memo) never
         # aliases the stored entry.
@@ -4184,7 +4194,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 "runner asks in that chat as text instead. Without an answer "
                 "that reaches it, the approval times out to DENY (fail-closed)",
                 "failed" if outcome == _QPOST_FAILED else "outcome unknown",
-                chat_id,
+                log_id(chat_id),
             )
             return SendResult(
                 success=False, error="chatlytics question POST failed"
@@ -4193,7 +4203,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             "send_exec_approval: approval question %s routed to owner DM "
             "(chat %s)",
             question_id,
-            chat_id,
+            log_id(chat_id),
         )
         return SendResult(success=True, message_id=question_id)
 
@@ -4260,7 +4270,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 "send_clarify: question POST %s for chat %s; falling "
                 "back to the base in-chat numbered-text prompt",
                 "failed" if outcome == _QPOST_FAILED else "outcome unknown",
-                chat_id,
+                log_id(chat_id),
             )
             return await super().send_clarify(
                 chat_id, question, choices, clarify_id, session_key, metadata
@@ -4268,7 +4278,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         logger.info(
             "send_clarify: clarify question %s routed to owner DM (chat %s)",
             request_id,
-            chat_id,
+            log_id(chat_id),
         )
         return SendResult(success=True, message_id=request_id)
 
@@ -4642,6 +4652,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # Only a gateway connects. "plugin registered" comes from every hermes command too, into the same log.
         logger.info("chatlytics: this gateway runs the plugin %s", loaded.describe())
         loaded.write_down()  # for the doctor
+        host_uses.report(self)
         # chatlytics#952 (#47 fix pass 3): an operator prompt line that imitates the prompt's tail locks every
         # non-owner turn down. Say so once per adapter, at boot, naming the line. Never raises.
         if not getattr(self, "_operator_prompts_checked", False):
@@ -4655,7 +4666,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             # transport — there is no credential to authenticate with. Mark the
             # adapter as "loaded" so is_connected reflects loaded-but-degraded
             # (it does NOT crash) and the platform stays registered.
-            self._running = True
+            self._mark_connected()
+            self._wire_plugins()
             logger.warning(
                 "chatlytics loaded WITHOUT a bot token — agent tools will "
                 "prompt the user for one on first use; set CHATLYTICS_BOT_TOKEN "
@@ -4760,6 +4772,19 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # unmissable ERROR when the token is rejected. Best-effort — the probe
         # NEVER fails connect() (legacy servers without /api/v1/bot/me and
         # operator-api_key deployments must keep loading exactly as before).
+        # DO NOT take it in webhook mode or for an operator key: several profiles can use those at the same time today.
+        if self.inbound_mode == "longpoll" and self.is_bot_token and not self._acquire_platform_lock(
+            "chatlytics-bot-token", self._auth_token, "Chatlytics bot token",
+        ):
+            # Another gateway on this machine receives with this token, or the old one is still ending. DO NOT leave the
+            # host's own code: at the start it takes each that ends in "_lock" as final (0.14 every time), so a gateway
+            # with only this platform would end, with its scheduled jobs. With this one it asks again and takes over.
+            if str(self.fatal_error_code or "").endswith("_lock"):
+                self._set_fatal_error("chatlytics_token_in_use", self.fatal_error_message, retryable=True)
+            await self._client.aclose()
+            self._client = self._conns[0].client = None
+            return False
+
         await self._log_boot_identity()
 
         # --- Inbound transport selection (v4.1) -----------------------
@@ -4767,7 +4792,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         # aiohttp webhook server; receive over the bot stream instead.
         # webhook mode (default) keeps the existing PUSH server untouched.
         if self.inbound_mode == "longpoll":
-            self._running = True
+            self._mark_connected()
             # Idempotency: don't spawn a second inbound task on re-connect.
             if self._poll_task is None or self._poll_task.done():
                 self._poll_task = asyncio.create_task(
@@ -4787,6 +4812,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             # the primary is fully up and never raises — an extra bot that
             # cannot start must not fail the platform for the primary.
             await self._start_extra_bots()
+            self._wire_plugins()
             # v4.5.2: a live inbound task IS connected — register so
             # chatlytics_* tools resolve this adapter on pull-only
             # gateways (BotDaddy "adapter is not connected" fix).
@@ -4805,7 +4831,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 self.webhook_host,
                 self.webhook_port,
             )
-            self._running = True
+            self._mark_connected()
+            self._wire_plugins()
             _register_live_adapter(self)  # v4.5.2
             return True
 
@@ -4852,9 +4879,16 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 f"{self.webhook_host}:{self.webhook_port}: {exc}"
             ) from exc
 
-        self._running = True
+        self._mark_connected()
+        self._wire_plugins()
         _register_live_adapter(self)  # v4.5.2
         return True
+
+    def _wire_plugins(self) -> None:
+        """Let other plugins' ``ctx.register_platform_handler("chatlytics", ...)`` in. hermes-agent 0.14 has none."""
+        wire = getattr(self, "_wire_plugin_handlers", None)
+        if callable(wire):
+            wire(None)
 
     def _on_poll_task_done(self, task: "asyncio.Task") -> None:
         """Done-callback for an inbound task (v4.5.1 — review-d3 X1).
@@ -4998,7 +5032,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         """
         # Stop accepting new inbound work before tearing down transports so
         # the stream loop sees ``_running == False`` and exits its while.
-        self._running = False
+        self._mark_disconnected()
 
         # chatlytics#451: a media turn still waiting for its follow-up text
         # goes out now, while the clients are still open.
@@ -5082,6 +5116,8 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         if self._conns:
             self._conns[0].client = None
             self._conns[0].task = None
+        # Last: until here this process may still receive with the token.
+        self._release_platform_lock()
 
     # --- Outbound (HERMES-02) ---------------------------------------------
 
@@ -5211,7 +5247,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                 "edit-tagged send returned HTTP %d for chat %s; retrying "
                 "once as plain send",
                 response.status_code,
-                chat_id,
+                log_id(chat_id),
             )
             body.pop("edit_message_id", None)
             edit_message_id = None
@@ -5229,12 +5265,13 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         except Exception:  # noqa: BLE001 -- json.JSONDecodeError + httpx variants
             snippet = (response.text or "")[:120]
             logger.warning(
-                "send() got HTTP %d with a non-JSON body for chat %s — "
-                "treating as failure (body[:120]=%r)",
+                "send() got HTTP %d with a non-JSON body of %d characters for chat %s — "
+                "treating as failure",
                 response.status_code,
-                chat_id,
-                snippet,
+                len(response.text or ""),
+                log_id(chat_id),
             )
+            logger.debug("that body starts with %r", snippet)
             return SendResult(
                 success=False,
                 error=f"non-JSON response (HTTP {response.status_code})",
@@ -5534,14 +5571,14 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
         status = response.status_code
         if status in (401, 403):
             logger.warning(
-                "get_chat_info auth error %s for chat %s", status, chat_id
+                "get_chat_info auth error %s for chat %s", status, log_id(chat_id)
             )
             raise ChatlyticsLookupError(
                 "auth_error", f"Authentication error: HTTP {status}"
             )
         if 500 <= status < 600:
             logger.warning(
-                "get_chat_info server error %s for chat %s", status, chat_id
+                "get_chat_info server error %s for chat %s", status, log_id(chat_id)
             )
             raise ChatlyticsLookupError(
                 "server_error", f"Server error: HTTP {status}"
@@ -5552,7 +5589,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             logger.warning(
                 "get_chat_info validation error %s for chat %s",
                 status,
-                chat_id,
+                log_id(chat_id),
             )
             raise ChatlyticsLookupError(
                 "validation_error", f"Validation error: HTTP {status}"
@@ -5888,7 +5925,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             closed = read_scope.note_route_refused(lane.summon_key, lane.chat_id, _json_answer(response) or None)
             logger.error(
                 "chatlytics#956: summon media not posted: HTTP 409 chat=%s scope=%s route_closed=%s",
-                lane.chat_id, lane.summon_key, closed,
+                log_id(lane.chat_id), lane.summon_key, closed,
             )
         return self._make_send_result(response), _burst_cap_wait(response.status_code, response.text) is not None
 
@@ -6363,7 +6400,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
             except Exception:  # noqa: BLE001
                 logger.warning(
                     "send_typing initial fire raised for chat %s; continuing heartbeat",
-                    chat_id,
+                    log_id(chat_id),
                     exc_info=True,
                 )
             else:
@@ -6374,7 +6411,7 @@ class ChatlyticsAdapter(BasePlatformAdapter):  # type: ignore[misc]
                     # "why"; this WARNING carries the "who".
                     logger.warning(
                         "send_typing initial fire failed for chat %s; continuing heartbeat",
-                        chat_id,
+                        log_id(chat_id),
                     )
 
             while True:

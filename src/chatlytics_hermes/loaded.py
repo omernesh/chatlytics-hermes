@@ -17,7 +17,7 @@ import socket
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from . import small_files
 from ._version import __version__
@@ -53,10 +53,9 @@ def describe() -> str:
     return f"v{__version__}, code {CHECKSUM or 'unknown'} from {FOLDER}"
 
 
-def _home() -> Path:
-    from hermes_constants import get_hermes_home
-
-    return Path(get_hermes_home())
+def _folders() -> List[Path]:
+    """Where the files are. DO NOT read only the first: a gateway from before 5.14.0 wrote its own to the second."""
+    return small_files.folders()
 
 
 def _name(pid: Any) -> str:
@@ -74,10 +73,10 @@ def _pid_exists(pid: int) -> bool:
         return True
 
 
-def _tidy(home: Path) -> None:
+def _tidy(folder: Path) -> None:
     """Delete the files of processes that are gone, and those of another machine or container after a month."""
     here = _name("")[: -len(".json")]
-    for file in home.glob(f"{_PREFIX}*.json"):
+    for file in folder.glob(f"{_PREFIX}*.json"):
         with contextlib.suppress(OSError):
             pid = file.name[len(here): -len(".json")] if file.name.startswith(here) else ""
             gone = not _pid_exists(int(pid)) if pid.isdigit() else time.time() - file.stat().st_mtime > _KEEP_S
@@ -88,11 +87,12 @@ def _tidy(home: Path) -> None:
 def write_down() -> None:
     """The gateway's side, at connect. Never raises."""
     try:
-        path = _home() / _name(os.getpid())
+        path = _folders()[0] / _name(os.getpid())
         small_files.sweep(path)
         small_files.write_json(path, {"version": __version__, "code": CHECKSUM, "folder": str(FOLDER),
                                       "pid": os.getpid(), "at": time.time()})
-        _tidy(path.parent)
+        for folder in _folders():
+            _tidy(folder)
     except Exception as exc:  # noqa: BLE001 -- only the doctor needs it
         logger.debug("could not write down the loaded code: %s", exc)
 
@@ -100,8 +100,8 @@ def write_down() -> None:
 def _written_down(pid: Optional[int]) -> Dict[str, Any]:
     """What the gateway ``pid`` wrote, or the last one that connected."""
     try:
-        files = [_home() / _name(pid)] if pid is not None else sorted(
-            _home().glob(f"{_PREFIX}*.json"), key=lambda p: p.stat().st_mtime)
+        name = _name(pid) if pid is not None else f"{_PREFIX}*.json"
+        files = sorted((f for folder in _folders() for f in folder.glob(name)), key=lambda p: p.stat().st_mtime)
         stored = json.loads(files[-1].read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001 -- no file, a broken one, or no host
         return {}

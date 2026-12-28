@@ -27,14 +27,19 @@ def test_the_host_has_it(modules: tuple[str, ...], attr: str) -> None:
     assert callable(host_attr(modules, attr))
 
 
+@pytest.mark.parametrize("gone", [0, 1])
 @pytest.mark.parametrize("modules, attr", NAMES)
-def test_it_is_found_without_the_old_name(modules: tuple[str, ...], attr: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_one_of_the_two_names_is_enough(modules: tuple[str, ...], attr: str, gone: int, monkeypatch: pytest.MonkeyPatch) -> None:
     try:
-        importlib.import_module(modules[0])
+        importlib.import_module(modules[1 - gone])
     except ImportError:
         pytest.skip("a host from before the move")
-    monkeypatch.setitem(sys.modules, modules[1], None)  # what a host without the compatibility import does
+    monkeypatch.setitem(sys.modules, modules[gone], None)  # what a host without that module does
     assert callable(host_attr(modules, attr))
+
+
+def test_the_documented_names_come_first() -> None:
+    assert (APPROVAL[0], CLARIFY[0]) == ("tools.approval", "tools.clarify_gateway")
 
 
 def test_the_order_and_the_error(monkeypatch: pytest.MonkeyPatch) -> None:

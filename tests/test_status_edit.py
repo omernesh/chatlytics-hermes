@@ -574,16 +574,15 @@ async def test_send_200_with_non_json_body_is_failure(
     )
     await adapter.connect()
 
-    with caplog.at_level(logging.WARNING, logger="chatlytics_hermes.adapter"):
+    with caplog.at_level(logging.DEBUG, logger="chatlytics_hermes.adapter"):
         result = await adapter.send(CHAT_ID, "hello")
 
     assert result.success is False
     assert "non-JSON" in (result.error or "")
     assert result.retryable is False  # 200 — not a 5xx
-    assert any(
-        "non-JSON body" in r.getMessage() and "proxy error page" in r.getMessage()
-        for r in caplog.records
-    )
+    assert [r.levelname for r in caplog.records if "non-JSON body" in r.getMessage()] == ["WARNING"]
+    # What the body says only at DEBUG.
+    assert [r.levelname for r in caplog.records if "proxy error page" in r.getMessage()] == ["DEBUG"]
     await adapter.disconnect()
 
 

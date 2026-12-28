@@ -1,6 +1,6 @@
 # Troubleshooting
 
-> Applies to plugin **v5.13.0**.
+> Applies to plugin **v5.14.0**.
 
 ## First move: run the doctor
 
@@ -211,6 +211,22 @@ is up again. A paused session raises no error.
 
 The server retired long-poll. Remove `CHATLYTICS_TRANSPORT` /
 `extra.transport`. Leave `inbound_mode: longpoll` as it is: it means pull mode.
+
+### `Chatlytics bot token is still held by another process`, or `already in use`
+
+Two gateways on this machine receive with the same bot token. The server serves one of them, so the second waits and tries
+again by itself. Just after a restart that is the old process, and it passes. If it stays, stop the other gateway, or give
+each its own bot.
+
+### `this hermes-agent has no … any more`
+
+hermes-agent was updated and dropped something that the plugin uses. The bot goes on, without what the line names. Update
+the plugin: `hermes plugins update chatlytics`, then restart the gateway.
+
+### A line says `chat h:3f9a…` instead of a number
+
+That is a hash of the chat's id, so that a log you share holds no phone numbers. To see which chat it is, set
+`logging.level: DEBUG` in `config.yaml`, restart, and look for `h:3f9a… in the log is`.
 
 ### Stream reconnect messages during a chatlytics restart
 

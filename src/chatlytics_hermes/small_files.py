@@ -1,4 +1,4 @@
-"""Small JSON files in the hermes home, written whole or not at all."""
+"""Small JSON files in the plugin's data folder of the hermes home, written whole or not at all."""
 
 from __future__ import annotations
 
@@ -8,10 +8,32 @@ import os
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, List
 
 #: A write takes milliseconds. An older temporary file is from a process that was killed in the middle of one.
 _LEFT_OVER_S = 60.0
+
+
+def folders() -> List[Path]:
+    """The plugin's data folder, and the hermes home, where the files were before 5.14.0. hermes-agent 0.14 has only that."""
+    from hermes_constants import get_hermes_home
+
+    home = Path(get_hermes_home())
+    try:
+        from plugins.plugin_storage import plugin_data_dir
+    except ImportError:
+        return [home]
+    return [Path(plugin_data_dir("chatlytics")), home]
+
+
+def data_file(name: str) -> Path:
+    """Where the file ``name`` is kept. One from before 5.14.0 is moved there, so what it knows still counts."""
+    path, *before = [folder / name for folder in folders()]
+    for old in before:
+        with contextlib.suppress(OSError):
+            if old.is_file() and not path.exists():
+                os.replace(old, path)
+    return path
 
 
 def write_json(path: Path, data: Any) -> None:

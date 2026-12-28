@@ -125,7 +125,7 @@ def test_plugin_yaml_is_valid() -> None:
 
     assert manifest["name"] == "chatlytics"
     assert manifest["kind"] == "platform"
-    assert manifest["version"] == "5.13.0"
+    assert manifest["version"] == "5.14.0"
 
     required = {entry["name"] for entry in manifest["requires_env"]}
     assert required == {"CHATLYTICS_BOT_TOKEN"}
@@ -165,7 +165,7 @@ def test_pyproject_declares_hermes_entry_point() -> None:
     assert entry_points["chatlytics"] == "chatlytics_hermes"
 
     project = data["project"]
-    assert project["version"] == "5.13.0"  # v5.13.0 (what a new customer runs into, #137)
+    assert project["version"] == "5.14.0"  # v5.14.0 (built to hermes-agent's guides)
     assert project["name"] == "chatlytics-hermes"
 
     deps = project["dependencies"]

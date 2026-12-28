@@ -87,6 +87,7 @@ from pathlib import Path
 from typing import Any, Callable, FrozenSet, List, Mapping, Optional, Tuple
 
 from . import read_scope
+from .log_ids import log_id
 from .owner import is_owner_dm
 from .trigger_context import (
     CHAT_LIMIT_MARKER,
@@ -1403,7 +1404,7 @@ def log_summon_refused(chat_id: Any, reason: str) -> None:
     logger.error(
         "chatlytics#952: refused a turn the owner summoned in chat %s, because owner memory "
         "or its read scope could not be enforced: %s. The bot stays silent in that chat. Fix the "
-        "hermes-agent/plugin pairing to restore summons.", chat_id, reason,
+        "hermes-agent/plugin pairing to restore summons.", log_id(chat_id), reason,
     )
 
 
@@ -1495,13 +1496,13 @@ def _require_readable(path: Path) -> None:
     """Raise when config.yaml is there but broken: the host's loader answers ``{}`` for that, silently, and the
     check then finds nothing wrong (chatlytics-hermes#50). DO NOT put the parser's own text in the error: it
     quotes the line, which can hold a secret, and this goes to the log."""
-    from .host_yaml import YAMLError, safe_load
+    from .host_yaml import safe_load
 
     if not path.exists():
         return
     try:
         loaded = safe_load(path.read_text("utf-8"))
-    except YAMLError as exc:
+    except Exception as exc:  # noqa: BLE001 -- the host's own error class isn't one it promises to keep
         mark = getattr(exc, "problem_mark", None)
         where = f" at line {mark.line + 1}" if mark is not None else ""
         raise ValueError(f"config.yaml is not valid YAML{where}") from None
@@ -1547,5 +1548,5 @@ def log_chat_refused(chat_id: Any, reason: str) -> None:
     logger.error(
         "chatlytics#952: refused a turn in chat %s, a chat with someone other than the owner, "
         "because the owner's memory could not be kept out of it: %s. The bot stays silent in that chat. "
-        "Fix the hermes-agent/plugin pairing to restore these chats.", chat_id, reason,
+        "Fix the hermes-agent/plugin pairing to restore these chats.", log_id(chat_id), reason,
     )

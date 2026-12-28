@@ -20,7 +20,7 @@ owner's DM, and a cron-delivery hook for scheduled sends.
 
 ## Status
 
-**Stable v5.13.0.** Requires `hermes-agent>=0.14` (tested on 0.14.0, 0.23.1, 1.0.8 and 1.1.1) and Python 3.10+.
+**Stable v5.14.0.** Requires `hermes-agent>=0.14` (tested on 0.14.0, 0.23.1, 1.0.8 and 1.1.1) and Python 3.10+.
 
 Releases ship from this GitHub repo via the Hermes **directory-plugin**
 channel (see [Install](#install)). PyPI hosts the 3.x line only.
@@ -142,6 +142,13 @@ The plugin also self-defends: `register()` compares the installed
 hermes-agent against its floor (`>=0.14`) at load time and logs an ERROR
 (with the fix) when the environment is too old or has been downgraded; it
 never blocks an otherwise-working load.
+
+## What the plugin sends, and where
+
+It talks to one server: Chatlytics, at `CHATLYTICS_BASE_URL` (default `https://node.chatlytics.ai`). It sends the bot's
+token, the bot's answers, files and reactions with the id of their chat, "typing", approval questions, and what the
+agent asks through the `chatlytics_*` tools. If the agent sends a link to a file, the server gets the link. The plugin has
+no usage statistics and no other address. Your model provider gets what hermes-agent sends it, as with every platform.
 
 ## Self-check (doctor)
 

@@ -7,8 +7,8 @@ and a package that is missing makes the installer ask the customer about it, wit
 from __future__ import annotations
 
 try:
-    from hermes_yaml import YAMLError, safe_load
+    from hermes_yaml import safe_load
 except ImportError:
-    from yaml import YAMLError, safe_load
+    from yaml import safe_load
 
-__all__ = ["YAMLError", "safe_load"]
+__all__ = ["safe_load"]

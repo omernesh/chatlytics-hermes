@@ -755,3 +755,16 @@ def test_fp3_huge_wrapper_run_is_linear() -> None:
     # 1M-char runs are consumed in one pass (no backtracking, no window).
     for text in ("_" * 1_000_000, "[" * 1_000_000, " " * 1_000_000 + "x"):
         assert _elapsed_ms(lambda: neutralize_owner_markers(text)) < 5000
+
+
+def test_a_profiles_own_opt_out_counts_and_so_does_the_gateways(monkeypatch) -> None:
+    from chatlytics_hermes import adapter as adapter_mod
+    from chatlytics_hermes.owner import tagging_enabled
+
+    extra = {"allow_admin_from": ["12025550100@c.us"]}
+    monkeypatch.setattr(adapter_mod, "_host_secret", lambda name: None)  # an extra profile without the setting
+    assert tagging_enabled(extra)
+    monkeypatch.setenv("CHATLYTICS_OWNER_TAGGING", "false")
+    assert not tagging_enabled(extra)
+    monkeypatch.setattr(adapter_mod, "_host_secret", lambda name: "true")
+    assert tagging_enabled(extra)
