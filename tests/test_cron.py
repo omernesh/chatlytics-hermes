@@ -194,17 +194,105 @@ async def test_config_supplies_what_the_environment_lacks(cron_env) -> None:
     assert auth == "Bearer sk_bot_from_config"
 
 
-async def test_unsent_attachments_are_reported(cron_env) -> None:
-    media = {**HOST_KWARGS, "media_files": [("/tmp/x.png", False)]}
-    result, body, _ = await _sent(_PConfig(), TARGET, "report", **media)
-    assert body["text"] == "report"
-    assert "1 attachment(s) were not sent" in result["warnings"][0]
-    # Nothing to send at all: an error, and no request.
+async def _job(monkeypatch, tmp_path, text, names, answers, **kwargs):
+    """Send ``text`` and one file per name: the result and what the server got. ``answers`` are for each send, in order."""
+    files = []
+    for name in names:
+        path = tmp_path / name
+        path.write_bytes(b"data of " + name.encode())
+        files.append((str(path), kwargs.get("is_voice", False)))
+    with respx.mock(base_url=BASE_URL) as router:
+        route = router.post("/api/v1/send").mock(side_effect=answers)
+        result = await _standalone_send(
+            _PConfig(), TARGET, text, thread_id=None, media_files=files, force_document=kwargs.get("force_document", False))
+    return result, [_json.loads(call.request.content) for call in route.calls]
+
+
+def _ok(message_id="m-1"):
+    return httpx.Response(200, json={"success": True, "messageId": message_id})
+
+
+_FULL = {"error": "[mimicry] Send blocked: Burst cap reached (5/5 in 60s)", "blocked": True}
+
+
+async def test_a_job_sends_its_text_and_then_its_files(cron_env, tmp_path) -> None:
+    names = ["report.pdf", "chart.png", "clip.mp4", "song.mp3", "tts_1.mp3"]
+    result, bodies = await _job(cron_env, tmp_path, "report", names, [_ok(f"m-{n}") for n in range(6)])
+    assert bodies[0] == {"chatId": TARGET, "text": "report"}
+    assert [body["type"] for body in bodies[1:]] == ["file", "image", "video", "file", "voice"]
+    assert [body["file"]["filename"] for body in bodies[1:]] == names
+    assert all(body["chatId"] == TARGET and "text" not in body for body in bodies[1:])
+    # The id of the text: a reply to it is about the job.
+    assert result["success"] and result["message_id"] == "m-0" and result["media_delivered"] and "warnings" not in result
+
+
+async def test_a_job_can_send_only_a_file(cron_env, tmp_path) -> None:
+    result, bodies = await _job(cron_env, tmp_path, " ", ["chart.png"], [_ok("m-7")])
+    assert [body["type"] for body in bodies] == ["image"]
+    assert result == {"success": True, "media_delivered": True, "message_id": "m-7"}
+    _, bodies = await _job(cron_env, tmp_path, "", ["chart.png"], [_ok()], force_document=True)
+    assert bodies[0]["type"] == "file"
+
+
+async def test_a_file_that_was_not_sent_is_named(cron_env, tmp_path) -> None:
+    refused = httpx.Response(403, json=_FULL)
+    result, _ = await _job(cron_env, tmp_path, "report", ["a.pdf", "b.pdf"], [_ok(), _ok(), refused])
+    assert result["success"] and result["media_delivered"]
+    assert len(result["warnings"]) == 1 and result["warnings"][0].startswith("b.pdf was not sent: ")
+    # None arrived: hermes-agent must not hear that files were delivered.
+    result = await _standalone_missing(cron_env, "report", _ok())
+    assert result["success"] and "media_delivered" not in result
+    assert "gone.pdf was not sent" in result["warnings"][0]
+
+
+async def _standalone_missing(monkeypatch, text, *answers):
     with respx.mock(base_url=BASE_URL, assert_all_called=False) as router:
-        route = router.post("/api/v1/send")
-        result = await _standalone_send(_PConfig(), TARGET, " ", **media)
-    assert "error" in result and not result.get("success")
-    assert not route.called
+        router.post("/api/v1/send").mock(side_effect=answers)
+        return await _standalone_send(_PConfig(), TARGET, text, media_files=[("/nowhere/gone.pdf", False)])
+
+
+async def test_when_nothing_was_sent_the_job_failed(cron_env, tmp_path) -> None:
+    result = await _standalone_missing(cron_env, "")
+    assert not result["success"] and "gone.pdf was not sent" in result["error"]
+    assert "retryable" not in result and "delivery" not in result
+
+
+@pytest.mark.parametrize(
+    "answer, mark",
+    [
+        (httpx.ConnectError("no route"), {"retryable": True}),  # the request never left
+        (httpx.Response(403, json=_FULL), {"retryable": True}),
+        (httpx.ReadTimeout("late"), {"delivery": "uncertain"}),
+        (httpx.Response(403, json={"error": "bot_unpaired"}), {}),
+        (httpx.Response(207, json={"partial": True, "chunks": 3, "chunks_sent": 1}), {"delivery": "partial"}),
+    ],
+)
+async def test_the_host_hears_whether_it_may_send_again(cron_env, tmp_path, monkeypatch, answer, mark) -> None:
+    from chatlytics_hermes import client
+
+    monkeypatch.setattr(client.asyncio, "sleep", _no_wait)
+    for text, names in (("report", []), ("", ["a.pdf"])):
+        result, _ = await _job(cron_env, tmp_path, text, names, lambda request: _give(answer))
+        assert not result["success"] and result["error"]
+        if names and mark == {"delivery": "partial"}:
+            continue  # only a text has parts
+        assert {k: result[k] for k in ("retryable", "delivery") if k in result} == mark
+
+
+async def _no_wait(*_args) -> None:
+    return None
+
+
+def _give(answer):
+    if isinstance(answer, Exception):
+        raise answer
+    return httpx.Response(answer.status_code, content=answer.content, headers={"content-type": "application/json"})
+
+
+async def test_a_job_keeps_to_the_folders_files_may_come_from(cron_env, tmp_path) -> None:
+    cron_env.setenv("CHATLYTICS_UPLOAD_ALLOWED_ROOTS", str(tmp_path / "other"))
+    result, bodies = await _job(cron_env, tmp_path, "report", ["a.pdf"], [_ok()])
+    assert len(bodies) == 1 and "a.pdf was not sent: Permission denied" in result["warnings"][0]
 
 
 async def test_unknown_call_shape_is_an_error_not_a_send(cron_env) -> None:

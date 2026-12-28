@@ -6574,6 +6574,93 @@ def _target_syntax_hook() -> Dict[str, Any]:
     return {"target_ref_syntax_fn": _parse_send_target} if "target_ref_syntax_fn" in fields else {}
 
 
+def _file_sending_hook() -> Dict[str, Any]:
+    """``standalone_send``: this platform takes files, also from a job that runs apart from the gateway.
+
+    Without it hermes-agent refuses a file that comes without a text, and never asks the plugin. An older one refuses
+    unknown fields, and one without ``media_via_adapter`` could only send past the running gateway.
+    """
+    try:
+        from gateway.platforms.send_targets import StandaloneSendPolicy
+
+        return {"standalone_send": StandaloneSendPolicy(label="Chatlytics", media_via_adapter=True)}
+    except Exception:  # noqa: BLE001 - no host, or an older one
+        return {}
+
+
+# As hermes-agent sorts them. It has these lists only in modules that a plugin shouldn't import.
+_AUDIO_ENDINGS = frozenset({".ogg", ".opus", ".mp3", ".wav", ".m4a", ".flac"})
+_VIDEO_ENDINGS = frozenset({".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp"})
+_IMAGE_ENDINGS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif"})
+
+
+def _file_kind(path: str, is_voice: Optional[bool], force_document: bool) -> str:
+    """The kind of message for a job's file, the same as from the running gateway."""
+    ending = os.path.splitext(path)[1].lower()
+    if force_document:
+        return "document"
+    if is_voice or ending in _AUDIO_ENDINGS:
+        return "voice" if _is_speech(path, is_voice) else "document"
+    return "video" if ending in _VIDEO_ENDINGS else "image_file" if ending in _IMAGE_ENDINGS else "document"
+
+
+def _delivery_mark(status_code: Optional[int], error: Optional[str], raw: Any, retryable: bool = False) -> Dict[str, Any]:
+    """What hermes-agent asks a sender to say about a failure, so that it neither loses a message nor sends it twice.
+
+    ``retryable`` only when nothing left: a scheduled job then goes out once the gateway is connected.
+    """
+    if isinstance(raw, dict) and raw.get("delivery_uncertain"):
+        return {"delivery": "uncertain"}
+    if status_code == 207:
+        return {"delivery": "partial"}
+    if retryable or _burst_cap_wait(status_code or 403, error) is not None:
+        return {"retryable": True}
+    return {}
+
+
+async def _send_job_files(
+    extra: Dict[str, Any], base_url: str, auth_token: str, target: str, files: List[Any], force_document: bool
+) -> Tuple[Dict[str, Any], List[str]]:
+    """Send a job's files from a process without a gateway: the result, and a line for each file that didn't arrive.
+
+    They go the gateway's way, through an adapter that never connects, so the size limits, the upload of large files
+    and ``CHATLYTICS_UPLOAD_ALLOWED_ROOTS`` are the same. Nothing waits in a queue here: the process may end at once.
+    """
+    arrived: Optional[SendResult] = None
+    lines: List[str] = []
+    marks: List[Dict[str, Any]] = []
+    try:
+        adapter = ChatlyticsAdapter(PlatformConfig(enabled=True, extra=extra))
+        async with ChatlyticsClient(base_url=base_url, api_key=auth_token) as client:
+            adapter._client = client
+            for item in files:
+                path, is_voice = (item[0], item[1]) if isinstance(item, (tuple, list)) else (item, None)
+                path = str(path)
+                kind = _file_kind(path, is_voice, force_document)
+                sent = await adapter._send_media_payload(target, kind, path)
+                if sent.success:
+                    arrived = sent
+                    continue
+                # A refusal has an answer. Without one the request never left, or nobody knows.
+                mark = _delivery_mark(None, sent.error, sent.raw_response, sent.retryable and sent.raw_response is None)
+                unclear = mark.get("delivery") == "uncertain"
+                lines.append(f"{os.path.basename(path)} {'may not have arrived' if unclear else 'was not sent'}: {sent.error}")
+                marks.append(mark)
+    except Exception as exc:  # noqa: BLE001 -- the text may have arrived, and the job has to know that
+        logger.warning("could not send a job's files: %s", type(exc).__name__, exc_info=True)
+        lines.append(f"attachments were not sent: {type(exc).__name__}: {exc}")
+        marks.append({})
+    if arrived is not None:
+        result: Dict[str, Any] = {"success": True, "media_delivered": True}
+        if arrived.message_id:
+            result["message_id"] = arrived.message_id
+        return result, lines
+    # DO NOT say "retryable" unless it is true for all of them.
+    unclear = {"delivery": "uncertain"}
+    mark = unclear if unclear in marks else {"retryable": True} if all(m.get("retryable") for m in marks) else {}
+    return {"success": False, "error": "; ".join(lines), **mark}, lines
+
+
 async def _standalone_send(*args: Any, **kwargs: Any) -> Dict[str, Any]:
     """Out-of-process cron delivery for ``deliver=chatlytics`` jobs.
 
@@ -6599,9 +6686,8 @@ async def _standalone_send(*args: Any, **kwargs: Any) -> Dict[str, Any]:
     - ``{"success": False, "error": "...", "raw_response": ...}`` otherwise
     - ``{"error": "..."}`` when env config is missing (no ``success`` key)
 
-    Text only. Attachments are not sent: the result carries a ``warnings`` entry, and a call
-    with attachments and no text is an error, so a lost file is never reported as delivered.
-    A summoned turn's ``thread_id`` is refused (see below); other ``**kwargs`` mean nothing here.
+    The text goes first, then each of ``media_files``. A file that isn't sent is named in ``warnings``. When nothing
+    was sent at all, the result is an error, so a lost file is never reported as delivered. A summoned turn's ``thread_id`` is refused (see below); other ``**kwargs`` mean nothing here.
     """
     if len(args) >= 3:
         pconfig, chat_id, text = args[:3]
@@ -6626,9 +6712,7 @@ async def _standalone_send(*args: Any, **kwargs: Any) -> Dict[str, Any]:
                 "running gateway can answer. Nothing was sent."
             ),
         }
-    media_files = kwargs.get("media_files")
-    if media_files and not text.strip():
-        return {"error": "Chatlytics standalone send: attachments are not supported, and there is no text to send"}
+    media_files = list(kwargs.get("media_files") or [])
 
     # v4.1.0: base_url defaults to the public DNS name (token-only onboarding).
     base_url = (
@@ -6659,6 +6743,16 @@ async def _standalone_send(*args: Any, **kwargs: Any) -> Dict[str, Any]:
             ),
         }
 
+    async def send_files() -> Tuple[Dict[str, Any], List[str]]:
+        return await _send_job_files(
+            extra, base_url.rstrip("/"), auth_token, target, media_files, bool(kwargs.get("force_document")))
+
+    if media_files and not text.strip():
+        result, lines = await send_files()
+        if result["success"] and lines:
+            result["warnings"] = lines
+        return result
+
     body: Dict[str, Any] = {"chatId": target, "text": _rtl_align(text)}
     # P-19: /api/v1/send refuses an operator key that names no session. A bot token is pinned to one.
     session = None if auth_token.startswith("sk_bot_") else _host_secret("CHATLYTICS_SESSION") or extra.get("session")
@@ -6680,7 +6774,9 @@ async def _standalone_send(*args: Any, **kwargs: Any) -> Dict[str, Any]:
         ) as client:
             response = await post_send(client, body)
     except httpx.RequestError as exc:
-        return {"success": False, "error": _transport_failure(exc).error}
+        failed = _transport_failure(exc)
+        return {"success": False, "error": failed.error,
+                **_delivery_mark(None, failed.error, failed.raw_response, failed.retryable)}
 
     try:
         payload = response.json()
@@ -6711,16 +6807,19 @@ async def _standalone_send(*args: Any, **kwargs: Any) -> Dict[str, Any]:
         if message_id:
             result["message_id"] = message_id
         if media_files:
-            warnings = result.get("warnings")
-            result["warnings"] = (list(warnings) if isinstance(warnings, list) else []) + [
-                f"Chatlytics standalone send: {len(media_files)} attachment(s) were not sent"
-            ]
+            files_result, lines = await send_files()
+            if files_result["success"]:
+                result["media_delivered"] = True  # else hermes-agent says that this platform can't take files
+            if lines:
+                warnings = result.get("warnings")
+                result["warnings"] = (list(warnings) if isinstance(warnings, list) else []) + lines
         return result
 
     return {
         "success": False,
         "error": error_msg,
         "raw_response": payload,
+        **_delivery_mark(response.status_code, response.text, payload),
     }
 
 
@@ -7115,6 +7214,7 @@ def _register_impl(ctx: Any) -> None:
         setup_fn=_interactive_setup,  # Chatlytics in `hermes gateway setup`
         # Issue #67: `hermes send -t chatlytics:<WhatsApp id>` was refused without it.
         **_target_syntax_hook(),
+        **_file_sending_hook(),
     )
 
     # `hermes chatlytics doctor` (issue #108): the only start that works from a directory install.
