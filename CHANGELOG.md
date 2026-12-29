@@ -2,7 +2,7 @@
 
 ## [5.11.0] - date not set yet
 
-### Before you upgrade from 5.10.0
+### Before you upgrade from 5.10.1
 
 - Restart the whole gateway. Until then the old code runs.
 - **Your Chatlytics server must be 6.382.0 or newer.** With an older one, `/retry` of a summon does nothing. The same
@@ -15,6 +15,17 @@
   gateway runs two bots (`extra_bot_tokens`), one on the owner's number and one that the owner summons from another
   number: a contact's `/retry` after a summon ran the summon again. The plugin now repeats a summon only if the server
   says the owner sent the command.
+
+## [5.10.1] - 2026-12-30
+
+Restart the whole gateway after the update. No setting is new or changed.
+
+### Fixed
+
+- **A summoned bot can open a file of the chat.** When you answered a PDF with "!bot tldr this", the bot found the file but
+  was not allowed to download it, and put an answer together from searches: slow, and with parts missing. The plugin now
+  downloads the file itself and tells the bot where it is on the machine. This works for files of up to 25 MB in the chat
+  where you called the bot. Files of other chats stay out of reach, as before.
 
 ## [5.10.0] - 2026-12-29
 

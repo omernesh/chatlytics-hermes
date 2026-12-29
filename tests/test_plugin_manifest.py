@@ -44,7 +44,8 @@ def test_provides_hooks_is_exactly_the_registered_hooks():
 
     ctx = Ctx()
     read_scope.register_scope(ctx)
-    assert sorted(MANIFEST["provides_hooks"]) == sorted(ctx.hooks)
+    # Names, as the host's validator compares them: one hook can have two callbacks.
+    assert sorted(MANIFEST["provides_hooks"]) == sorted(set(ctx.hooks))
 
 
 def test_provides_middleware_is_exactly_the_registered_middleware():
