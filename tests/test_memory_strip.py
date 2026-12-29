@@ -181,7 +181,7 @@ async def test_a_retried_turn_is_stripped_too() -> None:
     await adapter._dispatch_envelope(dict(ENVELOPES["from_me_dm"]))
     await adapter._dispatch_envelope(
         {"kind": "control", "action": "retry_last", "session_id": OWNER_SESSION, "chat_type": "dm",
-         "entity_jid": PEER, "sender_jid": PEER, "ts": 1}
+         "entity_jid": PEER, "sender_jid": PEER, "ts": 1, "trigger_actor": "owner"}
     )
     assert len(events) == 2
     assert RECALLED not in _text(_run(_chat_request(events[1].channel_prompt)))
@@ -2100,7 +2100,7 @@ def test_the_tracker_reports_a_host_without_a_memory_manager(monkeypatch: pytest
 
 def _retry(chat: str, session: str, **extra: Any) -> Dict[str, Any]:
     return {"kind": "control", "action": "retry_last", "session_id": session, "chat_type": "dm",
-            "entity_jid": chat, "sender_jid": chat, "ts": 1, **extra}
+            "entity_jid": chat, "sender_jid": chat, "ts": 1, "trigger_actor": "owner", **extra}
 
 
 @pytest.mark.parametrize("retry_dispatch", [
