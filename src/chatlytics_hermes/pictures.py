@@ -78,29 +78,34 @@ async def _fetch(client: Any, message_id: str) -> Tuple[bytes, str]:
 
 
 async def _to_file(client: Any, message_id: str, kind: str) -> Tuple[str, str]:
-    # The host's own folders: the only ones its sandboxed tools may read, and the host cleans them up.
-    from gateway.platforms.base import cache_document_from_bytes, cache_image_from_bytes, cache_video_from_bytes
-
     data, mime = await _fetch(client, message_id)
     if mime.startswith("audio/"):
         raise _NoFile("audio is not opened automatically")  # sent as a document; see the top of this file
+    return await asyncio.to_thread(store, data, mime, kind)
+
+
+def store(data: bytes, mime: str, kind: str, *, suffix: str = "") -> Tuple[str, str]:
+    """The path of the file on this machine, and the type to give the agent. ``suffix``: a document's own ending."""
+    # The host's own folders: the only ones its sandboxed tools may read, and the host cleans them up.
+    from gateway.platforms.base import cache_document_from_bytes, cache_image_from_bytes, cache_video_from_bytes
+
     if kind == "video" and mime.startswith("video/"):
-        return await asyncio.to_thread(cache_video_from_bytes, data, mimetypes.guess_extension(mime) or ".mp4"), mime
+        return cache_video_from_bytes(data, mimetypes.guess_extension(mime) or ".mp4"), mime
     if kind == "document":
         if mime.startswith("image/"):
             # By its type this goes to the model as a picture, and a provider can refuse the whole turn over one
             # it can't read. The type is the sender's word, so the host's own check of the bytes decides.
             try:
-                return await asyncio.to_thread(cache_image_from_bytes, data, _EXT.get(mime, ".jpg")), mime
+                return cache_image_from_bytes(data, _EXT.get(mime, ".jpg")), mime
             except ValueError:
                 mime = "application/octet-stream"  # an SVG or junk: a file the agent is told about
         # The server doesn't say the file's name.
-        name = "document" + (mimetypes.guess_extension(mime) or ".bin")
-        return await asyncio.to_thread(cache_document_from_bytes, data, name), mime
+        name = "document" + (suffix or mimetypes.guess_extension(mime) or ".bin")
+        return cache_document_from_bytes(data, name), mime
     if kind != "image" or not mime.startswith("image/"):
         raise _NoFile(f"the server sent something that is not a {_NOUN[kind]}")
     try:
-        path = await asyncio.to_thread(cache_image_from_bytes, data, _EXT.get(mime, ".jpg"))
+        path = cache_image_from_bytes(data, _EXT.get(mime, ".jpg"))
     except ValueError:
         raise _NoFile("the file is not a picture that can be opened") from None
     return path, mime

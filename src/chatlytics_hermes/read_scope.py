@@ -6,7 +6,8 @@ a live test a fallback model called ``list_messages`` with ``session: all`` and 
 accounts' messages. So the rule is enforced here, on the tool call:
 
 - ``pre_tool_call`` refuses a read outside the chat and session of the envelope;
-- ``transform_tool_result`` refuses a result that can't be shown to be that chat;
+- ``transform_tool_result`` refuses a result that can't be shown to be that chat (a second callback, in
+  ``archive_files.py``, puts the files of a summon's ``get_media_url`` on this machine);
 - :func:`scope_ready` makes the dispatch drop the turn when either hook can't run.
 
 ``pre_tool_call`` also refuses the hub's own MCP tools that send or act (:data:`_HUB_WRITES`), which
@@ -1370,6 +1371,7 @@ _HUB_WRITES = frozenset({
 _HUB_WRITE_REFUSED = "hub_tool_skips_summon_checks"
 _HUB_DESCRIPTION = re.compile(r"whatsapp|chatlytics|\bwaha\b", re.IGNORECASE)
 _CUT_MCP_NAME = re.compile(r"mcp__.{50}_[0-9a-f]{8}")
+_NAMES_A_STORE = "names_the_archive_or_host_store"
 # DO NOT read this as containment. These tools run arbitrary text, and the plugin can see only
 # the text. It stops a model reaching for the archive or the host's own stores by name; encoding
 # the name, or a script written earlier, goes past it. Listed as open in docs/summoned-turns.md.
@@ -1737,10 +1739,10 @@ def _check_one(tool_name: Any, raw_args: Any, scope: SummonScope) -> Optional[Re
         if base in _TEXT_ROUTE:
             text = raw_args if isinstance(raw_args, str) else json.dumps(raw_args, ensure_ascii=False, default=str)
             if _TEXT_ROUTE_MARKS.search(text or ""):
-                return Refusal("names_the_archive_or_host_store", label)
+                return Refusal(_NAMES_A_STORE, label)
         return None
     if any(marks.search(text) for marks, text in _reach_values(args or {})):
-        return Refusal("names_the_archive_or_host_store", label)
+        return Refusal(_NAMES_A_STORE, label)
     # DO NOT let a chat read scope reach this: those turns keep the hub's send tools, and their account.
     if scope.kind != KIND_SUMMON:
         return None
@@ -1813,6 +1815,15 @@ def _refusal_text(reason: str, scope: SummonScope) -> str:
         return (
             f"Refused ({reason}): message counts aren't available on this turn. Nothing was read. "
             f"{_how_to_read(scope)} If that does not answer the request, say that you cannot get the counts here."
+        )
+    if reason == _NAMES_A_STORE and scope.kind == KIND_SUMMON and scope.session and not limited_key_problem():
+        # archive_files.py. DO NOT drop this: told only to stop, the model never opened a file it was allowed to.
+        prefix = summon_read_prefix() or ""
+        return (
+            f"Refused ({reason}): on this turn a command or an address can't name the message archive or this "
+            f"agent's own stores. Nothing was read. To open a file sent in this chat, call {prefix}get_media_url with "
+            "its message id: the result has the file's local_path on this machine, and you can open that with any "
+            f"tool. {_how_to_read(scope)} Do not read outside this chat."
         )
     return (
         f"Refused ({reason}): on this turn you cannot read outside this chat and this account. "
@@ -2040,6 +2051,10 @@ def register_scope(ctx: Any) -> None:
         return
     register(PRE_TOOL_CALL, pre_tool_call)
     register(TRANSFORM_TOOL_RESULT, transform_tool_result)
+    # After the check: the host takes the first answer, so a result the check replaces stays replaced.
+    from . import archive_files  # archive_files imports this module
+
+    register(TRANSFORM_TOOL_RESULT, archive_files.transform_tool_result)
     _registered = True
 
 

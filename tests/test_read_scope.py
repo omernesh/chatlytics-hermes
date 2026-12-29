@@ -9,11 +9,11 @@ from __future__ import annotations
 import json
 import logging
 from types import SimpleNamespace
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import pytest
 
-from chatlytics_hermes import memory_strip, read_scope
+from chatlytics_hermes import archive_files, memory_strip, read_scope
 from chatlytics_hermes.read_scope import LEXTROVE_RULES, open_for_event, pre_tool_call, transform_tool_result
 from chatlytics_hermes.trigger_context import SUMMON_TOKEN, render_trigger_context, with_trigger_context
 from tests.test_owner_tagging import _dispatch, _install_recorders, _lp_adapter, _post as _webhook, _wh_adapter, _wh_payload
@@ -865,16 +865,24 @@ async def test_a_webhook_summon_the_scope_cannot_open_for_is_not_dispatched(monk
     assert await _webhook(_wh_adapter(secret=True, allow_admin_from=[OWNER]), payload, sign=True) == []
 
 
+# The check first: the host takes the first answer.
+HOOKS = [
+    ("pre_tool_call", pre_tool_call),
+    ("transform_tool_result", transform_tool_result),
+    ("transform_tool_result", archive_files.transform_tool_result),
+]
+
+
 def test_the_plugin_registers_the_hooks() -> None:
     from chatlytics_hermes import adapter as adapter_module
 
-    hooks: Dict[str, Any] = {}
+    hooks: List[Any] = []
     ctx = SimpleNamespace(
         register_platform=lambda **_k: None, register_tool=lambda **_k: None,
-        register_middleware=lambda *_a: None, register_hook=lambda name, fn: hooks.__setitem__(name, fn),
+        register_middleware=lambda *_a: None, register_hook=lambda *hook: hooks.append(hook),
     )
     adapter_module._register_impl(ctx)
-    assert hooks == {"pre_tool_call": pre_tool_call, "transform_tool_result": transform_tool_result}
+    assert hooks == HOOKS
 
 
 def test_the_scope_key_rides_only_when_given() -> None:
@@ -956,9 +964,9 @@ def test_registering_needs_register_hook(monkeypatch: pytest.MonkeyPatch, caplog
     assert "not registered" in (read_scope.scope_ready() or "")
 
 
-def test_registering_adds_both_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_registering_adds_the_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(read_scope, "_registered", False)
-    calls: Dict[str, Any] = {}
-    read_scope.register_scope(SimpleNamespace(register_hook=lambda name, fn: calls.__setitem__(name, fn)))
-    assert calls == {"pre_tool_call": pre_tool_call, "transform_tool_result": transform_tool_result}
+    calls: List[Any] = []
+    read_scope.register_scope(SimpleNamespace(register_hook=lambda *hook: calls.append(hook)))
+    assert calls == HOOKS
     assert read_scope._registered is True

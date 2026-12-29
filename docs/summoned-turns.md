@@ -15,7 +15,7 @@ dispatched, never from model arguments.
 | When | Hook | What it does |
 |---|---|---|
 | Before the tool runs | `pre_tool_call` | Refuses a call outside the scope. Sees through `tool_call`. |
-| After the tool ran | `transform_tool_result` | Replaces a result that can't be shown to be this chat. |
+| After the tool ran | `transform_tool_result` | Replaces a result that can't be shown to be this chat. A second one saves the files of `get_media_url`: see [Files](#files). |
 | At dispatch | `summon_refusal` | Drops the turn if the hooks can't run on this host. |
 
 A session must be exactly the summon's: `all`, a missing session, a list and any other session are
@@ -83,6 +83,30 @@ What this can't see: the plugin can't tell a limited key from an unlimited one b
 
 The context line tells the agent to work from the text messages, and to open images, voice notes and other media
 only when the owner's message asks for them. It is an instruction, not a block: the media tools still work.
+
+### Files
+
+`get_media_url` answers with an address on Lextrove's storage. A shell command with that address is refused, because it
+names the archive (see [Other routes](#other-routes)). So the plugin downloads the file and adds these to the result
+(`src/chatlytics_hermes/archive_files.py`):
+
+| Field | Means |
+|---|---|
+| `local_path` | Where the file is on this machine, as the agent's tools see it. Its name keeps only the ending of the original one. |
+| `local_path_error` | Why it could not be loaded. The rest of the result is unchanged. |
+| `note_on_files` | Tells the agent to open `local_path` and not to download the address. |
+
+- Only for `get_media_url` on [the limited server](#two-keys), on a summon. Its ids come from a read of this chat in the
+  same turn, so files of other chats stay out of reach.
+- Up to 25 MB for each file, and 20 seconds for all files of one call. More than that gives a `local_path_error`.
+- Files go to hermes-agent's own cache folders, which it cleans up.
+- It is a `transform_tool_result` hook of its own, next to the one that checks results. The host skips a hook for a minute
+  after it took too long (`plugins.hook_callback_timeout`, 30 seconds by default), and a slow download must not switch
+  off the check. With a limit under about 25 seconds a slow file can be left out of the result without a reason.
+- The refusal of a command that names the archive tells the agent to use `get_media_url`.
+
+**The quoted message.** The server's envelope doesn't say which message the owner replied to, so the agent has to find the
+file with `list_media` or `list_messages` first.
 
 ### Lextrove tools
 
@@ -195,6 +219,8 @@ This limits a confused model. It is not a sandbox against a hostile one. Not blo
 chatlytics#956: summon scope opened scope=<key> session=<s> chat=<id> chat_type=dm has_phone=True
 chatlytics#956: summon read allowed tool=<name> scope=<key> turn=<id>
 chatlytics#956: summon read refused tool=<name> reason=<code> scope=<key> turn=<id>
+chatlytics#956: summon files saved scope=<key> count=<n> of=<n> seconds=<s>
+chatlytics#956: summon file not loaded scope=<key>: <why>
 chatlytics#956: summon reply not posted: no reply route on the owner's number chat=<id> scope=<key> final=True
 chatlytics#956: summon reply went to the owner's DM instead scope=<key>
 chatlytics#956: summon send refused, summon_scope_lost chat=<id> scope=<key>
