@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+## [5.10.1] - 2026-12-30
+
+Restart the whole gateway after the update. No setting is new or changed.
+
+### Fixed
+
+- **A summoned bot can open a file of the chat.** When you answered a PDF with "!bot tldr this", the bot found the file but
+  was not allowed to download it, and put an answer together from searches: slow, and with parts missing. The plugin now
+  downloads the file itself and tells the bot where it is on the machine. This works for files of up to 25 MB in the chat
+  where you called the bot. Files of other chats stay out of reach, as before.
+
 ## [5.10.0] - 2026-12-29
 
 ### Before you upgrade from 5.9.1

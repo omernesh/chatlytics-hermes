@@ -1,6 +1,6 @@
 # Features: inbound bot stream, control envelopes, channel prompts, progress bubbles
 
-> Applies to plugin **v5.10.0**. Everything below is verified behavior in
+> Applies to plugin **v5.10.1**. Everything below is verified behavior in
 > `src/chatlytics_hermes/adapter.py`; wire contracts are noted where the
 > chatlytics server is the counterpart.
 
@@ -136,7 +136,8 @@ the agent where a video or document is saved.
 - hermes-agent removes the files from its cache after a day.
 - If it fails, the turn runs anyway and the text says why: `(this picture could not be loaded: it has expired on WhatsApp)`.
 - Nothing is downloaded for a sender hermes-agent refuses, or for a summon: that message is on the owner's session,
-  which the bot's token can't read.
+  which the bot's token can't read. On a summon the plugin saves the files the agent looks up in the archive: see
+  [Files](summoned-turns.md#files).
 - **Voice notes and other audio are not opened.** hermes-agent would transcribe them and, unless `stt.echo_transcripts`
   is off in its config, post the transcript in the chat for everyone to read. So the agent only sees that a voice note
   came, with an address it can't open. Stickers arrive that way too.

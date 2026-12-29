@@ -3,7 +3,7 @@
 # pip and uv use setuptools without it.
 [project]
 name = "chatlytics-hermes"
-version = "5.10.0"
+version = "5.10.1"
 description = "Production-grade WhatsApp for Hermes Agent — full upstream contract, 25 tools, every media type, per-bot bearer auth (chatlytics v4.0 Multi-Bot Platform)"
 license = {text = "MIT"}
 readme = "README.md"
