@@ -20,6 +20,7 @@ import contextlib
 import logging
 from typing import Any, Awaitable, Callable, Dict, Iterator, List, Mapping, Optional
 
+from .group_context import is_context
 from .owner import canonical_identity
 
 logger = logging.getLogger("chatlytics_hermes.lane")
@@ -47,6 +48,8 @@ def is_command(env: Mapping[str, Any]) -> bool:
     if kind == "control":
         return env.get("action") in _CONTROLS
     if kind not in (None, "message") or env.get("has_media") or env.get("edited") or env.get("trigger_source"):
+        return False
+    if is_context(env):  # only to read, whatever it says
         return False
     return _first_word(env) in _TEXTS
 

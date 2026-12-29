@@ -1,6 +1,6 @@
 # Configuration
 
-> Applies to plugin **v5.11.0**.
+> Applies to plugin **v5.12.0**.
 
 Configure the plugin via environment variables (preferred — set them in the
 gateway profile's `.env` / service environment) or the platform `extra`
@@ -57,6 +57,7 @@ read from the gateway's environment.
 | `CHATLYTICS_WEBHOOK_SECRET` | no | HMAC-SHA256 shared secret for `X-Chatlytics-Signature-V2` verification. Webhook mode only. |
 | `CHATLYTICS_STATUS_EDIT_IN_PLACE` | no | Progress-bubble edit-in-place (default **`true`**). `false` disables both the bubble and the edit (v4.3.0 behavior). |
 | `CHATLYTICS_TEXT_COALESCE_MS` | no | Default `800`. A text waits this many milliseconds for another one. Texts that the same sender sends in quick succession reach the agent as **one** turn, so the agent answers once. Each new text starts the wait again, for at most 5 seconds in all. Commands never wait. `0` turns this off; the maximum is `5000`. Pull mode only. `extra.text_coalesce_ms` equivalent. |
+| `CHATLYTICS_GROUP_CONTEXT_MESSAGES` | no | Default `50`. How many group messages that did not call the bot are kept per chat as background for its next answer. `0` keeps none; the maximum is `200`. `extra.group_context_messages` equivalent. See [Group messages the bot only reads](features.md#group-messages-the-bot-only-reads-v5120). |
 | `CHATLYTICS_STATUS_BUBBLE_AFTER_S` | no | Seconds an agent turn must run before the "working…" bubble fires (default `8`). Values `<= 0` disable the bubble. |
 | `CHATLYTICS_STATUS_BUBBLE_TEXT` | no | Text of the progress bubble (default `⏳ working…`). |
 | `CHATLYTICS_UPLOAD_ALLOWED_ROOTS` | no | OS-pathsep-separated absolute paths of the folders that local files may be sent from. Unset: any folder. See below. |
