@@ -18,11 +18,8 @@
 > TL;DR for the impatient:
 >
 > ```bash
-> hermes plugins install omernesh/chatlytics-hermes
-> hermes plugins enable chatlytics
-> hermes chatlytics setup     # needs a token: app.chatlytics.ai → Bots → Create Bot
-> hermes gateway restart      # without a service: hermes gateway run
-> hermes chatlytics doctor
+> hermes plugins install omernesh/chatlytics-hermes --enable   # asks for a token: app.chatlytics.ai → Bots → Create Bot
+> hermes chatlytics setup                                      # also checks it and offers to restart the gateway
 > ```
 
 Beta feedback: [open an issue](https://github.com/omernesh/chatlytics-hermes/issues).

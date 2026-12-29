@@ -1,6 +1,6 @@
 # Features: inbound bot stream, control envelopes, channel prompts, progress bubbles
 
-> Applies to plugin **v5.9.1**. Everything below is verified behavior in
+> Applies to plugin **v5.10.0**. Everything below is verified behavior in
 > `src/chatlytics_hermes/adapter.py`; wire contracts are noted where the
 > chatlytics server is the counterpart.
 
@@ -167,6 +167,8 @@ refuses while a turn runs.
   send a final reply again later, marked "may be a duplicate".
 - If a long reply stops halfway (HTTP 207), the plugin sends only the missing text. The `chatlytics_*` tools don't:
   they return an error with `remaining_chunks`, so the agent can send the rest.
+- From server 6.388.0 that answer can name a part that timed out and may have arrived (`unconfirmed_chunk`). The plugin
+  leaves that part out, sends the ones after it, and reports the reply as unclear. A tool tells the agent to check the chat.
 
 ## Session threading (P-19, carried forward)
 

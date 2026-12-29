@@ -84,8 +84,32 @@ def _setting(name: str) -> str:
     return (_host_env().get(name) or os.getenv(name) or "").strip()
 
 
+def _host_extra() -> Optional[Dict[str, Any]]:
+    """The plugin's settings as the gateway gets them, or None outside a host that has the plugin loaded."""
+    before = dict(os.environ)
+    try:
+        from gateway.config import Platform, load_gateway_config
+
+        found = load_gateway_config().platforms.get(Platform("chatlytics"))
+        return None if found is None else dict(found.extra or {})
+    except Exception:  # noqa: BLE001 -- see _host_env
+        return None
+    finally:
+        # It writes other platforms' settings into the environment, which a gateway started from here would inherit.
+        if dict(os.environ) != before:
+            os.environ.clear()
+            os.environ.update(before)
+
+
 def _extra() -> Dict[str, Any]:
-    """The plugin's settings in the profile's ``config.yaml``, under ``extra`` or next to it, as the host merges them."""
+    """The plugin's settings in the profile's ``config.yaml``.
+
+    DO NOT merge them here when the host can say it: which of the places count, and which wins, differs between
+    hermes-agent versions.
+    """
+    settings = _host_extra()
+    if settings is not None:
+        return settings
     try:
         from hermes_cli.config import load_config
 
@@ -93,7 +117,7 @@ def _extra() -> Dict[str, Any]:
         gateway = config.get("gateway") or {}
         merged: Dict[str, Any] = {}
         # The places hermes-agent reads (gateway/config_loader.py), a later one wins.
-        for places in (gateway.get("platforms"), config.get("platforms"), gateway):
+        for places in (gateway.get("platforms"), config.get("platforms"), gateway, config):
             block = (places or {}).get("chatlytics") or {}
             merged.update(block)
             merged.update(block.get("extra") or {})
@@ -130,8 +154,12 @@ def inbound_mode_is_set() -> bool:
     return bool(_setting("CHATLYTICS_INBOUND_MODE") or _extra().get("inbound_mode"))
 
 
+def owner_setting() -> Any:
+    return _extra().get("allow_admin_from")
+
+
 def owner_is_set() -> bool:
-    return bool(_extra().get("allow_admin_from"))
+    return bool(owner_setting())
 
 
 def resolve_inbound_mode() -> str:

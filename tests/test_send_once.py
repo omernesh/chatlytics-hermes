@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json as _json
 from typing import Any, Dict, List
 
@@ -23,7 +24,7 @@ UNKNOWN = httpx.Response(502, json={"success": False, "code": "send_outcome_unkn
 ERROR_PAGE = httpx.Response(502, text="<html>error code: 502</html>")
 
 
-def partial(*rest: str, ids: tuple = ("p-1",)) -> httpx.Response:
+def partial(*rest: str, ids: tuple = ("p-1",), unconfirmed: bool = False) -> httpx.Response:
     body: Dict[str, Any] = {
         "ok": False, "partial": True, "error": "partial_delivery", "message": "Only part was delivered.",
         "chunks": len(ids) + len(rest), "chunks_sent": len(ids), "chunks_remaining": len(rest),
@@ -31,6 +32,8 @@ def partial(*rest: str, ids: tuple = ("p-1",)) -> httpx.Response:
     }
     if rest:
         body["remaining_chunks"] = list(rest)
+    if unconfirmed:
+        body["unconfirmed_chunk"] = len(ids) + 1
     return httpx.Response(207, json=body)
 
 
@@ -225,8 +228,30 @@ async def test_media_is_not_sent_twice(adapter, router) -> None:
     route = router.post("/api/v1/send").mock(side_effect=httpx.ReadError(""))
     result = await adapter.send_document(CHAT, "https://files.example/a.pdf")
     assert_never_sent_again(adapter, result)
-    assert len(set(keys(route))) == 1
+    files = [key for key, body in zip(keys(route), sends(route)) if "file" in body]
+    assert len(files) == 3 and len(set(files)) == 1  # what follows is the notice in the chat
     assert route.calls[0].request.extensions["timeout"]["read"] == 90.0
+
+
+async def test_a_slow_file_by_link_gets_minutes_too(adapter, router, waits) -> None:
+    # chatlytics#2021: the server downloads the file, converts it and uploads it to WhatsApp under one request id.
+    route = router.post("/api/v1/send").mock(side_effect=[IN_PROGRESS] * 40 + [OK])
+    assert (await adapter.send_video(CHAT, "https://files.example/a.mp4")).success
+    assert sum(waits) == 200 and len(set(keys(route))) == 1
+
+
+async def test_a_dispatched_file_answers_before_hermes_agent_gives_it_up(router, monkeypatch) -> None:
+    # chatlytics#2021: after the host's own timeout the agent would send the file again, under a new id.
+    client = ChatlyticsClient(base_url=BASE, api_key="k")
+    monkeypatch.setattr(tools, "_tool_times", lambda: (0.0, 0.1), raising=False)
+    route = router.post("/api/v1/send").mock(side_effect=[IN_PROGRESS, OK])
+    call = tools.chatlytics_dispatch(
+        client, action="sendVideo", target=CHAT, parameters={"video": "https://files.example/a.mp4"}
+    )
+    out = await asyncio.wait_for(call, 3)
+    assert not out["success"] and "still being sent" in out["error"] and "do not send it again" in out["error"]
+    assert len(route.calls) == 1
+    await client.aclose()
 
 
 async def test_a_cron_message_keeps_its_id(router, waits, monkeypatch) -> None:
@@ -319,3 +344,79 @@ async def test_a_cut_off_reply_whose_rest_is_not_known_is_not_sent_again(adapter
 async def test_a_rest_whose_answer_is_lost_is_unknown(adapter, router) -> None:
     router.post("/api/v1/send").mock(side_effect=[partial("two"), UNKNOWN])
     assert_never_sent_again(adapter, await adapter.send(CHAT, "one two"))
+
+
+# --- a part that may have arrived (chatlytics#2415) --------------------------
+
+
+def assert_one_part_is_unclear(adapter, result, part: str, shown: str) -> None:
+    assert not result.success and not result.retryable
+    assert "may have arrived" in result.error
+    assert adapter._is_timeout_error(result.error) and not adapter._is_retryable_error(result.error)
+    raw = result.raw_response
+    assert raw["partial_overflow"] and raw["delivery_uncertain"] is True
+    assert raw["unconfirmed_text"] == [part] and raw["delivered_prefix"] == shown
+
+
+async def test_a_part_that_may_have_arrived_is_left_out_and_the_later_ones_are_sent(adapter, router) -> None:
+    done = httpx.Response(200, json={"ok": True, "message_id": "p-3"})
+    route = router.post("/api/v1/send").mock(side_effect=[partial("two ", "three", unconfirmed=True), done])
+    result = await adapter._send_with_retry(chat_id=CHAT, content="one two three", base_delay=0)
+    assert [b["text"] for b in sends(route)] == ["one two three", "three"]
+    assert_one_part_is_unclear(adapter, result, "two ", "one two three")
+    assert "Everything else was delivered" in result.error and result.message_id == "p-3"
+
+
+async def test_nothing_is_sent_when_only_the_last_part_is_unclear(adapter, router) -> None:
+    route = router.post("/api/v1/send").mock(return_value=partial("three", ids=("p-1", "p-2"), unconfirmed=True))
+    result = await adapter._send_with_retry(chat_id=CHAT, content="one two three", base_delay=0)
+    assert len(route.calls) == 1 and result.message_id == "p-2"
+    assert_one_part_is_unclear(adapter, result, "three", "one two three")
+
+
+async def test_a_repeated_answer_with_an_unclear_part_sends_nothing(adapter, router) -> None:
+    """The repeat has the number of the part, but no text."""
+    route = router.post("/api/v1/send").mock(side_effect=[httpx.ReadError(""), partial(unconfirmed=True)])
+    result = await adapter._send_with_retry(chat_id=CHAT, content="one two three", base_delay=0)
+    assert not result.success and not result.retryable and result.raw_response["delivery_uncertain"]
+    assert "part 2 may have arrived" in result.error and "delivered_prefix" not in result.raw_response
+    assert len(route.calls) == 2 and len(set(keys(route))) == 1
+
+
+async def test_an_unclear_part_stays_out_while_the_rest_waits_for_the_burst_cap(adapter, router, monkeypatch) -> None:
+    async def fake(seconds: float) -> None:
+        pass
+
+    refused = httpx.Response(403, json={"error": "[mimicry] Send blocked: Burst cap reached (5/5 in 60s)"})
+    route = router.post("/api/v1/send").mock(side_effect=[partial("b", "c", unconfirmed=True), refused, OK])
+    monkeypatch.setattr(adapter_mod.asyncio, "sleep", fake)
+    result = await adapter.send(CHAT, "abc")
+    assert [b["text"] for b in sends(route)] == ["abc", "c", "c"]
+    assert_one_part_is_unclear(adapter, result, "b", "abc")
+
+
+async def test_an_unclear_part_and_a_refused_rest(adapter, router) -> None:
+    route = router.post("/api/v1/send").mock(
+        side_effect=[partial("b", "c", unconfirmed=True), *[httpx.Response(400, json={"error": "no"})] * 5]
+    )
+    result = await adapter._send_with_retry(chat_id=CHAT, content="abc", base_delay=0)
+    assert [b["text"] for b in sends(route)] == ["abc", "c"]
+    assert_one_part_is_unclear(adapter, result, "b", "ab")
+    assert "after that was not sent" in result.error
+
+
+async def test_a_reply_that_is_cut_off_each_time_names_only_what_is_really_missing(adapter, router) -> None:
+    answers = [partial(*"bcde"), partial(*"cde"), partial(*"de"), partial("e")]
+    route = router.post("/api/v1/send").mock(side_effect=answers)
+    result = await adapter.send(CHAT, "abcde")
+    assert [b["text"] for b in sends(route)] == ["abcde", "bcde", "cde", "de"]
+    assert not result.success and result.raw_response["delivered_prefix"] == "abcd"
+
+
+async def test_a_tool_is_told_to_check_the_chat_for_an_unclear_part(router, waits) -> None:
+    client = ChatlyticsClient(base_url=BASE, api_key="k")
+    router.post("/api/v1/send").mock(return_value=partial("two", "three", unconfirmed=True))
+    out = await tools._post(client, "/api/v1/send", {"chatId": CHAT, "text": "onetwothree"})
+    assert not out["success"] and "part 2 may have arrived" in out["error"] and "check the chat" in out["error"]
+    assert out["raw_response"]["remaining_chunks"] == ["two", "three"]
+    await client.aclose()

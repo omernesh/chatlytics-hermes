@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import logging
 from pathlib import Path
 from typing import Any, List
@@ -56,6 +57,12 @@ def test_the_doctor_reads_config_yaml(home: Path, nested: bool) -> None:
     pad = "      " if nested else "    "
     body = "".join(f"{pad}{k}: {v}\n" for k, v in settings.items()) + f'{pad}allow_admin_from: ["15550001111@c.us"]\n'
     (home / "config.yaml").write_text("platforms:\n  chatlytics:\n" + ("    extra:\n" if nested else "") + body)
+    from gateway.config import Platform, load_gateway_config
+
+    if not nested and importlib.util.find_spec("gateway.config_loader") is None:
+        # hermes-agent 0.14 ignores settings next to ``extra``, so its gateway has none and the doctor must not say it has.
+        assert load_gateway_config().platforms[Platform("chatlytics")].extra == {} == doctor_mod._extra()
+        return
     code, report, requests = _doctor({"name": "Bot", "webhook_url": None})
     assert code == 0, report
     assert requests[0].headers["authorization"] == "Bearer sk_bot_yaml"
